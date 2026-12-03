@@ -1,0 +1,212 @@
+//! `readLines` of the native module: the numbered lines of a file for the `read` tool, or an image. A relative path starts
+//! in the folder that the caller gives. The read runs on a blocking thread of tokio, because a blocking call would hold
+//! up the other JavaScript and the host.
+
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader};
+use std::path::Path;
+
+use rquickjs::function::Async;
+use rquickjs::{Ctx, Function, IntoJs, Object, Value};
+use rustix::io::Errno;
+
+use crate::error::{ErrorClass, throw};
+
+/// Add `readLines` to `object`, the export object of the native module.
+pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
+    object.set("readLines", Function::new(ctx.clone(), Async(read_lines))?)
+}
+
+/// What a read of lines gives.
+#[derive(Debug, PartialEq, Eq)]
+enum Lines {
+    /// Numbered lines. `next` is the first line that the read left out. `cut` is a line that the read cut, because it
+    /// alone is longer than the limit.
+    Text {
+        text: String,
+        next: Option<u32>,
+        cut: Option<u32>,
+    },
+
+    /// The file is an image of the media type `mime`.
+    Image { path: String, mime: &'static str },
+}
+
+/// `readLines(path, folder, offset, limit, maxBytes)`: at most `limit` lines from line `offset` (from 1), each as
+/// `N: text`, while they fit in `maxBytes`. An image gives its path and media type.
+async fn read_lines(
+    ctx: Ctx<'_>,
+    path: String,
+    folder: String,
+    offset: u32,
+    limit: u32,
+    max_bytes: u32,
+) -> rquickjs::Result<Value<'_>> {
+    let full = Path::new(&folder).join(&path);
+    let read = tokio::task::spawn_blocking(move || lines(&full, offset, limit, max_bytes as usize))
+        .await
+        .unwrap_or_else(|error| Err(format!("the file work failed: {error}")));
+    // A throw comes last: a pending exception across an await can reach other code.
+    let lines = read.map_err(|message| throw(&ctx, ErrorClass::Error, &message))?;
+
+    match lines {
+        Lines::Text { text, next, cut } => TextLines { text, next, cut }.into_js(&ctx),
+        Lines::Image { path, mime } => ImageLines {
+            image: Image { path, mime_type: mime },
+        }
+        .into_js(&ctx),
+    }
+}
+
+/// What `readLines` gives for a text file.
+#[derive(IntoJs)]
+struct TextLines {
+    text: String,
+    next: Option<u32>,
+    cut: Option<u32>,
+}
+
+/// What `readLines` gives for an image.
+#[derive(IntoJs)]
+struct ImageLines {
+    image: Image,
+}
+
+/// An image file: its path and its media type.
+#[derive(IntoJs)]
+#[qjs(rename_all = "camelCase")]
+struct Image {
+    path: String,
+    mime_type: &'static str,
+}
+
+/// The text of the failure `error` at `path` for the model: the text that `yuke:fs` gives.
+fn failure(error: &io::Error, path: &Path) -> String {
+    let (_, description) = super::fs::describe(error);
+    format!("{description}: {}", path.display())
+}
+
+/// The media type of an image by its first bytes: PNG, JPEG, GIF, or WebP (WHATWG MIME Sniffing, section 6.1).
+fn image_type(start: &[u8]) -> Option<&'static str> {
+    if start.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if start.starts_with(b"\xff\xd8\xff") {
+        Some("image/jpeg")
+    } else if start.starts_with(b"GIF87a") || start.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if start.len() >= 12 && start.starts_with(b"RIFF") && &start[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// Read lines of the file at `full`.
+fn lines(full: &Path, offset: u32, limit: u32, max_bytes: usize) -> Result<Lines, String> {
+    let fail = |error: io::Error| failure(&error, full);
+    // An open of a FIFO waits for its other end, so the check of the kind comes first.
+    super::fs::check_kind(fs::metadata(full).map_err(fail)?.file_type()).map_err(fail)?;
+    let mut reader = BufReader::new(File::open(full).map_err(fail)?);
+
+    let start = reader.fill_buf().map_err(fail)?;
+    if let Some(mime) = image_type(start) {
+        return Ok(Lines::Image {
+            // A path from the root, so a later read finds the same file.
+            path: std::path::absolute(full)
+                .unwrap_or_else(|_| full.to_owned())
+                .to_string_lossy()
+                .into_owned(),
+            mime,
+        });
+    }
+
+    let mut text = String::new();
+    let mut taken = 0;
+    let mut number: u32 = 0;
+    let mut line = Vec::new();
+    loop {
+        if reader.fill_buf().map_err(fail)?.is_empty() {
+            return Ok(Lines::Text {
+                text,
+                next: None,
+                cut: None,
+            });
+        }
+        number = number.saturating_add(1);
+        if number < offset {
+            reader.skip_until(b'\n').map_err(fail)?;
+            continue;
+        }
+        if taken == limit {
+            return Ok(Lines::Text {
+                text,
+                next: Some(number),
+                cut: None,
+            });
+        }
+
+        // A line longer than the limit cannot fit, so the read keeps only its start.
+        let whole = read_line(&mut reader, max_bytes, &mut line).map_err(fail)?;
+        let content = match std::str::from_utf8(&line) {
+            Ok(content) => content,
+            Err(error) if !whole && error.error_len().is_none() => {
+                std::str::from_utf8(&line[..error.valid_up_to()]).unwrap_or_default()
+            }
+            Err(_) => return Err(fail(io::Error::from(Errno::ILSEQ))),
+        };
+        let entry = format!("{number}: {content}\n");
+
+        if text.len() + entry.len() > max_bytes {
+            if !text.is_empty() {
+                return Ok(Lines::Text {
+                    text,
+                    next: Some(number),
+                    cut: None,
+                });
+            }
+            // The first line alone is over the limit: the read gives its start.
+            let end = entry.floor_char_boundary(max_bytes);
+            if !whole {
+                reader.skip_until(b'\n').map_err(fail)?;
+            }
+            let more = !reader.fill_buf().map_err(fail)?.is_empty();
+            return Ok(Lines::Text {
+                text: entry[..end].to_owned(),
+                next: more.then(|| number.saturating_add(1)),
+                cut: Some(number),
+            });
+        }
+        text.push_str(&entry);
+        taken += 1;
+    }
+}
+
+/// Read one line into `line` without its line feed. The line keeps at most `max_bytes + 1` bytes, so the caller sees a
+/// line over the limit. The read then stops in the line. The answer tells whether the whole line was read.
+fn read_line(reader: &mut impl BufRead, max_bytes: usize, line: &mut Vec<u8>) -> io::Result<bool> {
+    line.clear();
+    loop {
+        let buffer = reader.fill_buf()?;
+        if buffer.is_empty() {
+            return Ok(true);
+        }
+        let room = max_bytes + 1 - line.len().min(max_bytes + 1);
+        match buffer.iter().position(|byte| *byte == b'\n') {
+            Some(end) if end <= room => {
+                line.extend_from_slice(&buffer[..end]);
+                reader.consume(end + 1);
+                return Ok(true);
+            }
+            _ if buffer.len() <= room => {
+                let length = buffer.len();
+                line.extend_from_slice(buffer);
+                reader.consume(length);
+            }
+            _ => {
+                line.extend_from_slice(&buffer[..room]);
+                reader.consume(room);
+                return Ok(false);
+            }
+        }
+    }
+}
