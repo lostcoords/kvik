@@ -1289,3 +1289,24 @@ async fn run_gives_the_tui_of_the_program_and_its_keys_quit() {
         "term.run runs once in a runtime"
     );
 }
+
+#[tokio::test(flavor = "local")]
+async fn the_native_module_declares_the_names_that_it_exports() {
+    const NATIVE: &str = "kvik:internal/tui/native";
+    let (faults, _received) = mpsc::unbounded_channel();
+    let runtime = runtime(&folder("the_native_module_declares_the_names_that_it_exports"), faults).await;
+    kvik_tui::install(&runtime, None).await.unwrap();
+
+    let exported = runtime
+        .with(async |ctx: Ctx<'_>| {
+            let mut names = kvik::native::names(&ctx, NATIVE).unwrap();
+            names.sort_unstable();
+            Ok(names)
+        })
+        .await
+        .unwrap();
+
+    let declared = kvik_build::declared_names(include_str!("../types/native.d.ts"), NATIVE);
+    assert_ne!(declared, Vec::<String>::new());
+    assert_eq!(exported, declared);
+}

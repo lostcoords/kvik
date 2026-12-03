@@ -210,6 +210,29 @@ fn check_declarations(modules: &Path, types: &Path, prefix: &str) -> Result<(), 
     }
 }
 
+/// The names of the functions and the classes that the block `declare module "<module>"` of `declarations` exports,
+/// sorted, each once: an overload declares its name again. Without the block, no names. A test of a native module
+/// compares them with the exports.
+pub fn declared_names(declarations: &str, module: &str) -> Vec<String> {
+    let opening = format!("declare module \"{module}\" {{");
+    let Some(start) = declarations.find(&opening) else {
+        return Vec::new();
+    };
+    let block = declarations[start..].split("\n}\n").next().unwrap_or_default();
+    let mut names: Vec<String> = block
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("export function ")
+                .or_else(|| line.strip_prefix("export class "))
+        })
+        .map(|line| line.split(['(', '<', ' ']).next().unwrap_or_default().to_owned())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
 /// The files of `folder` whose names end with `suffix`, or none when the folder is missing.
 fn files_with_suffix(folder: &Path, suffix: &str) -> Result<Vec<PathBuf>, Box<dyn Error>> {
     let mut files = Vec::new();

@@ -33,7 +33,12 @@ A host adds its own natives with `Runtime::register_native_module`, its built-in
 
 ## Development
 
-Run every tool through [mise](https://mise.jdx.dev): `mise run check` runs each check that a change must pass.
+Run every tool through [mise](https://mise.jdx.dev): `mise run check` runs each check that a change must pass. The
+pre-commit hook checks the format and the types:
+
+```sh
+git config core.hooksPath .githooks
+```
 
 ## License
 

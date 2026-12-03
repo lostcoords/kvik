@@ -1,0 +1,8 @@
+#!/bin/sh
+# Check the working tree without changes to its files or the index.
+set -e
+cd "$(git rev-parse --show-toplevel)"
+mise exec -- cargo fmt --all -- --check
+mise exec -- biome ci --error-on-warnings
+mise exec -- tsc -p crates/kvik/tsconfig.json
+mise exec -- tsc -p crates/kvik-tui/tsconfig.json
