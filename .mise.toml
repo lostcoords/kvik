@@ -1,0 +1,22 @@
+[tools]
+rust = { version = "1.100.0", components = "clippy,rustfmt,rust-docs,rust-analyzer,rust-src" }
+# The release holds a static tsc binary, so the check needs no Node.
+"github:microsoft/TypeScript" = { version = "7.0.2", bin_path = "lib", strip_components = 1 }
+# Biome checks the format and the lint rules of the TypeScript. It is one static binary.
+biome = "2.5.15"
+
+[tasks.check]
+description = "Run every check that a change must pass"
+run = [
+  "cargo fmt --all -- --check",
+  "cargo clippy --all-targets --all-features -- -D warnings",
+  "cargo test --all-features",
+  # The optional parts of kvik must also build and pass without their features.
+  "cargo test --package kvik --no-default-features",
+  "RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features",
+  "tsc -p crates/kvik/tsconfig.json",
+  "tsc -p crates/kvik-tui/tsconfig.json",
+  "biome ci --error-on-warnings",
+  # Build each crate with its own features only, so a feature that another crate turns on hides no gap.
+  'for manifest in crates/*/Cargo.toml; do cargo check --manifest-path "$manifest" --all-targets; done',
+]
