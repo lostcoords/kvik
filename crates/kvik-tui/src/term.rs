@@ -536,6 +536,7 @@ fn event_object<'js>(
             object.set("modifiers", modifiers_object(ctx, key.modifiers)?)?;
             Ok(object)
         }),
+        DisplayInput::Event(Event::Mouse(mouse)) if web => web_mouse(ctx, mouse),
         DisplayInput::Event(Event::Mouse(mouse)) => mouse_object(ctx, mouse),
         DisplayInput::Host(value) => kind(ctx, "host").and_then(|object| {
             object.set("value", Json(value))?;
@@ -670,6 +671,57 @@ fn web_key<'js>(ctx: &Ctx<'js>, key: &kvik_term::Key) -> rquickjs::Result<Object
         object.set(field, key.modifiers.contains(modifier))?;
     }
     Ok(object)
+}
+
+/// The mouse event of `Terminal` for `mouse`, with the names and the fields of the web: `type` is `mousedown`,
+/// `mouseup`, `mousemove`, or `wheel`, `button` is the number of the button, and `buttons` holds the bit of a held one.
+fn web_mouse<'js>(ctx: &Ctx<'js>, mouse: kvik_term::Mouse) -> rquickjs::Result<Object<'js>> {
+    let (kind_name, button, held, delta) = match mouse.kind {
+        MouseKind::Press(button) => ("mousedown", Some(button), Some(button), (0, 0)),
+        MouseKind::Release(button) => ("mouseup", Some(button), None, (0, 0)),
+        MouseKind::Drag(button) => ("mousemove", None, Some(button), (0, 0)),
+        MouseKind::Motion => ("mousemove", None, None, (0, 0)),
+        MouseKind::Scroll(Direction::Up) => ("wheel", None, None, (0, -1)),
+        MouseKind::Scroll(Direction::Down) => ("wheel", None, None, (0, 1)),
+        MouseKind::Scroll(Direction::Left) => ("wheel", None, None, (-1, 0)),
+        MouseKind::Scroll(Direction::Right) => ("wheel", None, None, (1, 0)),
+    };
+    let object = kind(ctx, kind_name)?;
+    object.set("column", mouse.column)?;
+    object.set("row", mouse.row)?;
+    object.set("button", button.map_or(0, web_button))?;
+    object.set("buttons", held.map_or(0, web_buttons))?;
+    object.set("deltaX", delta.0)?;
+    object.set("deltaY", delta.1)?;
+    for (field, modifier) in [
+        ("ctrlKey", Modifiers::CTRL),
+        ("altKey", Modifiers::ALT),
+        ("shiftKey", Modifiers::SHIFT),
+        ("metaKey", Modifiers::META),
+    ] {
+        object.set(field, mouse.modifiers.contains(modifier))?;
+    }
+    Ok(object)
+}
+
+/// The web number of a button: 0 left, 1 middle, 2 right, 3 back, 4 forward, then the other extra buttons.
+fn web_button(button: Button) -> u32 {
+    match button {
+        Button::Left => 0,
+        Button::Middle => 1,
+        Button::Right => 2,
+        Button::Extra(number) => u32::from(number.saturating_sub(5)),
+    }
+}
+
+/// The bit of a held button in `buttons` of the web: 1 left, 2 right, 4 middle, 8 back, 16 forward, then the others.
+fn web_buttons(button: Button) -> u32 {
+    match button {
+        Button::Left => 1,
+        Button::Right => 2,
+        Button::Middle => 4,
+        Button::Extra(number) => 1 << number.saturating_sub(5).min(31),
+    }
 }
 
 /// The web name of a key that is not a character or a function key.

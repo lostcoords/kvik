@@ -4,13 +4,13 @@
  * whole screen at each frame.
  */
 
-import { type TermEvent, term } from "kvik:internal/term";
+import { term, type WebEvent } from "kvik:internal/term";
 import { createCanvas, type Screen } from "kvik:internal/tui/canvas";
 import { DEFAULT_THEME } from "kvik:internal/tui/default-theme";
 import { ImageBitmap } from "kvik:internal/tui/image";
 import { termCreateImage, termDeleteImage, termImage, termImages, termOpen } from "kvik:internal/tui/native";
 import { Styles } from "kvik:internal/tui/styles";
-import type { Cursor, KeyEvent, Size, TerminalKeyEvent, TerminalOptions } from "kvik:tui";
+import type { Cursor, Size, TerminalOptions } from "kvik:tui";
 
 /** Only `Terminal.open` makes a `Terminal`. */
 const OPENING = Symbol("opening");
@@ -101,13 +101,16 @@ export class Terminal implements Disposable {
     this.close();
   }
 
-  #event(event: Exclude<TermEvent, KeyEvent> | TerminalKeyEvent): void {
+  #event(event: WebEvent): void {
     const options = this.#options;
     switch (event.type) {
       case "key":
         options.onKey?.(event);
         return;
-      case "mouse":
+      case "mousedown":
+      case "mouseup":
+      case "mousemove":
+      case "wheel":
         options.onMouse?.(event);
         return;
       case "paste":

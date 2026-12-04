@@ -76,7 +76,7 @@ using terminal = await Terminal.open({
 | Member | Shape | Model |
 | --- | --- | --- |
 | `Terminal.open(options)` | Open the terminal: raw mode, the alternate screen, the input reader, the probe. A second open while one is open rejects. | `createCliRenderer` of OpenTUI, `ratatui::init` |
-| `onKey`, `onMouse`, `onPaste`, `onResize`, `onFocus`, `onBackground` | The event callbacks, one of each. An input batch calls them, then draws one frame. | |
+| `onKey`, `onMouse`, `onPaste`, `onResize`, `onFocus`, `onBackground` | The event callbacks, one of each. An input batch calls them, then draws one frame. The key and the mouse events have the names of the web: `key`, `ctrlKey`; `mousedown`, `mouseup`, `mousemove`, `wheel`, `button`, `buttons`, `deltaY`. | `KeyboardEvent`, `MouseEvent`, `WheelEvent` |
 | `onDraw(canvas)` | The draw of each frame: the frame loop blanks the grid, calls it, and writes the changed cells. | `Terminal::draw` of ratatui |
 | `terminal.requestFrame(delay?)` | Ask for a frame. Many asks give one frame, at most 60 a second. An input batch draws at once. | `requestAnimationFrame` |
 | `terminal.size`, `background`, `truecolor`, `images` | Facts of the terminal now. | |

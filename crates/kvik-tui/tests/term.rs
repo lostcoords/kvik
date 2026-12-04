@@ -1313,7 +1313,8 @@ async fn the_native_module_declares_the_names_that_it_exports() {
     assert_eq!(exported, declared);
 }
 
-/// A runtime on a 20×3 host display, whose `globalThis.terminal` is a `Terminal` that keeps each key in `keys` and
+/// A runtime on a 20×3 host display, whose `globalThis.terminal` is a `Terminal` that keeps each key and each mouse
+/// event in `keys` and
 /// counts its draws in `draws`, shown.
 async fn terminal_on_display(name: &str) -> (Runtime, Arc<Display>) {
     let folder = folder(name);
@@ -1329,6 +1330,7 @@ async fn terminal_on_display(name: &str) -> (Runtime, Arc<Display>) {
          globalThis.draws = 0;
          globalThis.terminal = await Terminal.open({
            onKey: (event) => { keys.push(event.key + (event.ctrlKey ? '+ctrl' : '') + (event.text === '' ? '' : `(${event.text})`)); },
+           onMouse: (event) => { keys.push(`${event.type}@${event.column},${event.row}:${event.button}/${event.buttons}/${event.deltaX},${event.deltaY}${event.ctrlKey ? '+ctrl' : ''}`); },
            onDraw: (canvas) => { draws += 1; canvas.text(0, 0, `keys ${keys.length}`); },
          });",
     )
@@ -1338,6 +1340,33 @@ async fn terminal_on_display(name: &str) -> (Runtime, Arc<Display>) {
     kvik_core::wait_for_settled().await;
     display.hold(|| ());
     (runtime, display)
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_terminal_gives_each_mouse_event_with_the_names_of_the_web() {
+    let (runtime, display) = terminal_on_display("a_terminal_gives_each_mouse_event_with_the_names_of_the_web").await;
+    for (kind, modifiers) in [
+        (MouseKind::Press(Button::Right), Modifiers::CTRL),
+        (MouseKind::Drag(Button::Middle), Modifiers::NONE),
+        (MouseKind::Release(Button::Extra(9)), Modifiers::NONE),
+        (MouseKind::Motion, Modifiers::NONE),
+        (MouseKind::Scroll(Direction::Up), Modifiers::NONE),
+        (MouseKind::Scroll(Direction::Right), Modifiers::NONE),
+    ] {
+        display.send(DisplayInput::Event(Event::Mouse(Mouse {
+            column: 4,
+            row: 2,
+            kind,
+            modifiers,
+        })));
+    }
+    kvik_core::wait_for_settled().await;
+
+    assert_eq!(
+        evaluate::<String>(&runtime, "return keys.join(' ');").await.unwrap(),
+        "mousedown@4,2:2/2/0,0+ctrl mousemove@4,2:0/4/0,0 mouseup@4,2:4/0/0,0 mousemove@4,2:0/0/0,0 \
+         wheel@4,2:0/0/0,-1 wheel@4,2:0/0/1,0"
+    );
 }
 
 #[tokio::test(flavor = "local")]

@@ -1569,10 +1569,30 @@ declare module "kvik:tui" {
     readonly hyperKey: boolean;
   }
 
+  /**
+   * A mouse event of `Terminal`, with the names of the web `MouseEvent` and `WheelEvent`, in cells of the screen.
+   * `button` is the button that went down or up: 0 left, 1 middle, 2 right, 3 back, 4 forward; it is 0 for a move and a
+   * wheel. `buttons` holds the bit of the held button: 1 left, 2 right, 4 middle, 8 back, 16 forward. A move with a held
+   * button is a drag. A wheel moves by one row or column: `deltaY` is -1 up and 1 down, `deltaX` -1 left and 1 right.
+   * A terminal reports only shift, alt, and ctrl with a mouse event.
+   */
+  export interface TerminalMouseEvent extends Point {
+    readonly type: "mousedown" | "mouseup" | "mousemove" | "wheel";
+    readonly button: number;
+    readonly buttons: number;
+    readonly deltaX: number;
+    readonly deltaY: number;
+    readonly ctrlKey: boolean;
+    readonly altKey: boolean;
+    readonly shiftKey: boolean;
+    readonly metaKey: boolean;
+  }
+
   /** The callbacks of `Terminal.open`. Each one is optional. An input batch calls them, then draws one frame. */
   export interface TerminalOptions {
     readonly onKey?: (event: TerminalKeyEvent) => void;
-    readonly onMouse?: (event: MouseEvent) => void;
+    /** A move with no held button draws no frame by itself: a program that shows it calls `requestFrame`. */
+    readonly onMouse?: (event: TerminalMouseEvent) => void;
     readonly onPaste?: (event: PasteEvent) => void;
     /** The terminal has a new size. The next frame draws each cell. */
     readonly onResize?: (size: Size) => void;

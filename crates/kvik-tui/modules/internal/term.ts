@@ -21,7 +21,7 @@ import {
   termTitle,
   termTruecolor,
 } from "kvik:internal/tui/native";
-import type { JsonValue, KeyEvent, MouseEvent, PasteEvent, TerminalKeyEvent } from "kvik:tui";
+import type { JsonValue, KeyEvent, MouseEvent, PasteEvent, TerminalKeyEvent, TerminalMouseEvent } from "kvik:tui";
 
 export type Style = TermStyle;
 
@@ -44,9 +44,12 @@ interface Handler {
   draw: () => void;
 }
 
-/** What `term.runWeb` takes: its key events have the shape of the web. */
+/** An event of `term.runWeb`: the key and the mouse events have the shape of the web. */
+export type WebEvent = Exclude<TermEvent, KeyEvent | MouseEvent> | TerminalKeyEvent | TerminalMouseEvent;
+
+/** What `term.runWeb` takes. */
 interface WebHandler {
-  event: (event: Exclude<TermEvent, KeyEvent> | TerminalKeyEvent) => void;
+  event: (event: WebEvent) => void;
   draw: () => void;
 }
 
@@ -59,11 +62,11 @@ export const term = {
       () => draw.call(handler),
     );
   },
-  /** As `run`, with key events in the shape of `TerminalKeyEvent`, which Rust makes. */
+  /** As `run`, with key and mouse events in the shape of `TerminalKeyEvent` and `TerminalMouseEvent`, which Rust makes. */
   runWeb(handler: WebHandler): void {
     const { event, draw } = handler;
     termRun(
-      (value) => event.call(handler, value as Exclude<TermEvent, KeyEvent> | TerminalKeyEvent),
+      (value) => event.call(handler, value as WebEvent),
       () => draw.call(handler),
       true,
     );
