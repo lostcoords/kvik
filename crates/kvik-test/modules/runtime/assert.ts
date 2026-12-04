@@ -12,45 +12,30 @@ export class AssertionError extends Error {
   }
 }
 
-const scope = globalThis as unknown as Record<string, unknown>;
-
-/** `true` when the global `name` exists and `value` is an instance of it. A runtime can lack a global. */
-function isInstanceOfGlobal(value: object, name: string): boolean {
-  const candidate = scope[name];
-  return typeof candidate === "function" && value instanceof candidate;
+/** The end of the text of a failure: the message of the caller, or a period. */
+function suffixOf(message: string | undefined): string {
+  return message ? `: ${message}` : ".";
 }
 
-/** The prototype of the global class `name`, or `undefined` when the runtime has no such class. */
-function globalPrototype(owner: unknown, name: string): unknown {
-  const candidate = (owner as Record<string, unknown> | undefined)?.[name];
-  return typeof candidate === "function" ? candidate.prototype : undefined;
+function isPrimitive(value: unknown): value is string | number | boolean | bigint | symbol | null | undefined {
+  return (
+    typeof value === "string" ||
+    typeof value === "number" ||
+    typeof value === "boolean" ||
+    typeof value === "bigint" ||
+    typeof value === "symbol" ||
+    value == null
+  );
 }
 
-const TEMPORAL_NAMES = [
-  "Duration",
-  "Instant",
-  "PlainDate",
-  "PlainDateTime",
-  "PlainTime",
-  "PlainYearMonth",
-  "PlainMonthDay",
-  "ZonedDateTime",
-];
+const TypedArray: abstract new () => ArrayLike<unknown> = Object.getPrototypeOf(Uint8Array);
 
-/** `true` for a prototype whose instances `String(instance)` compares exactly. The list is not complete. */
-function isStringComparable(prototype: unknown): boolean {
-  if (prototype === RegExp.prototype) return true;
-  const known = [
-    globalPrototype(scope.Intl, "Locale"),
-    globalPrototype(scope, "URL"),
-    globalPrototype(scope, "URLSearchParams"),
-    ...TEMPORAL_NAMES.map((name) => globalPrototype(scope.Temporal, name)),
-  ];
-  return known.some((candidate) => candidate !== undefined && candidate === prototype);
-}
+/** The prototypes whose instances `String(instance)` compares exactly. The list is not complete. */
+const STRING_COMPARABLE = new Set<unknown>([RegExp.prototype, URL.prototype, URLSearchParams.prototype]);
 
-function isKeyedCollection(value: unknown): value is Set<unknown> | Map<unknown, unknown> {
-  return value instanceof Set || value instanceof Map;
+/** `a === b` or `Object.is(a, b)`: `0` equals `-0`, and `NaN` equals `NaN`. */
+function sameValueZero(a: unknown, b: unknown): boolean {
+  return a === b || Object.is(a, b);
 }
 
 function prototypesEqual(a: object, b: object): boolean {
@@ -61,11 +46,6 @@ function prototypesEqual(a: object, b: object): boolean {
     (first === Object.prototype && second === null) ||
     (first === null && second === Object.prototype)
   );
-}
-
-function isBasicObjectOrArray(value: object): boolean {
-  const prototype = Object.getPrototypeOf(value);
-  return prototype === null || prototype === Object.prototype || prototype === Array.prototype;
 }
 
 function ownKeys(value: object): (string | symbol)[] {
@@ -85,39 +65,26 @@ function getKeysDeep(value: object | null): Set<string | symbol> {
 
 /** The keys that `equal` compares in two objects that are not collections. */
 function comparedKeys(a: object, b: object): Iterable<string | symbol> {
-  if (isBasicObjectOrArray(a)) return ownKeys({ ...a, ...b });
-  return new Set([...getKeysDeep(a), ...getKeysDeep(b)]);
+  const prototype = Object.getPrototypeOf(a);
+  if (prototype === null || prototype === Object.prototype || prototype === Array.prototype) {
+    return ownKeys({ ...a, ...b });
+  }
+  return getKeysDeep(a).union(getKeysDeep(b));
 }
 
-function isPrimitive(value: unknown): boolean {
-  return (
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean" ||
-    typeof value === "bigint" ||
-    typeof value === "symbol" ||
-    value == null
-  );
+/** The items of a typed array, or the bytes of a buffer. Another value has none. */
+function itemsOf(value: object): ArrayLike<unknown> | undefined {
+  if (value instanceof TypedArray) return value;
+  if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) return new Uint8Array(value);
+  return undefined;
 }
 
-const TypedArray = Object.getPrototypeOf(Uint8Array);
-
-/** `a === b` or `Object.is(a, b)`: `0` equals `-0`, and `NaN` equals `NaN`. */
-function sameValueZero(a: unknown, b: unknown): boolean {
-  return a === b || Object.is(a, b);
-}
-
-function compareTypedArrays(a: ArrayLike<unknown>, b: ArrayLike<unknown>): boolean {
+function sameItems(a: ArrayLike<unknown>, b: ArrayLike<unknown>): boolean {
   if (a.length !== b.length) return false;
   for (let index = 0; index < b.length; index += 1) {
     if (!sameValueZero(a[index], b[index])) return false;
   }
   return true;
-}
-
-/** `true` for an `ArrayBuffer` and for a `SharedArrayBuffer`, when the runtime has one. */
-function isBuffer(value: object): value is ArrayBuffer | SharedArrayBuffer {
-  return value instanceof ArrayBuffer || isInstanceOfGlobal(value, "SharedArrayBuffer");
 }
 
 /**
@@ -129,69 +96,57 @@ export function equal(a: unknown, b: unknown): boolean {
   const seen = new Map<unknown, unknown>();
   return (function compare(a: unknown, b: unknown): boolean {
     if (sameValueZero(a, b)) return true;
-    if (isPrimitive(a) || isPrimitive(b)) return false;
+    if (typeof a !== "object" || typeof b !== "object" || a === null || b === null) return false;
 
-    if (a instanceof Date && b instanceof Date) {
-      return Object.is(a.getTime(), b.getTime());
-    }
-    if (a && typeof a === "object" && b && typeof b === "object") {
-      if (!prototypesEqual(a, b)) return false;
-      if (a instanceof TypedArray) return compareTypedArrays(a as ArrayLike<unknown>, b as ArrayLike<unknown>);
-      if (isBuffer(a)) return compareTypedArrays(new Uint8Array(a), new Uint8Array(b as ArrayBuffer));
-      if (isInstanceOfGlobal(a, "WeakMap")) throw new TypeError("Cannot compare WeakMap instances");
-      if (isInstanceOfGlobal(a, "WeakSet")) throw new TypeError("Cannot compare WeakSet instances");
-      if (isInstanceOfGlobal(a, "WeakRef")) {
-        return compare((a as WeakRef<WeakKey>).deref(), (b as WeakRef<WeakKey>).deref());
+    if (a instanceof Date && b instanceof Date) return Object.is(a.getTime(), b.getTime());
+    if (!prototypesEqual(a, b)) return false;
+    const items = itemsOf(a);
+    const otherItems = itemsOf(b);
+    if (items && otherItems) return sameItems(items, otherItems);
+    if (a instanceof WeakMap) throw new TypeError("Cannot compare WeakMap instances");
+    if (a instanceof WeakSet) throw new TypeError("Cannot compare WeakSet instances");
+    if (a instanceof WeakRef && b instanceof WeakRef) return compare(a.deref(), b.deref());
+    if (seen.get(a) === b) return true;
+    if (Object.keys(a).length !== Object.keys(b).length) return false;
+    seen.set(a, b);
+
+    if ((a instanceof Set || a instanceof Map) && (b instanceof Set || b instanceof Map)) {
+      if (a.size !== b.size) return false;
+
+      const aKeys = [...a.keys()];
+      if (aKeys.every(isPrimitive)) {
+        if (a instanceof Set) return aKeys.every((key) => b.has(key));
+        return [...a].every(([key, value]) => b instanceof Map && b.has(key) && compare(value, b.get(key)));
       }
-      if (seen.get(a) === b) return true;
-      if (Object.keys(a).length !== Object.keys(b).length) return false;
-      seen.set(a, b);
-      if (isKeyedCollection(a) && isKeyedCollection(b)) {
-        if (a.size !== b.size) return false;
 
-        const aKeys = [...a.keys()];
-        if (aKeys.every(isPrimitive)) {
-          if (a instanceof Set) return aKeys.every((key) => b.has(key));
-          for (const key of aKeys) {
-            if (!b.has(key) || !compare(a.get(key), (b as Map<unknown, unknown>).get(key))) return false;
-          }
-          return true;
-        }
-
-        let unmatchedEntries = a.size;
-        for (const [aKey, aValue] of a.entries()) {
-          for (const [bKey, bValue] of b.entries()) {
-            // A key of a map can be a reference, so two keys are equal when they are deeply equal.
-            if (!compare(aKey, bKey)) continue;
-            if ((aKey === aValue && bKey === bValue) || compare(aValue, bValue)) {
-              unmatchedEntries -= 1;
-              break;
-            }
+      let unmatchedEntries = a.size;
+      for (const [aKey, aValue] of a.entries()) {
+        for (const [bKey, bValue] of b.entries()) {
+          // A key of a map can be a reference, so two keys are equal when they are deeply equal.
+          if (!compare(aKey, bKey)) continue;
+          if ((aKey === aValue && bKey === bValue) || compare(aValue, bValue)) {
+            unmatchedEntries -= 1;
+            break;
           }
         }
-        return unmatchedEntries === 0;
       }
-
-      if (!isBasicObjectOrArray(a) && isStringComparable(Object.getPrototypeOf(a))) return String(a) === String(b);
-      const record = a as Record<string | symbol, unknown>;
-      const other = b as Record<string | symbol, unknown>;
-      for (const key of comparedKeys(a, b)) {
-        if (!compare(record[key], other[key])) return false;
-        if ((key in a && !(key in b)) || (key in b && !(key in a))) return false;
-      }
-      return true;
+      return unmatchedEntries === 0;
     }
-    return false;
+
+    if (STRING_COMPARABLE.has(Object.getPrototypeOf(a))) return String(a) === String(b);
+    for (const key of comparedKeys(a, b)) {
+      if (!compare(Reflect.get(a, key), Reflect.get(b, key))) return false;
+      if (key in a !== key in b) return false;
+    }
+    return true;
   })(a, b);
 }
-
-/** The most characters of a value in a failure. */
-const SHOWN = 200;
 
 /** The text of `value` in a failure, with no limit. */
 function inspect(value: unknown): string {
   if (typeof value === "string") return JSON.stringify(value);
-  if (typeof value === "number") return Object.is(value, -0) ? "-0" : String(value);
+  if (typeof value === "bigint") return `${value}n`;
+  if (Object.is(value, -0)) return "-0";
   if (typeof value !== "object" || value === null) return String(value);
   try {
     return JSON.stringify(value, (_key, item: unknown) => {
@@ -199,35 +154,39 @@ function inspect(value: unknown): string {
       if (item instanceof Set) return { Set: [...item] };
       if (item instanceof RegExp) return String(item);
       if (item instanceof Error) return `${item.name}: ${item.message}`;
-      if (ArrayBuffer.isView(item) && !(item instanceof DataView)) return [...(item as unknown as Uint8Array)];
+      if (item instanceof TypedArray) return Array.from(item);
       return typeof item === "bigint" ? `${item}n` : item;
     });
   } catch {
+    // A cycle is the likely cause.
     return Object.prototype.toString.call(value);
   }
 }
 
-/** A short text of `value` for a failure. */
+/** The most characters of a value in the line of a difference. */
+const SHOWN = 200;
+
+/** A short text of `value` for the line of a difference. */
 function show(value: unknown): string {
   const text = inspect(value);
   return text.length > SHOWN ? `${text.slice(0, SHOWN)}…` : text;
 }
 
 /** The path of the key `key` below `path`. */
-function child(path: string, key: string | symbol): string {
-  if (typeof key === "symbol") return `${path}[${String(key)}]`;
+function child(path: string, key: string | number | symbol): string {
+  if (typeof key !== "string") return `${path}[${String(key)}]`;
   if (/^(0|[1-9]\d*)$/.test(key)) return `${path}[${key}]`;
   return /^[A-Za-z_$][\w$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
 }
 
-/** The line for a value at `path` that differs from its expected value. */
-function differ(path: string, expected: unknown, actual: unknown, note = ""): string {
-  return `at ${path === "" ? "the value" : path}: expected ${show(expected)}, got ${show(actual)}${note}`;
+/** The line for the value at `path`. `expected` and `got` are texts. */
+function line(path: string, expected: string, got: string): string {
+  return `at ${path === "" ? "the value" : path}: expected ${expected}, got ${got}`;
 }
 
-/** The line for a count at `path` that differs from its expected count. */
-function differCount(path: string, expected: number, actual: number, unit: string): string {
-  return `at ${path === "" ? "the value" : path}: expected ${expected} ${unit}, got ${actual}`;
+/** The line for a value at `path` that differs from its expected value. */
+function leaf(path: string, expected: unknown, actual: unknown): string {
+  return line(path, show(expected), show(actual));
 }
 
 /**
@@ -236,78 +195,67 @@ function differCount(path: string, expected: number, actual: number, unit: strin
  * `trail` holds the objects above, so a cycle ends the search.
  */
 function difference(actual: unknown, expected: unknown, path: string, trail: ReadonlySet<unknown>): string {
-  const here = differ(path, expected, actual);
   if (typeof actual !== "object" || actual === null || typeof expected !== "object" || expected === null) {
-    return here;
+    return leaf(path, expected, actual);
   }
-  if (!prototypesEqual(actual, expected)) return differ(path, expected, actual, " (another prototype)");
-  if (trail.has(actual) || actual instanceof Date) return here;
+  if (!prototypesEqual(actual, expected)) return line(path, show(expected), `${show(actual)} (another prototype)`);
+  if (trail.has(actual) || actual instanceof Date || STRING_COMPARABLE.has(Object.getPrototypeOf(actual))) {
+    return leaf(path, expected, actual);
+  }
   const next = new Set(trail).add(actual);
 
-  if (actual instanceof TypedArray || isBuffer(actual)) {
-    const items = actual instanceof TypedArray ? (actual as ArrayLike<unknown>) : new Uint8Array(actual as ArrayBuffer);
-    const wanted =
-      expected instanceof TypedArray ? (expected as ArrayLike<unknown>) : new Uint8Array(expected as ArrayBuffer);
-    if (items.length !== wanted.length) return differCount(path, wanted.length, items.length, "items");
+  const items = itemsOf(actual);
+  const wanted = itemsOf(expected);
+  if (items && wanted) {
+    if (items.length !== wanted.length) return line(path, `${wanted.length} items`, String(items.length));
     for (let index = 0; index < wanted.length; index += 1) {
-      if (!sameValueZero(items[index], wanted[index]))
-        return differ(child(path, String(index)), wanted[index], items[index]);
+      if (!sameValueZero(items[index], wanted[index])) return leaf(child(path, index), wanted[index], items[index]);
     }
-    return here;
-  }
-  if (isInstanceOfGlobal(actual, "WeakRef")) {
-    const target = (actual as WeakRef<WeakKey>).deref();
-    return difference(target, (expected as WeakRef<WeakKey>).deref(), `${path}.deref()`, next);
-  }
-  if (actual instanceof Map && expected instanceof Map) return differenceOfMaps(actual, expected, path, here, next);
-  if (actual instanceof Set && expected instanceof Set) {
-    if (actual.size !== expected.size) return differCount(path, expected.size, actual.size, "values");
+  } else if (actual instanceof WeakRef && expected instanceof WeakRef) {
+    return difference(actual.deref(), expected.deref(), `${path}.deref()`, next);
+  } else if (actual instanceof Map && expected instanceof Map) {
+    return differenceOfMaps(actual, expected, path, next);
+  } else if (actual instanceof Set && expected instanceof Set) {
+    if (actual.size !== expected.size) return line(path, `${expected.size} values`, String(actual.size));
     for (const value of expected) {
       // A value that is an object can equal an item that is another object.
-      if (!actual.has(value) && ![...actual].some((item) => equal(item, value))) {
-        return `at ${path === "" ? "the value" : path}: expected the value ${show(value)}, got none`;
-      }
+      if (![...actual].some((item) => equal(item, value))) return line(path, `the value ${show(value)}`, "none");
     }
-    return here;
+  } else {
+    if (Array.isArray(expected) && Array.isArray(actual) && actual.length !== expected.length) {
+      return line(path, `${expected.length} items`, String(actual.length));
+    }
+    for (const key of comparedKeys(actual, expected)) {
+      const at = child(path, key);
+      const actualValue = Reflect.get(actual, key);
+      const expectedValue = Reflect.get(expected, key);
+      if (key in expected && !(key in actual)) return line(at, show(expectedValue), "no key");
+      if (key in actual && !(key in expected)) return line(at, "no key", show(actualValue));
+      if (!equal(actualValue, expectedValue)) return difference(actualValue, expectedValue, at, next);
+    }
   }
-  if (!isBasicObjectOrArray(actual) && isStringComparable(Object.getPrototypeOf(actual))) return here;
-
-  if (Array.isArray(expected) && Array.isArray(actual) && actual.length !== expected.length) {
-    return differCount(path, expected.length, actual.length, "items");
-  }
-  const record = actual as Record<string | symbol, unknown>;
-  const wanted = expected as Record<string | symbol, unknown>;
-  for (const key of comparedKeys(actual, expected)) {
-    const at = child(path, key);
-    if (key in expected && !(key in actual)) return `at ${at}: expected ${show(wanted[key])}, got no key`;
-    if (key in actual && !(key in expected)) return `at ${at}: expected no key, got ${show(record[key])}`;
-    if (!equal(record[key], wanted[key])) return difference(record[key], wanted[key], at, next);
-  }
-  return here;
+  return leaf(path, expected, actual);
 }
 
 function differenceOfMaps(
   actual: Map<unknown, unknown>,
   expected: Map<unknown, unknown>,
   path: string,
-  here: string,
   trail: ReadonlySet<unknown>,
 ): string {
-  if (actual.size !== expected.size) return differCount(path, expected.size, actual.size, "entries");
+  if (actual.size !== expected.size) return line(path, `${expected.size} entries`, String(actual.size));
   for (const [key, value] of expected) {
     const at = `${path}.get(${show(key)})`;
-    if (isPrimitive(key)) {
-      if (!actual.has(key)) return `at ${at}: expected ${show(value)}, got no entry`;
-      if (!equal(actual.get(key), value)) return difference(actual.get(key), value, at, trail);
-      continue;
-    }
     // A key that is an object can equal a key that is another object.
-    const matches = [...actual].filter(([actualKey]) => equal(actualKey, key));
-    if (matches.length === 0) return `at ${at}: expected ${show(value)}, got no entry`;
-    const found = matches.some(([, actualValue]) => equal(actualValue, value));
-    if (!found) return difference(matches[0]?.[1], value, at, trail);
+    const values = isPrimitive(key)
+      ? actual.has(key)
+        ? [actual.get(key)]
+        : []
+      : [...actual].flatMap(([actualKey, actualValue]) => (equal(actualKey, key) ? [actualValue] : []));
+    if (values.length === 0) return line(at, show(value), "no entry");
+    if (!values.some((actualValue) => equal(actualValue, value))) return difference(values[0], value, at, trail);
   }
-  return here;
+  return leaf(path, expected, actual);
 }
 
 /** Throw an `AssertionError` with `message` when `expr` is falsy. */
@@ -323,36 +271,31 @@ export function assertFalse(expr: unknown, message = ""): asserts expr is false 
 /** Throw an `AssertionError` when `actual` and `expected` are not deeply equal. */
 export function assertEquals<T>(actual: T, expected: T, message?: string): void {
   if (equal(actual, expected)) return;
-  const suffix = message ? `: ${message}` : ".";
-  throw new AssertionError(`Values are not equal${suffix}\n${difference(actual, expected, "", new Set())}`);
+  throw new AssertionError(`Values are not equal${suffixOf(message)}\n${difference(actual, expected, "", new Set())}`);
 }
 
 /** Throw an `AssertionError` when `actual` and `expected` are deeply equal. */
 export function assertNotEquals<T>(actual: T, expected: T, message?: string): void {
   if (!equal(actual, expected)) return;
-  const suffix = message ? `: ${message}` : ".";
-  throw new AssertionError(`Expected actual: ${show(actual)} not to be: ${show(expected)}${suffix}`);
+  throw new AssertionError(`Expected actual: ${inspect(actual)} not to be: ${inspect(expected)}${suffixOf(message)}`);
 }
 
 /** Throw an `AssertionError` when `Object.is(actual, expected)` is `false`. */
 export function assertStrictEquals<T>(actual: unknown, expected: T, message?: string): asserts actual is T {
   if (Object.is(actual, expected)) return;
-  const suffix = message ? `: ${message}` : ".";
-  if (inspect(actual) === inspect(expected)) {
-    const indented = show(actual)
-      .split("\n")
-      .map((line) => `    ${line}`)
-      .join("\n");
-    throw new AssertionError(`Values have the same structure but are not reference-equal${suffix}\n\n${indented}\n`);
+  const actualText = inspect(actual);
+  if (actualText === inspect(expected)) {
+    throw new AssertionError(
+      `Values have the same structure but are not reference-equal${suffixOf(message)}\n\n    ${actualText.replaceAll("\n", "\n    ")}\n`,
+    );
   }
-  throw new AssertionError(`Values are not strictly equal${suffix}\n${differ("", expected, actual)}`);
+  throw new AssertionError(`Values are not strictly equal${suffixOf(message)}\n${leaf("", expected, actual)}`);
 }
 
 /** Throw an `AssertionError` when `actual` is `null` or `undefined`. */
 export function assertExists<T>(actual: T, message?: string): asserts actual is NonNullable<T> {
   if (actual === undefined || actual === null) {
-    const suffix = message ? `: ${message}` : ".";
-    throw new AssertionError(`Expected actual: "${actual}" to not be null or undefined${suffix}`);
+    throw new AssertionError(`Expected actual: "${actual}" to not be null or undefined${suffixOf(message)}`);
   }
 }
 
@@ -364,43 +307,25 @@ export function assertInstanceOf<T extends abstract new (...args: never[]) => un
 ): asserts actual is InstanceType<T> {
   if (actual instanceof expectedType) return;
 
-  const suffix = message ? `: ${message}` : ".";
   const expectedName = expectedType.name;
-
-  let actualName: string;
-  if (actual === null) {
-    actualName = "null";
-  } else if (actual === undefined) {
-    actualName = "undefined";
-  } else if (typeof actual === "object") {
-    actualName = actual.constructor?.name ?? "Object";
-  } else {
-    actualName = typeof actual;
-  }
-
-  if (expectedName === actualName) {
-    throw new AssertionError(`Expected object to be an instance of "${expectedName}"${suffix}`);
-  }
-  if (actualName === "function") {
-    throw new AssertionError(
-      `Expected object to be an instance of "${expectedName}" but was not an instanced object${suffix}`,
-    );
-  }
-  throw new AssertionError(`Expected object to be an instance of "${expectedName}" but was "${actualName}"${suffix}`);
+  const actualName =
+    actual === null ? "null" : typeof actual === "object" ? (actual.constructor?.name ?? "Object") : typeof actual;
+  let detail = ` but was "${actualName}"`;
+  if (expectedName === actualName) detail = "";
+  else if (actualName === "function") detail = " but was not an instanced object";
+  throw new AssertionError(`Expected object to be an instance of "${expectedName}"${detail}${suffixOf(message)}`);
 }
 
 /** Throw an `AssertionError` when `expected` does not match `actual`. */
 export function assertMatch(actual: string, expected: RegExp, message?: string): void {
   if (expected.test(actual)) return;
-  const suffix = message ? `: ${message}` : ".";
-  throw new AssertionError(`Expected actual: "${actual}" to match: "${expected}"${suffix}`);
+  throw new AssertionError(`Expected actual: "${actual}" to match: "${expected}"${suffixOf(message)}`);
 }
 
 /** Throw an `AssertionError` when `actual` does not contain `expected`. */
 export function assertStringIncludes(actual: string, expected: string, message?: string): void {
   if (actual.includes(expected)) return;
-  const suffix = message ? `: ${message}` : ".";
-  throw new AssertionError(`Expected actual: "${actual}" to contain: "${expected}"${suffix}`);
+  throw new AssertionError(`Expected actual: "${actual}" to contain: "${expected}"${suffixOf(message)}`);
 }
 
 /** Throw an `AssertionError` when `actual` lacks a value of `expected`. An object value matches by deep equality. */
@@ -409,30 +334,15 @@ export function assertArrayIncludes<T>(
   expected: ArrayLike<T> & object,
   message?: string,
 ): void {
-  const missing: unknown[] = [];
-  for (let index = 0; index < expected.length; index += 1) {
-    const item = expected[index];
-    let found = false;
-    if (item === null || (typeof item !== "object" && typeof item !== "function")) {
-      found = Array.prototype.includes.call(actual, item);
-    } else {
-      for (let other = 0; other < actual.length; other += 1) {
-        if (equal(item, actual[other])) {
-          found = true;
-          break;
-        }
-      }
-    }
-    if (!found) missing.push(item);
-  }
+  const candidates = Array.from(actual);
+  const missing = Array.from(expected).filter((item) => !candidates.some((candidate) => equal(item, candidate)));
   if (missing.length === 0) return;
-
-  const suffix = message ? `: ${message}` : ".";
   throw new AssertionError(
-    `Expected actual: "${show(actual)}" to include: "${show(expected)}"${suffix}\nmissing: ${show(missing)}`,
+    `Expected actual: "${inspect(actual)}" to include: "${inspect(expected)}"${suffixOf(message)}\nmissing: ${inspect(missing)}`,
   );
 }
 
+/** The pattern of an ANSI escape sequence, from `@std/internal` `styles`. */
 const ANSI_PATTERN = new RegExp(
   [
     "[\\u001B\\u009B][[\\]()#;?]*(?:(?:(?:(?:;[-a-zA-Z\\d\\/#&.:=?%@~_]+)*|[a-zA-Z\\d]+(?:;[-a-zA-Z\\d\\/#&.:=?%@~_]*)*)?\\u0007)",
@@ -441,10 +351,6 @@ const ANSI_PATTERN = new RegExp(
   "g",
 );
 
-function stripAnsiCode(text: string): string {
-  return text.replace(ANSI_PATTERN, "");
-}
-
 /** Throw an `AssertionError` when `error` is not an `Error`, or is not an instance of `errorClass`, or its message lacks `messageMatches`. */
 export function assertIsError<E extends Error = Error>(
   error: unknown,
@@ -452,29 +358,32 @@ export function assertIsError<E extends Error = Error>(
   messageMatches?: string | RegExp,
   message?: string,
 ): asserts error is E {
-  const suffix = message ? `: ${message}` : ".";
+  const suffix = suffixOf(message);
   if (!(error instanceof Error)) {
     throw new AssertionError(`Expected "error" to be an Error object${suffix}`);
   }
   if (errorClass && !(error instanceof errorClass)) {
     throw new AssertionError(
-      `Expected error to be instance of "${errorClass.name}", but was "${error?.constructor?.name}"${suffix}`,
+      `Expected error to be instance of "${errorClass.name}", but was "${error.constructor?.name}"${suffix}`,
     );
   }
-  let matches: boolean | undefined;
-  if (typeof messageMatches === "string") {
-    matches = stripAnsiCode(error.message).includes(stripAnsiCode(messageMatches));
-  }
-  if (messageMatches instanceof RegExp) {
-    matches = messageMatches.test(stripAnsiCode(error.message));
-  }
-  if (messageMatches && !matches) {
+  if (!messageMatches) return;
+  const text = error.message.replace(ANSI_PATTERN, "");
+  const matches =
+    typeof messageMatches === "string"
+      ? text.includes(messageMatches.replace(ANSI_PATTERN, ""))
+      : messageMatches.test(text);
+  if (!matches) {
+    const expected = typeof messageMatches === "string" ? JSON.stringify(messageMatches) : String(messageMatches);
     throw new AssertionError(
-      `Expected error message to include ${
-        messageMatches instanceof RegExp ? messageMatches.toString() : JSON.stringify(messageMatches)
-      }, but got ${JSON.stringify(error?.message)}${suffix}`,
+      `Expected error message to include ${expected}, but got ${JSON.stringify(error.message)}${suffix}`,
     );
   }
+}
+
+/** `true` for `Error` and for each class that extends it. */
+function isErrorClass(value: ErrorClass<Error>): boolean {
+  return value.prototype instanceof Error || value.prototype === Error.prototype;
 }
 
 /** Run `fn` and return the error that it throws. Throw an `AssertionError` when it does not throw. */
@@ -486,46 +395,33 @@ export function assertThrows<E extends Error = Error>(
   messageIncludes?: string,
   message?: string,
 ): E;
-export function assertThrows<E extends Error = Error>(
+export function assertThrows(
   fn: () => unknown,
-  errorClassOrMessage?: ErrorClass<E> | string,
+  errorClassOrMessage?: ErrorClass<Error> | string,
   messageIncludesOrMessage?: string,
   message?: string,
-): E | Error | unknown {
-  let errorClass: ErrorClass<E> | undefined;
+): unknown {
+  let errorClass: ErrorClass<Error> | undefined;
   let messageIncludes: string | undefined;
-  let thrown: unknown;
-
-  if (typeof errorClassOrMessage !== "string") {
-    if (
-      errorClassOrMessage === undefined ||
-      errorClassOrMessage?.prototype instanceof Error ||
-      errorClassOrMessage?.prototype === Error.prototype
-    ) {
-      errorClass = errorClassOrMessage;
-      messageIncludes = messageIncludesOrMessage;
-    } else {
-      message = messageIncludesOrMessage;
-    }
-  } else {
+  if (typeof errorClassOrMessage === "string") {
     message = errorClassOrMessage;
+  } else if (errorClassOrMessage === undefined || isErrorClass(errorClassOrMessage)) {
+    errorClass = errorClassOrMessage;
+    messageIncludes = messageIncludesOrMessage;
+  } else {
+    message = messageIncludesOrMessage;
   }
-  let doesThrow = false;
-  const suffix = message ? `: ${message}` : ".";
+  const suffix = suffixOf(message);
   try {
     fn();
   } catch (error) {
     if (errorClass) {
-      if (error instanceof Error === false) {
-        throw new AssertionError(`A non-Error object was thrown${suffix}`);
-      }
+      if (!(error instanceof Error)) throw new AssertionError(`A non-Error object was thrown${suffix}`);
       assertIsError(error, errorClass, messageIncludes, message);
     }
-    thrown = error;
-    doesThrow = true;
+    return error;
   }
-  if (!doesThrow) throw new AssertionError(`Expected function to throw${suffix}`);
-  return thrown;
+  throw new AssertionError(`Expected function to throw${suffix}`);
 }
 
 /** Run `fn` and return the error that its promise rejects with. Throw an `AssertionError` when it does not reject. */
@@ -537,64 +433,49 @@ export function assertRejects<E extends Error = Error>(
   messageIncludes?: string,
   message?: string,
 ): Promise<E>;
-export async function assertRejects<E extends Error = Error>(
+export async function assertRejects(
   fn: () => PromiseLike<unknown>,
-  errorClassOrMessage?: ErrorClass<E> | string,
+  errorClassOrMessage?: ErrorClass<Error> | string,
   messageIncludesOrMessage?: string,
   message?: string,
-): Promise<E | Error | unknown> {
-  let errorClass: ErrorClass<E> | undefined;
+): Promise<unknown> {
+  let errorClass: ErrorClass<Error> | undefined;
   let messageIncludes: string | undefined;
-  let thrown: unknown;
-
-  if (typeof errorClassOrMessage !== "string") {
-    if (
-      errorClassOrMessage === undefined ||
-      errorClassOrMessage.prototype instanceof Error ||
-      errorClassOrMessage.prototype === Error.prototype
-    ) {
-      errorClass = errorClassOrMessage;
-      messageIncludes = messageIncludesOrMessage;
-    }
-  } else {
+  if (typeof errorClassOrMessage === "string") {
     message = errorClassOrMessage;
+  } else if (errorClassOrMessage === undefined || isErrorClass(errorClassOrMessage)) {
+    errorClass = errorClassOrMessage;
+    messageIncludes = messageIncludesOrMessage;
   }
-  let doesThrow = false;
-  let isPromiseReturned = false;
-  const suffix = message ? `: ${message}` : ".";
+  const suffix = suffixOf(message);
+
+  let promise: PromiseLike<unknown> | undefined;
   try {
-    const possiblePromise = fn();
-    if (possiblePromise !== null && typeof possiblePromise === "object" && typeof possiblePromise.then === "function") {
-      isPromiseReturned = true;
-      await possiblePromise;
-    } else {
-      throw new Error();
-    }
+    promise = fn();
+  } catch {
+    // A function that throws and does not return a promise fails the same way as one that returns a value.
+  }
+  if (typeof promise !== "object" || promise === null || typeof promise.then !== "function") {
+    throw new AssertionError(`Function throws when expected to reject${suffix}`);
+  }
+  try {
+    await promise;
   } catch (error) {
-    if (!isPromiseReturned) {
-      throw new AssertionError(`Function throws when expected to reject${suffix}`);
-    }
     if (errorClass) {
-      if (!(error instanceof Error)) {
-        throw new AssertionError(`A non-Error object was rejected${suffix}`);
-      }
+      if (!(error instanceof Error)) throw new AssertionError(`A non-Error object was rejected${suffix}`);
       assertIsError(error, errorClass, messageIncludes, message);
     }
-    thrown = error;
-    doesThrow = true;
+    return error;
   }
-  if (!doesThrow) throw new AssertionError(`Expected function to reject${suffix}`);
-  return thrown;
+  throw new AssertionError(`Expected function to reject${suffix}`);
 }
 
 /** Throw an `AssertionError` at once. */
 export function fail(message?: string): never {
-  const suffix = message ? `: ${message}` : ".";
-  throw new AssertionError(`Failed assertion${suffix}`);
+  throw new AssertionError(`Failed assertion${suffixOf(message)}`);
 }
 
 /** Throw an `AssertionError` for code that must not run. */
 export function unreachable(message?: string): never {
-  const suffix = message ? `: ${message}` : ".";
-  throw new AssertionError(`Unreachable${suffix}`);
+  throw new AssertionError(`Unreachable${suffixOf(message)}`);
 }
