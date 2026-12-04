@@ -50,10 +50,10 @@ const STYLE = {
   link: "markdown.link",
 } as const;
 
-/** A contiguous source range of inline text: the inline index `at` maps to the source offset `src`. */
+/** A contiguous source range of inline text: the inline index `at` maps to the source offset `sourceOffset`. */
 interface SourceRun {
   at: number;
-  src: number;
+  sourceOffset: number;
   len: number;
 }
 
@@ -169,17 +169,17 @@ function isSetextHeading(lines: readonly string[], i: number): boolean {
   return next !== undefined && mayStartBlock(next) && line.trim() !== "" && !isBlockStart(line) && SETEXT.test(next);
 }
 
-function addSource(s: InlineSource, text: string, src: number): void {
+function addSource(s: InlineSource, text: string, sourceOffset: number): void {
   if (text === "") return;
   const last = s.runs.at(-1);
-  if (last !== undefined && last.src + last.len === src) last.len += text.length;
-  else s.runs.push({ at: s.text.length, src, len: text.length });
+  if (last !== undefined && last.sourceOffset + last.len === sourceOffset) last.len += text.length;
+  else s.runs.push({ at: s.text.length, sourceOffset, len: text.length });
   s.text += text;
 }
 
 /** One run, for text that comes from one contiguous source range. */
-function oneRun(text: string, src: number): SourceRun[] {
-  return text.length > 0 ? [{ at: 0, src, len: text.length }] : [];
+function oneRun(text: string, sourceOffset: number): SourceRun[] {
+  return text.length > 0 ? [{ at: 0, sourceOffset, len: text.length }] : [];
 }
 
 /** The run that holds the inline index `i`. The runs cover the whole inline text in order. */
@@ -192,9 +192,9 @@ function runFor(runs: readonly SourceRun[], i: number): SourceRun {
 }
 
 /** The source offset of the inline index `i`. `end` gives the offset after that character. */
-function srcAt(runs: readonly SourceRun[], i: number, end: boolean): number {
+function sourceOffsetAt(runs: readonly SourceRun[], i: number, end: boolean): number {
   const r = runFor(runs, i);
-  const o = r.src + Math.min(Math.max(0, i - r.at), r.len - 1);
+  const o = r.sourceOffset + Math.min(Math.max(0, i - r.at), r.len - 1);
   return end ? o + 1 : o;
 }
 
@@ -262,16 +262,17 @@ function parseLines(lines: readonly string[], starts: readonly number[]): Block[
     const heading = canStartBlock ? HEADING.exec(line) : null;
     if (heading !== null) {
       const headingText = (heading[4] ?? "").replace(HEADING_TAIL, "").trim();
-      const src = start(i) + (heading[1] as string).length + (heading[2] as string).length + (heading[3] ?? "").length;
-      push({ kind: "heading", text: headingText, runs: oneRun(headingText, src) }, i, i + 1);
+      const sourceOffset =
+        start(i) + (heading[1] as string).length + (heading[2] as string).length + (heading[3] ?? "").length;
+      push({ kind: "heading", text: headingText, runs: oneRun(headingText, sourceOffset) }, i, i + 1);
       i++;
       continue;
     }
 
     if (isSetextHeading(lines, i)) {
       const headingText = line.trim();
-      const src = start(i) + line.length - line.trimStart().length;
-      push({ kind: "heading", text: headingText, runs: oneRun(headingText, src) }, i, i + 2);
+      const sourceOffset = start(i) + line.length - line.trimStart().length;
+      push({ kind: "heading", text: headingText, runs: oneRun(headingText, sourceOffset) }, i, i + 2);
       i += 2;
       continue;
     }
@@ -712,17 +713,25 @@ function resolveSegments(pieces: readonly Piece[], runs: readonly SourceRun[]): 
   for (const p of pieces) {
     if (p.text.length === 0) out.push({ text: "", style: p.style });
     else if (p.len !== p.text.length) {
-      const source = mapping("replacement", srcAt(runs, p.at, false), srcAt(runs, p.at + p.len - 1, true));
+      const source = mapping(
+        "replacement",
+        sourceOffsetAt(runs, p.at, false),
+        sourceOffsetAt(runs, p.at + p.len - 1, true),
+      );
       out.push(withLink({ text: p.text, style: p.style, source }, p.link));
     } else {
       let k = 0;
       while (k < p.text.length) {
         const r = runFor(runs, p.at + k);
         const take = Math.min(p.text.length - k, Math.max(1, r.at + r.len - (p.at + k)));
-        const src = r.src + (p.at + k - r.at);
+        const sourceOffset = r.sourceOffset + (p.at + k - r.at);
         out.push(
           withLink(
-            { text: p.text.slice(k, k + take), style: p.style, source: mapping("text", src, src + take) },
+            {
+              text: p.text.slice(k, k + take),
+              style: p.style,
+              source: mapping("text", sourceOffset, sourceOffset + take),
+            },
             p.link,
           ),
         );

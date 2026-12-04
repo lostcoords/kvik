@@ -1,0 +1,9 @@
+#!/bin/sh
+# Accept a Conventional Commit subject: `type(scope)!: text`, with the text in lowercase.
+subject=$(head -n 1 "$1")
+pattern='^(build|chore|ci|docs|feat|fix|perf|refactor|revert|style|test)(\([a-z0-9-]+(, [a-z0-9-]+)*\))?!?: [a-z0-9`]'
+if ! printf '%s\n' "$subject" | grep -qE "$pattern"; then
+  echo "The subject is not a Conventional Commit: $subject" >&2
+  echo 'Write `type(scope): text` in imperative English, for example `feat(kvik-tui)!: give the size of a cell`.' >&2
+  exit 1
+fi

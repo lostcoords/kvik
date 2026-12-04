@@ -84,14 +84,14 @@ async fn bind() -> (TcpListener, u16) {
 /// before a new request.
 pub(crate) async fn read_request(stream: &mut TcpStream) -> Option<Seen> {
     let mut bytes = Vec::new();
-    let mut buf = [0u8; 4096];
+    let mut buffer = [0u8; 4096];
     let head_end = loop {
-        let n = stream.read(&mut buf).await.unwrap();
+        let n = stream.read(&mut buffer).await.unwrap();
         if n == 0 {
             assert!(bytes.is_empty(), "the client closed before the end of its head");
             return None;
         }
-        bytes.extend_from_slice(&buf[..n]);
+        bytes.extend_from_slice(&buffer[..n]);
         if let Some(at) = bytes.windows(4).position(|w| w == b"\r\n\r\n") {
             break at + 4;
         }
@@ -113,9 +113,9 @@ pub(crate) async fn read_request(stream: &mut TcpStream) -> Option<Seen> {
         .first()
         .map_or(0, |value| value.parse().unwrap());
     while bytes.len() < head_end + length {
-        let n = stream.read(&mut buf).await.unwrap();
+        let n = stream.read(&mut buffer).await.unwrap();
         assert_ne!(n, 0, "the client closed before the end of its body");
-        bytes.extend_from_slice(&buf[..n]);
+        bytes.extend_from_slice(&buffer[..n]);
     }
     seen.body = bytes[head_end..].to_vec();
     Some(seen)
@@ -123,8 +123,8 @@ pub(crate) async fn read_request(stream: &mut TcpStream) -> Option<Seen> {
 
 /// Wait until the client closes the connection.
 async fn wait_for_close(stream: &mut TcpStream) {
-    let mut buf = [0u8; 64];
-    while matches!(stream.read(&mut buf).await, Ok(n) if n != 0) {}
+    let mut buffer = [0u8; 64];
+    while matches!(stream.read(&mut buffer).await, Ok(n) if n != 0) {}
 }
 
 /// Answer one request with each of `answers`, and give what the server read of each request.

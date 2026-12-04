@@ -22,13 +22,13 @@ export function stack(direction: Direction, children: readonly StackChild[]): Vi
       const share = fills === 0 ? 0 : Math.floor(left / fills);
       const lastFill = cells.lastIndexOf(undefined);
       let at = 0;
-      return children.map(({ view }, index) => {
+      return children.map((child, index) => {
         const count = cells[index] ?? (index === lastFill ? left - share * (fills - 1) : share);
         const start = at;
         at += count;
         return direction === "row"
-          ? { view, rect: { column: start, row: 0, width: count, height: size.height } }
-          : { view, rect: { column: 0, row: start, width: size.width, height: count } };
+          ? { view: child.view, rect: { column: start, row: 0, width: count, height: size.height } }
+          : { view: child.view, rect: { column: 0, row: start, width: size.width, height: count } };
       });
     },
     draw(): void {},

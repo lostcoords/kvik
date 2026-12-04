@@ -1,0 +1,5 @@
+// A parameter has a plain name, so the reader keeps the context of its fields. A tuple of entries stays clearer as `[name, value]`.
+JsObjectBindingPattern() as $pattern where {
+  $pattern <: within or { JsFormalParameter(), JsArrowFunctionExpression(parameters = $pattern) },
+  register_diagnostic(span = $pattern, message = "Give the parameter a plain name. Read its fields with dot notation.")
+}

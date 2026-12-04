@@ -1,0 +1,5 @@
+// A name is a full word. The list matches `disallowed-names` in clippy.toml.
+JsIdentifierBinding() as $binding where {
+  $binding <: r"^(buf|cb|cfg|ctx|dst|err|idx|msg|opts|req|res|resp|src|tmp|val|evt|elem|el)$",
+  register_diagnostic(span = $binding, message = "Use a full word for the name.")
+}

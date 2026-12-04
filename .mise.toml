@@ -18,4 +18,10 @@ run = [
   "biome ci --error-on-warnings",
   # Build each crate with its own features only, so a feature that another crate turns on hides no gap.
   'for manifest in crates/*/Cargo.toml; do cargo check --manifest-path "$manifest" --all-targets; done',
+  # A direct dependency needs the approval of the user. The list holds the approved ones.
+  '''cargo tree --workspace --target all --edges normal,build,dev --depth 1 --no-dedupe --prefix none --format '{p}' \
+    | grep -v '(/' | awk 'NF { print $1 }' | sort -u | diff -u dependencies.txt - \
+    || { echo "The direct dependencies changed. Ask the user to approve each new one, then update dependencies.txt." >&2; exit 1; }''',
+  # The project is pre-release: a change breaks the old API and keeps no deprecated path.
+  '''! git grep -nE '#\[deprecated|@deprecated' -- crates || { echo "Remove the deprecated item. Break the API instead." >&2; exit 1; }''',
 ]

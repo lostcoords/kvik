@@ -47,7 +47,7 @@ adds globals. It adds its state with `Runtime::set_app_data`.
 ## Development
 
 Run every tool through [mise](https://mise.jdx.dev): `mise run check` runs each check that a change must pass. The
-pre-commit hook checks the format and the types:
+pre-commit hook checks the format and the types, and the commit-msg hook checks the Conventional Commit subject:
 
 ```sh
 git config core.hooksPath .githooks

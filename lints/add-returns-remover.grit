@@ -1,0 +1,12 @@
+or {
+  TsPropertySignatureTypeMember(name = $name, type_annotation = TsTypeAnnotation(ty = TsFunctionType(return_type = $return))),
+  TsMethodSignatureTypeMember(name = $name, return_type_annotation = TsReturnTypeAnnotation(ty = $return)),
+  TsMethodSignatureClassMember(name = $name, return_type_annotation = TsReturnTypeAnnotation(ty = $return)),
+  TsDeclareFunctionDeclaration(id = $name, return_type_annotation = TsReturnTypeAnnotation(ty = $return))
+} where {
+  $name <: r"add[A-Z].*",
+  // The web model keeps its own shape.
+  not $name <: "addEventListener",
+  not $return <: r"\(\)\s*=>\s*void",
+  register_diagnostic(span = $name, message = "An add* registration returns its remover: `() => void`.")
+}

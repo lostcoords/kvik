@@ -304,7 +304,7 @@ impl Client {
         };
         http1::handshake(TokioIo::new(socket))
             .await
-            .map_err(|err| error_of(&err))
+            .map_err(|error| error_of(&error))
     }
 }
 
@@ -561,18 +561,18 @@ impl Drop for Pooled {
 }
 
 /// Name one hyper failure. A truncated message is a lost connection, and a parse failure a malformed response.
-fn error_of(err: &hyper::Error) -> Error {
+fn error_of(error: &hyper::Error) -> Error {
     // hyper refused to send the request, so nothing left.
-    if err.is_user() {
+    if error.is_user() {
         return Error::InvalidRequest;
     }
-    if err.is_parse() || err.is_parse_status() {
+    if error.is_parse() || error.is_parse_status() {
         return Error::MalformedResponse;
     }
-    if err.is_incomplete_message() {
+    if error.is_incomplete_message() {
         return Error::ConnectionLost;
     }
-    let mut source = std::error::Error::source(err);
+    let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
         if let Some(io) = cause.downcast_ref::<io::Error>() {
             return io_error(io);
@@ -695,7 +695,7 @@ impl Body {
         if let Some((_, connection)) = &mut self.pooled.open {
             match Pin::new(connection).poll(cx) {
                 Poll::Ready(Ok(())) => self.pooled.open = None,
-                Poll::Ready(Err(err)) => return self.fail(error_of(&err)),
+                Poll::Ready(Err(error)) => return self.fail(error_of(&error)),
                 Poll::Pending => {}
             }
         }
@@ -710,7 +710,7 @@ impl Body {
                         return Poll::Ready(Some(Ok(data)));
                     }
                 }
-                Poll::Ready(Some(Err(err))) => return self.fail(error_of(&err)),
+                Poll::Ready(Some(Err(error))) => return self.fail(error_of(&error)),
                 Poll::Ready(None) => {
                     self.done = true;
                     self.armed = None;

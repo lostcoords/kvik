@@ -3,6 +3,20 @@
   "files": {
     "includes": ["crates/*/modules/**/*.ts", "crates/*/types/**/*.ts", "crates/*/type-tests/**/*.ts"]
   },
+  "plugins": [
+    {
+      "path": "./lints/plain-parameters.grit",
+      "includes": ["**/modules/**/*.ts"]
+    },
+    {
+      "path": "./lints/full-word-names.grit",
+      "includes": ["**/modules/**/*.ts"]
+    },
+    {
+      "path": "./lints/add-returns-remover.grit",
+      "includes": ["**/types/**/*.d.ts"]
+    }
+  ],
   "formatter": {
     "indentStyle": "space",
     "indentWidth": 2,
