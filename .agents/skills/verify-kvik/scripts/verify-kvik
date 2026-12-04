@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# The helper of the verify-kvik skill: build the kvik binary, check it, drive it in scratch folders, and keep the
+# evidence of each drive in target/verify-kvik/<run>/. See ../SKILL.md.
+set -euo pipefail
+
+repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+root="$repo/target/verify-kvik"
+binary=${KVIK_BIN:-"$repo/target/debug/kvik"}
+
+usage() {
+  cat <<'EOF'
+Usage: verify-kvik <command>
+  build [--release]                Build the kvik binary (target/debug/kvik, or target/release/kvik).
+  doctor                           Check that the binary exists, runs, and is newer than every source file.
+  new-run                          Start a run: make target/verify-kvik/<run>/ and print its path.
+  workdir <case>                   Make and print the scratch folder of <case> in the current run.
+  drive <case> [--expect-code N] [--stdin FILE] -- <command...>
+                                   Run <command> in the scratch folder of <case>, with kvik first on PATH and its
+                                   own cache, and record the evidence. Prints the summary.
+  serve [--port N]                 Start a local HTTP server for fetch (python3), body "hello from verify-kvik".
+  cleanup [run]                    Stop the servers of the run and remove its scratch folders. The evidence stays.
+  path                             Print the folder of the current run.
+Environment: KVIK_BIN chooses the binary (default target/debug/kvik).
+EOF
+}
+
+current_run() {
+  if [[ ! -f "$root/latest" ]]; then
+    echo "verify-kvik: no run: start one with verify-kvik new-run" >&2
+    exit 2
+  fi
+  cat "$root/latest"
+}
+
+newest_source() {
+  find "$repo/crates" \( -name '*.rs' -o -name '*.ts' -o -name 'Cargo.toml' \) -newer "$binary" -print -quit
+}
+
+command=${1:-}
+[[ $# -gt 0 ]] && shift
+case "$command" in
+  build)
+    if [[ "${1:-}" == "--release" ]]; then
+      (cd "$repo" && mise exec -- cargo build --release -p kvik-cli)
+    else
+      (cd "$repo" && mise exec -- cargo build -p kvik-cli)
+    fi
+    ;;
+
+  doctor)
+    status=0
+    if [[ ! -x "$binary" ]]; then
+      echo "FAIL binary: $binary is missing: run verify-kvik build"
+      exit 1
+    fi
+    version=$("$binary" --version) || { echo "FAIL binary: $binary --version failed"; exit 1; }
+    echo "ok   binary: $binary ($version)"
+    stale=$(newest_source)
+    if [[ -n "$stale" ]]; then
+      echo "FAIL build: $stale is newer than the binary: run verify-kvik build"
+      status=1
+    else
+      echo "ok   build: no source file is newer than the binary"
+    fi
+    echo "ok   commit: $(git -C "$repo" rev-parse --short HEAD)$(git -C "$repo" diff --quiet -- crates || echo ' (crates have uncommitted changes)')"
+    if [[ -f "$root/latest" ]]; then
+      run=$(cat "$root/latest")
+      echo "ok   run: $run"
+      for pidfile in "$run"/servers/*.pid; do
+        [[ -e "$pidfile" ]] || continue
+        if kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+          echo "ok   server: $(basename "$pidfile" .pid) (pid $(cat "$pidfile"))"
+        else
+          echo "FAIL server: $(basename "$pidfile" .pid) is not running"
+          status=1
+        fi
+      done
+    else
+      echo "ok   run: none yet (verify-kvik new-run)"
+    fi
+    exit "$status"
+    ;;
+
+  new-run)
+    run="$root/$(date +%Y%m%d-%H%M%S)-$$"
+    mkdir -p "$run"
+    echo "$run" >"$root/latest"
+    {
+      echo "binary: $binary"
+      echo "version: $("$binary" --version 2>&1 || true)"
+      echo "commit: $(git -C "$repo" rev-parse HEAD)"
+      echo "started: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+    } >"$run/run.txt"
+    echo "$run"
+    ;;
+
+  workdir)
+    [[ $# -eq 1 ]] || { usage >&2; exit 2; }
+    run=$(current_run)
+    mkdir -p "$run/$1/work"
+    echo "$run/$1/work"
+    ;;
+
+  drive)
+    [[ $# -ge 1 ]] || { usage >&2; exit 2; }
+    case_name=$1
+    shift
+    expect=""
+    stdin=/dev/null
+    while [[ $# -gt 0 && "$1" != "--" ]]; do
+      case "$1" in
+        --expect-code) expect=$2; shift 2 ;;
+        --stdin) stdin=$2; shift 2 ;;
+        *) usage >&2; exit 2 ;;
+      esac
+    done
+    [[ "${1:-}" == "--" ]] || { usage >&2; exit 2; }
+    shift
+    [[ $# -gt 0 ]] || { usage >&2; exit 2; }
+    run=$(current_run)
+    work="$run/$case_name/work"
+    mkdir -p "$work" "$run/$case_name/cache"
+    step=1
+    while [[ -e "$run/$case_name/$step" ]]; do step=$((step + 1)); done
+    evidence="$run/$case_name/$step"
+    mkdir -p "$evidence"
+    (cd "$work" && find . -type f -exec shasum {} + | sort -k2) >"$evidence/files-before.txt"
+    printf '%q ' "$@" >"$evidence/command.txt"
+    echo >>"$evidence/command.txt"
+    echo "cwd: $work" >>"$evidence/command.txt"
+    start=$(date +%s)
+    set +e
+    (cd "$work" && PATH="$(dirname "$binary"):$PATH" XDG_CACHE_HOME="$run/$case_name/cache" "$@" <"$stdin" \
+      >"$evidence/stdout.txt" 2>"$evidence/stderr.txt")
+    code=$?
+    set -e
+    echo "$code" >"$evidence/exit-code.txt"
+    echo "$(($(date +%s) - start)) s" >"$evidence/duration.txt"
+    (cd "$work" && find . -type f -exec shasum {} + | sort -k2) >"$evidence/files-after.txt"
+    diff "$evidence/files-before.txt" "$evidence/files-after.txt" | sed -n 's/^> [0-9a-f]*  //p' >"$evidence/files-written.txt" || true
+    while read -r file; do
+      [[ -n "$file" ]] || continue
+      mkdir -p "$evidence/written/$(dirname "$file")"
+      if [[ $(wc -c <"$work/$file") -le 1048576 ]]; then cp "$work/$file" "$evidence/written/$file"; fi
+    done <"$evidence/files-written.txt"
+    verdict=""
+    if [[ -n "$expect" ]]; then
+      if [[ "$code" == "$expect" ]]; then verdict=" PASS (expected $expect)"; else verdict=" FAIL (expected $expect)"; fi
+    fi
+    echo "== $case_name/$step: exit $code$verdict"
+    echo "-- command: $(head -1 "$evidence/command.txt")"
+    for stream in stdout stderr; do
+      echo "-- $stream:"
+      head -c 4000 "$evidence/$stream.txt"
+      [[ ! -s "$evidence/$stream.txt" || $(tail -c 1 "$evidence/$stream.txt" | od -An -c) == *'\n'* ]] || echo
+    done
+    echo "-- files written: $(tr '\n' ' ' <"$evidence/files-written.txt")"
+    echo "-- evidence: $evidence"
+    [[ -z "$expect" || "$code" == "$expect" ]]
+    ;;
+
+  serve)
+    port=8766
+    [[ "${1:-}" == "--port" ]] && port=$2
+    run=$(current_run)
+    mkdir -p "$run/servers/site-$port"
+    echo -n "hello from verify-kvik" >"$run/servers/site-$port/index.html"
+    python3 -m http.server "$port" --bind 127.0.0.1 --directory "$run/servers/site-$port" \
+      >"$run/servers/http-$port.log" 2>&1 &
+    echo $! >"$run/servers/http-$port.pid"
+    for _ in $(seq 50); do
+      if curl -s "http://127.0.0.1:$port/" >/dev/null 2>&1; then
+        echo "serving http://127.0.0.1:$port/ (pid $(cat "$run/servers/http-$port.pid"))"
+        exit 0
+      fi
+      sleep 0.1
+    done
+    echo "verify-kvik: the server on port $port did not start: see $run/servers/http-$port.log" >&2
+    exit 1
+    ;;
+
+  cleanup)
+    run=${1:-$(current_run)}
+    for pidfile in "$run"/servers/*.pid; do
+      [[ -e "$pidfile" ]] || continue
+      kill "$(cat "$pidfile")" 2>/dev/null || true
+      rm -f "$pidfile"
+    done
+    rm -rf "$run"/servers/site-*
+    find "$run" -mindepth 2 -maxdepth 2 -type d \( -name work -o -name cache \) -exec rm -rf {} +
+    echo "cleaned $run: servers stopped, scratch folders removed, evidence kept"
+    ;;
+
+  path)
+    current_run
+    ;;
+
+  *)
+    usage
+    [[ -z "$command" || "$command" == "-h" || "$command" == "--help" ]] || exit 2
+    ;;
+esac
