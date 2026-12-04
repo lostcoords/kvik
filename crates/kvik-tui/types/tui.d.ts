@@ -1370,7 +1370,68 @@ declare module "kvik:tui" {
     readonly image: ImageBitmap | LiveImage;
   }
 
-  export type Element = TextElement | StackElement | BoxElement | SpacerElement | PaintElement | ImageElement;
+  /** A row of a list with its own style, over the style of the list. */
+  export interface ListItem {
+    readonly text: string;
+    readonly style?: CanvasStyle | undefined;
+  }
+
+  export interface ListOptions extends ElementSizing {
+    /** The selection and the scroll of the list, which the program keeps across frames. */
+    readonly state: ListState;
+    readonly style?: CanvasStyle | undefined;
+    /** The style of the selected row, over the style of its item. The default is `{ reverse: true }`. */
+    readonly selectedStyle?: CanvasStyle | undefined;
+  }
+
+  /**
+   * A list of items, one row each, that scrolls so its selected item shows. Rust reads only the items that show, so a
+   * list of 100,000 items costs what its shown rows cost. Without a `height`, it takes one row for each item.
+   */
+  export interface ListElement extends ListOptions {
+    readonly kind: "list";
+    readonly items: readonly (string | ListItem)[];
+  }
+
+  /**
+   * The selection and the scroll of a list, as the `ListState` of ratatui: the program keeps it, changes `selected`,
+   * and each render cuts `selected` to the last item, moves `offset` so the selected item shows, and sets `height` to
+   * the rows that show.
+   *
+   * ```ts
+   * const state = new ListState(0);
+   * // onKey: if (state.handleKey(event)) terminal.requestFrame();
+   * // onDraw: canvas.render(list(files, { state, grow: 1 }));
+   * ```
+   */
+  export class ListState {
+    constructor(selected?: number);
+    /** The index of the selected item, or `undefined` for none. */
+    selected: number | undefined;
+    /** The index of the first item that shows. */
+    offset: number;
+    /** The rows that showed at the last render. */
+    height: number;
+    select(index: number | undefined): void;
+    /** Select the next item. With no selection, select the first one. */
+    selectNext(): void;
+    /** Select the previous item. With no selection, select the first one. */
+    selectPrevious(): void;
+    selectFirst(): void;
+    /** Select the last item: the render cuts the index to the last one. */
+    selectLast(): void;
+    /** Move the selection for ArrowDown, ArrowUp, Home, End, PageDown, and PageUp. Gives whether the key moved it. */
+    handleKey(event: TerminalKeyEvent): boolean;
+  }
+
+  export type Element =
+    | TextElement
+    | StackElement
+    | BoxElement
+    | SpacerElement
+    | PaintElement
+    | ImageElement
+    | ListElement;
 
   /** Text that wraps at the width of its rect. Rust wraps and measures it. */
   export function text(content: string, options?: TextOptions): TextElement;
@@ -1384,6 +1445,8 @@ declare module "kvik:tui" {
   export function spacer(options?: ElementSizing): Element;
   /** An element that draws `bitmap`, from `Terminal.createImageBitmap` or `tui.createImageBitmap`. */
   export function image(bitmap: ImageBitmap | LiveImage, options?: ElementSizing): ImageElement;
+  /** A list of `items`, one row each, that shows its selected item. */
+  export function list(items: readonly (string | ListItem)[], options: ListOptions): ListElement;
   /** An element that paints itself on a canvas of its rect. */
   export function paint(draw: (canvas: Canvas) => void, options?: ElementSizing): PaintElement;
 

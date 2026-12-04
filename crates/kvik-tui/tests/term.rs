@@ -1504,3 +1504,70 @@ async fn an_image_element_draws_its_bitmap_in_the_rows_of_its_aspect() {
         "the text is not on the row below the image: {written:?}"
     );
 }
+
+#[tokio::test(flavor = "local")]
+async fn a_list_shows_its_selected_item_and_gives_its_state_the_scroll() {
+    let folder = folder("a_list_shows_its_selected_item_and_gives_its_state_the_scroll");
+    let output = Output::default();
+    let (display, _requests) =
+        Display::new(Size { columns: 12, rows: 4 }, Box::new(output.clone()), TRUECOLOR).unwrap();
+    let (faults, mut reports) = mpsc::unbounded_channel();
+    let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), faults).await;
+    evaluate::<()>(
+        &runtime,
+        "const { Terminal, ListState, column, list, text } = await import('kvik:tui');
+         globalThis.state = new ListState(6);
+         const items = Array.from({ length: 100000 }, (_, index) => `item ${index}`);
+         await Terminal.open({
+           onDraw: (screen) => screen.render(column([text('head'), list(items, { state, grow: 1 })])),
+         });",
+    )
+    .await
+    .unwrap();
+    tui.show(None);
+    kvik_core::wait_for_settled().await;
+
+    let written = output.text(&display);
+    assert!(reports.try_recv().is_err(), "the render reported a fault");
+    for (row, item) in [(2, "item 4"), (3, "item 5")] {
+        assert!(
+            written.contains(&format!("\x1b[{row};1H{item}")),
+            "no {item} on row {row}: {written:?}"
+        );
+    }
+    let selected = written.find("item 6").unwrap();
+    let before = &written[written[..selected].rfind('H').unwrap()..selected];
+    assert!(
+        before.contains(";7m") || before.contains("[7m"),
+        "the selected row is not reverse: {before:?}"
+    );
+    assert_eq!(
+        evaluate::<String>(&runtime, "return `${state.selected} ${state.offset} ${state.height}`;")
+            .await
+            .unwrap(),
+        "6 4 3"
+    );
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_list_state_moves_its_selection_by_the_keys_of_a_list() {
+    let result = run_without_display(
+        "a_list_state_moves_its_selection_by_the_keys_of_a_list",
+        "const { ListState } = await import('kvik:tui');
+         const state = new ListState();
+         state.height = 10;
+         const key = (name) => ({ type: 'key', key: name, text: '', ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, superKey: false, hyperKey: false });
+         const steps = [];
+         for (const name of ['ArrowDown', 'ArrowDown', 'PageDown', 'ArrowUp', 'PageUp', 'End', 'Home', 'x']) {
+           const moved = state.handleKey(key(name));
+           steps.push(`${name}:${moved ? state.selected : 'no'}`);
+         }
+         return steps.join(' ');",
+    )
+    .await;
+
+    assert_eq!(
+        result,
+        "ArrowDown:0 ArrowDown:1 PageDown:10 ArrowUp:9 PageUp:0 End:9007199254740991 Home:0 x:no"
+    );
+}

@@ -10,10 +10,15 @@ import type {
   ElementSizing,
   ImageBitmap,
   ImageElement,
+  ListElement,
+  ListItem,
+  ListOptions,
   LiveImage,
   PaintElement,
   StackElement,
   StackOptions,
+  Style,
+  TerminalKeyEvent,
   TextElement,
   TextOptions,
 } from "kvik:tui";
@@ -44,4 +49,67 @@ export function paint(draw: PaintElement["draw"], options: ElementSizing = {}): 
 
 export function image(bitmap: ImageBitmap | LiveImage, options: ElementSizing = {}): ImageElement {
   return { kind: "image", image: bitmap, ...options };
+}
+
+/** The style of the selected row of a list without a `selectedStyle`. */
+const SELECTED: Style = Object.freeze({ reverse: true });
+
+export function list(items: readonly (string | ListItem)[], options: ListOptions): ListElement {
+  return { kind: "list", items, selectedStyle: SELECTED, ...options };
+}
+
+export class ListState {
+  selected: number | undefined;
+  offset = 0;
+  height = 0;
+
+  constructor(selected?: number) {
+    this.selected = selected;
+  }
+
+  select(index: number | undefined): void {
+    this.selected = index;
+  }
+
+  selectNext(): void {
+    this.selected = this.selected === undefined ? 0 : this.selected + 1;
+  }
+
+  selectPrevious(): void {
+    this.selected = this.selected === undefined ? 0 : Math.max(0, this.selected - 1);
+  }
+
+  selectFirst(): void {
+    this.selected = 0;
+  }
+
+  selectLast(): void {
+    this.selected = Number.MAX_SAFE_INTEGER;
+  }
+
+  handleKey(event: TerminalKeyEvent): boolean {
+    const page = Math.max(1, this.height - 1);
+    switch (event.key) {
+      case "ArrowDown":
+        this.selectNext();
+        return true;
+      case "ArrowUp":
+        this.selectPrevious();
+        return true;
+      case "Home":
+        this.selectFirst();
+        return true;
+      case "End":
+        this.selectLast();
+        return true;
+      case "PageDown":
+        this.selected = (this.selected ?? 0) + page;
+        return true;
+      case "PageUp":
+        this.selected = Math.max(0, (this.selected ?? 0) - page);
+        return true;
+      default:
+        return false;
+    }
+  }
 }

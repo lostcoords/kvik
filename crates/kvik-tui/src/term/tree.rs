@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use kvik_term::{Screen, Style, graphemes};
-use rquickjs::{Ctx, Function, Object, Value};
+use rquickjs::{Array, Ctx, Function, Object, Value};
 
 use super::{Frames, style_of};
 use crate::display::Display;
@@ -78,6 +78,12 @@ enum Node {
         index: usize,
         sizing: Sizing,
     },
+    /// A list: `index` is its place in the lists of the reader, and `length` its count of items.
+    List {
+        index: usize,
+        length: usize,
+        sizing: Sizing,
+    },
     /// An image of the terminal: its id, or `None` after a close, its size in pixels, and the pixels of a cell.
     Picture {
         id: Option<u32>,
@@ -92,6 +98,33 @@ enum Node {
 struct Drawn {
     canvases: Vec<Area>,
     images: Vec<(u32, Area)>,
+    lists: Vec<(usize, Area)>,
+}
+
+/// A list of the JavaScript: its items, its state, and its styles. Rust reads only the items that show.
+struct ListSource<'js> {
+    items: Array<'js>,
+    state: Object<'js>,
+    style: Value<'js>,
+    selected_style: Value<'js>,
+}
+
+/// The shown part of a list of `length` items in `height` rows: the selected item, cut to the last one, and the first
+/// shown item, moved so the selected item shows, as `ListState` of ratatui moves its offset.
+fn window(length: usize, selected: Option<usize>, offset: usize, height: usize) -> (Option<usize>, usize) {
+    if length == 0 {
+        return (None, 0);
+    }
+    let selected = selected.map(|selected| selected.min(length - 1));
+    let mut offset = offset.min(length.saturating_sub(height.max(1)));
+    if let Some(selected) = selected {
+        if selected < offset {
+            offset = selected;
+        } else if height > 0 && selected >= offset + height {
+            offset = selected + 1 - height;
+        }
+    }
+    (selected, offset)
 }
 
 /// A rect of cells on the screen.
@@ -139,6 +172,7 @@ struct Reader<'js> {
     resolve: Function<'js>,
     resolved: HashMap<(StyleKey, StyleKey), Style>,
     draws: Vec<Value<'js>>,
+    lists: Vec<ListSource<'js>>,
     /// The pixels of a cell: width, then height.
     cell: (u32, u32),
 }
@@ -190,6 +224,60 @@ impl<'js> Reader<'js> {
         Ok(cell)
     }
 
+    /// The shown rows of the list `index` in `area`, each with its rect, its text, its style, and whether it is the
+    /// selected row. Moves the state of the
+    /// list, so its selected item shows, and gives it the rows that show.
+    fn list_rows(
+        &mut self,
+        index: usize,
+        area: Area,
+        rows: &mut Vec<(Area, String, Style, bool)>,
+    ) -> rquickjs::Result<()> {
+        let Some(source) = self.lists.get(index) else {
+            return Ok(());
+        };
+        let (items, state) = (source.items.clone(), source.state.clone());
+        let (style, selected_style) = (source.style.clone(), source.selected_style.clone());
+        let selected = state
+            .get::<_, Option<f64>>("selected")?
+            .filter(|selected| *selected >= 0.0)
+            .map(|selected| {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "the value is from 0, and the cast saturates past the last item"
+                )]
+                let selected = selected as usize;
+                selected
+            });
+        let offset = cells(state.get("offset")?).map_or(0, usize::from);
+        let height = usize::from(area.height);
+        let (selected, offset) = window(items.len(), selected, offset, height);
+        state.set("selected", selected)?;
+        state.set("offset", offset)?;
+        state.set("height", height)?;
+        let none = Value::new_undefined(self.ctx.clone());
+        for row in 0..height.min(items.len().saturating_sub(offset)) {
+            let item: Value<'js> = items.get(offset + row)?;
+            let (text, own) = if let Some(text) = item.as_string() {
+                (text.to_string()?, none.clone())
+            } else {
+                let object = Object::from_value(item)?;
+                (object.get("text")?, object.get("style")?)
+            };
+            let base = if own.is_undefined() { style.clone() } else { own };
+            let chosen = Some(offset + row) == selected;
+            let cell = self.style(base, if chosen { selected_style.clone() } else { none.clone() })?;
+            let part = Area {
+                row: area.row + count(row),
+                height: 1,
+                ..area
+            };
+            rows.push((part, text, cell, chosen));
+        }
+        Ok(())
+    }
+
     /// Read the element `value`. Each `paint` element adds its draw function to `draws`.
     fn node(&mut self, value: Value<'js>) -> rquickjs::Result<Node> {
         let object: Object<'js> = Object::from_value(value)?;
@@ -232,6 +320,21 @@ impl<'js> Reader<'js> {
                 }
             }
             "spacer" => Node::Spacer { sizing },
+            "list" => {
+                let items: Array<'js> = object.get("items")?;
+                let length = items.len();
+                self.lists.push(ListSource {
+                    items,
+                    state: object.get("state")?,
+                    style: object.get("style")?,
+                    selected_style: object.get("selectedStyle")?,
+                });
+                Node::List {
+                    index: self.lists.len() - 1,
+                    length,
+                    sizing,
+                }
+            }
             "image" => {
                 let image: Object<'js> = object.get("image")?;
                 let side = |name: &str| -> rquickjs::Result<u32> { Ok(cells(image.get(name)?).map_or(0, u32::from)) };
@@ -379,7 +482,8 @@ impl Node {
             | Self::Frame { sizing, .. }
             | Self::Spacer { sizing }
             | Self::Paint { sizing, .. }
-            | Self::Picture { sizing, .. } => *sizing,
+            | Self::Picture { sizing, .. }
+            | Self::List { sizing, .. } => *sizing,
         }
     }
 
@@ -423,6 +527,10 @@ impl Node {
                     .saturating_add(edge)
             }
             Self::Spacer { .. } | Self::Paint { .. } => 0,
+            Self::List { length, .. } => match axis {
+                Axis::Vertical => count(*length),
+                Axis::Horizontal => 0,
+            },
             Self::Picture {
                 pixels: (width, height),
                 cell: (cell_width, cell_height),
@@ -529,6 +637,7 @@ impl Node {
                     drawn.images.push((*id, area));
                 }
             }
+            Self::List { index, .. } => drawn.lists.push((*index, area)),
         }
     }
 }
@@ -708,14 +817,31 @@ fn draw<'js>(
         resolve,
         resolved: HashMap::new(),
         draws: Vec::new(),
+        lists: Vec::new(),
         cell,
     };
     let tree = reader.node(tree)?;
     let mut drawn = Drawn {
         canvases: vec![Area::default(); reader.draws.len()],
         images: Vec::new(),
+        lists: Vec::new(),
     };
     tree.draw(&mut display.frame().screen, &mut drawn, area);
+    let mut rows = Vec::new();
+    for (index, part) in std::mem::take(&mut drawn.lists) {
+        reader.list_rows(index, part, &mut rows)?;
+    }
+    let mut frame = display.frame();
+    for (part, text, style, selected) in rows {
+        let clip = part.column..part.column.saturating_add(part.width);
+        if selected {
+            frame.screen.fill(part.column, part.row, part.width, 1, style);
+        }
+        frame
+            .screen
+            .text(i32::from(part.column), i32::from(part.row), &text, style, clip);
+    }
+    drop(frame);
     for (id, part) in drawn.images {
         let clip = [
             f64::from(part.column),
@@ -754,7 +880,7 @@ pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>
                     height: super::cell(height).unwrap_or(0),
                 };
                 let canvases = draw(&ctx, &display, tree, resolve, area)?;
-                let list = rquickjs::Array::new(ctx.clone())?;
+                let list = Array::new(ctx.clone())?;
                 for (index, (draw, area)) in canvases.into_iter().enumerate() {
                     let entry = Object::new(ctx.clone())?;
                     entry.set("draw", draw)?;
@@ -810,7 +936,7 @@ mod tests {
         let mut screen = Screen::new(Size { columns, rows });
         let mut drawn = Drawn {
             canvases: vec![Area::default(); canvases],
-            images: Vec::new(),
+            ..Drawn::default()
         };
         let area = Area {
             column: 0,
@@ -1073,5 +1199,17 @@ mod tests {
             }
         );
         assert_eq!(lines[3], "└────────┘", "the box takes the rows of its child: {lines:?}");
+    }
+
+    #[test]
+    fn a_list_window_cuts_the_selection_and_scrolls_only_as_far_as_it_needs() {
+        assert_eq!(window(100, Some(0), 0, 10), (Some(0), 0));
+        assert_eq!(window(100, Some(9), 0, 10), (Some(9), 0));
+        assert_eq!(window(100, Some(10), 0, 10), (Some(10), 1));
+        assert_eq!(window(100, Some(5), 20, 10), (Some(5), 5));
+        assert_eq!(window(100, Some(usize::MAX), 0, 10), (Some(99), 90));
+        assert_eq!(window(100, None, 95, 10), (None, 90));
+        assert_eq!(window(3, Some(1), 0, 10), (Some(1), 0));
+        assert_eq!(window(0, Some(4), 7, 10), (None, 0));
     }
 }

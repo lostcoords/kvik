@@ -44,6 +44,8 @@ The scenarios are in `crates/kvik-tui/examples/frames/`:
   table are of that version.)
 - `items-canvas.ts` and `items-tree.ts`: 1,000 items, the shown rows drawn with `canvas.text`, against all 1,000 items
   as text elements of a column.
+- `list-1k.ts` and `list-100k.ts`: a `list` of 1,000 and of 100,000 items with a `ListState`. Each key selects the
+  next item.
 
 yuke-rs `notes/tui-performance-handoff.md` has two lessons of an earlier session: macOS `sample` does not find the
 cost, which sits in many short JavaScript calls, so timers in the code do; and timers in a busy process tree coalesce.
@@ -149,6 +151,25 @@ average 8 to 10, 5 runs, alternating; each pair wrote the same bytes, so the out
 | items-canvas (no tree) | 0.145 (0.132–0.148) | 0.142 (0.134–0.145) | 0.215 (0.186–0.264) | 0.214 (0.200–0.716) |
 
 `items-tree` is back at the cost of the spike (1.098 ms): about 1 µs for each element, which Rust spends reading it.
+
+### The list element (2026-12-04)
+
+`list-1k.ts` and `list-100k.ts`: a `list` of 1,000 and of 100,000 items with a `ListState`; each down key selects the
+next item. Rust reads only the items that show. Load average 5 to 6, 5 runs, alternating, 300 frames each, no errors.
+
+| Scenario | draw p50 ms | draw p95 ms | latency p95 ms | bytes p50 | peak RSS |
+| --- | --- | --- | --- | --- | --- |
+| list-1k | 0.044 (0.038–0.074) | 0.045 (0.045–0.135) | 0.112 (0.086–0.257) | 2,076 | 6.1 MB |
+| list-100k | 0.044 (0.038–0.046) | 0.046 (0.040–0.047) | 0.086 (0.083–0.091) | 2,076 | 19.5 MB |
+| items-canvas | 0.130 (0.128–0.135) | 0.134 (0.132–0.484) | 0.180 (0.171–0.574) | 2,851 | 6.0 MB |
+| items-tree | 1.055 (1.027–1.088) | 1.109 (1.062–1.174) | 1.153 (1.105–1.222) | 2,851 | 6.9 MB |
+
+- The count of items does not change the cost of a frame. The RSS of `list-100k` is the array of 100,000 strings that
+  the scenario makes, not a cost of the frames.
+- A list draws in a third of the time of the rows drawn with `canvas.text` in JavaScript, and in a 24th of the time of
+  1,000 text elements.
+- The bytes differ from `items-*`: a down key in a list moves the selection, and the rows scroll only when the
+  selection passes the last shown row, so most frames change two rows.
 
 ## The start of `kvik run`
 
