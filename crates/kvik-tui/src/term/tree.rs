@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use kvik_term::{Cursor, CursorShape, Screen, Style, graphemes};
-use rquickjs::{Array, Ctx, Function, Object, Value};
+use rquickjs::{Array, Ctx, Exception, Function, Object, Value};
 
 use super::{Frames, style_of};
 use crate::display::Display;
@@ -70,7 +70,7 @@ enum Node {
         sizing: Sizing,
     },
     Frame {
-        child: Option<Box<Node>>,
+        child: Box<Node>,
         title: Option<String>,
         border: Option<Border>,
         padding: u16,
@@ -412,19 +412,8 @@ impl<'js> Reader<'js> {
         };
         let (items, state) = (source.items.clone(), source.state.clone());
         let (style, selected_style) = (source.style.clone(), source.selected_style.clone());
-        let selected = state
-            .get::<_, Option<f64>>("selectedIndex")?
-            .filter(|selected| *selected >= 0.0)
-            .map(|selected| {
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "the value is from 0, and the cast saturates past the last item"
-                )]
-                let selected = selected as usize;
-                selected
-            });
-        let offset = cells(state.get("scroll")?).map_or(0, usize::from);
+        let selected = position(state.get("selectedIndex")?);
+        let offset = position(state.get("scroll")?).unwrap_or(0);
         let height = usize::from(area.height);
         let (selected, offset) = window(items.len(), selected, offset, height);
         state.set(
@@ -472,13 +461,7 @@ impl<'js> Reader<'js> {
             source.selection_style.clone(),
         );
         let units = value.encode_utf16().count();
-        let offset = |name: &str| -> rquickjs::Result<usize> {
-            Ok(state
-                .get::<_, Option<f64>>(name)?
-                .and_then(|value| cells(Some(value)))
-                .map_or(0, usize::from)
-                .min(units))
-        };
+        let offset = |name: &str| -> rquickjs::Result<usize> { Ok(position(state.get(name)?).unwrap_or(0).min(units)) };
         let (start, end) = (offset("selectionStart")?, offset("selectionEnd")?);
         let (from, to) = (start.min(end), start.max(end));
         let backward = state.get::<_, Option<String>>("selectionDirection")?.as_deref() == Some("backward");
@@ -486,7 +469,7 @@ impl<'js> Reader<'js> {
         let none = Value::new_undefined(self.ctx.clone());
         let cell = self.style(style.clone(), none.clone())?;
         let selection = self.style(style, selection_style)?;
-        let glyphs = glyphs(&value, password && !multiline);
+        let glyphs = glyphs(&value, password);
         let rows: Vec<(usize, usize)> = if multiline {
             area_rows(&value, area.width)
         } else {
@@ -494,7 +477,7 @@ impl<'js> Reader<'js> {
         };
         let caret_row = rows.iter().rposition(|(row_start, _)| *row_start <= caret).unwrap_or(0);
         let caret_column = cells_between(&glyphs, rows.get(caret_row).map_or(0, |row| row.0), caret);
-        let scroll = cells(state.get("scroll")?).map_or(0, usize::from);
+        let scroll = position(state.get("scroll")?).unwrap_or(0);
         let (scroll, first_row, shift) = if multiline {
             let (_, first) = window(rows.len(), Some(caret_row), scroll, usize::from(area.height));
             (first, first, 0)
@@ -664,10 +647,7 @@ impl<'js> Reader<'js> {
                 let image: Object<'js> = object.get("image")?;
                 let side = |name: &str| -> rquickjs::Result<u32> { Ok(cells(image.get(name)?).map_or(0, u32::from)) };
                 Node::Picture {
-                    id: image
-                        .get::<_, Option<f64>>("id")?
-                        .and_then(|id| cells(Some(id)))
-                        .map(u32::from),
+                    id: position(image.get("id")?).and_then(|id| u32::try_from(id).ok()),
                     pixels: (side("width")?, side("height")?),
                     cell: self.cell,
                     sizing,
@@ -680,13 +660,10 @@ impl<'js> Reader<'js> {
                     sizing,
                 }
             }
-            _ => {
+            "box" => {
                 let style: Value<'js> = object.get("style")?;
                 Node::Frame {
-                    child: match object.get::<_, Option<Value<'js>>>("child")? {
-                        Some(child) => Some(Box::new(self.node(child)?)),
-                        None => None,
-                    },
+                    child: Box::new(self.node(object.get("child")?)?),
                     title: object.get("title")?,
                     border: if object.get::<_, Option<bool>>("border")?.unwrap_or(true) {
                         Some(border(object.get::<_, Option<String>>("borderStyle")?.as_deref()))
@@ -698,6 +675,12 @@ impl<'js> Reader<'js> {
                     style: self.style(style, none())?,
                     sizing,
                 }
+            }
+            _ => {
+                return Err(Exception::throw_type(
+                    &self.ctx,
+                    &format!("unknown element kind {kind:?}"),
+                ));
             }
         })
     }
@@ -733,6 +716,16 @@ fn cells(value: Option<f64>) -> Option<u16> {
     value
         .filter(|value| value.is_finite() && *value >= 0.0)
         .map(|value| value.min(f64::from(u16::MAX)) as u16)
+}
+
+/// An index from a JavaScript number, such as an item or a UTF-16 offset: `None` below 0, and cut to `usize`.
+fn position(value: Option<f64>) -> Option<usize> {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the value is from 0, and the cast saturates"
+    )]
+    value.filter(|value| *value >= 0.0).map(|value| value as usize)
 }
 
 /// The rows of `text` at `width` cells: a line end ends a row, and a row breaks after its last space that fits, else
@@ -845,13 +838,8 @@ impl Node {
                 child, border, padding, ..
             } => {
                 let edge = 2 * (u16::from(border.is_some()) + padding);
-                child
-                    .as_ref()
-                    .map_or(0, |child| {
-                        let inner = cross.saturating_sub(edge);
-                        child.size(axis, child.across(axis, inner), 0)
-                    })
-                    .saturating_add(edge)
+                let inner = cross.saturating_sub(edge);
+                child.size(axis, child.across(axis, inner), 0).saturating_add(edge)
             }
             Self::Spacer { .. } | Self::Paint { .. } => 0,
             Self::Layers { children, .. } => children
@@ -971,20 +959,18 @@ impl Node {
                 ..
             } => {
                 draw_frame(screen, area, title.as_deref(), border.as_ref(), *style, *title_style);
-                if let Some(child) = child {
-                    let edge = u16::from(border.is_some()) + padding;
-                    let (width, height) = (
-                        area.width.saturating_sub(2 * edge),
-                        area.height.saturating_sub(2 * edge),
-                    );
-                    let inner = Area {
-                        column: area.column + edge,
-                        row: area.row + edge,
-                        width: child.across(Axis::Vertical, width),
-                        height: child.across(Axis::Horizontal, height),
-                    };
-                    child.draw(screen, drawn, inner);
-                }
+                let edge = u16::from(border.is_some()) + padding;
+                let (width, height) = (
+                    area.width.saturating_sub(2 * edge),
+                    area.height.saturating_sub(2 * edge),
+                );
+                let inner = Area {
+                    column: area.column + edge,
+                    row: area.row + edge,
+                    width: child.across(Axis::Vertical, width),
+                    height: child.across(Axis::Horizontal, height),
+                };
+                child.draw(screen, drawn, inner);
             }
             Self::Spacer { .. } => {}
             Self::Layers { children, place, .. } => {
@@ -1402,7 +1388,7 @@ mod tests {
     #[test]
     fn a_box_draws_its_border_and_title_around_its_wrapped_text() {
         let tree = Node::Frame {
-            child: Some(Box::new(text("one two three four", Sizing::default()))),
+            child: Box::new(text("one two three four", Sizing::default())),
             title: Some("A long title".to_owned()),
             border: Some(border(Some("rounded"))),
             padding: 0,
@@ -1567,7 +1553,7 @@ mod tests {
             },
         };
         let frame = Node::Frame {
-            child: Some(Box::new(child)),
+            child: Box::new(child),
             title: None,
             border: Some(border(None)),
             padding: 0,
@@ -1611,7 +1597,7 @@ mod tests {
             0,
         );
         let dialog = Node::Frame {
-            child: Some(Box::new(text("hi", Sizing::default()))),
+            child: Box::new(text("hi", Sizing::default())),
             title: None,
             border: Some(border(None)),
             padding: 0,

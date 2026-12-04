@@ -77,20 +77,16 @@ export class InputState {
     this.setSelectionRange(caret, caret);
   }
 
-  handlePaste(text: string): void {
-    this.setRangeText(text);
-  }
-
   handleKey(event: TerminalKeyEvent): boolean {
     const extend = event.shiftKey;
     const word = event.ctrlKey || event.altKey;
-    const caret = this.#caret();
+    const caret = this.caret();
     if (event.ctrlKey && !event.altKey) {
       switch (event.key) {
         case "a":
-          return this.#move(this.lineStart(caret), extend);
+          return this.moveCaret(this.lineStart(caret), extend);
         case "e":
-          return this.#move(this.lineEnd(caret), extend);
+          return this.moveCaret(this.lineEnd(caret), extend);
         case "w":
           return this.#delete(wordBefore(this.value, caret), caret);
         case "u":
@@ -100,19 +96,19 @@ export class InputState {
       }
     }
     if (event.altKey && !event.ctrlKey && (event.key === "b" || event.key === "f")) {
-      return this.#move(event.key === "b" ? wordBefore(this.value, caret) : wordAfter(this.value, caret), extend);
+      return this.moveCaret(event.key === "b" ? wordBefore(this.value, caret) : wordAfter(this.value, caret), extend);
     }
     switch (event.key) {
       case "ArrowLeft":
-        if (!extend && this.selectionStart !== this.selectionEnd) return this.#move(this.selectionStart, false);
-        return this.#move(word ? wordBefore(this.value, caret) : previousBoundary(this.value, caret), extend);
+        if (!extend && this.selectionStart !== this.selectionEnd) return this.moveCaret(this.selectionStart, false);
+        return this.moveCaret(word ? wordBefore(this.value, caret) : previousBoundary(this.value, caret), extend);
       case "ArrowRight":
-        if (!extend && this.selectionStart !== this.selectionEnd) return this.#move(this.selectionEnd, false);
-        return this.#move(word ? wordAfter(this.value, caret) : nextBoundary(this.value, caret), extend);
+        if (!extend && this.selectionStart !== this.selectionEnd) return this.moveCaret(this.selectionEnd, false);
+        return this.moveCaret(word ? wordAfter(this.value, caret) : nextBoundary(this.value, caret), extend);
       case "Home":
-        return this.#move(this.lineStart(caret), extend);
+        return this.moveCaret(this.lineStart(caret), extend);
       case "End":
-        return this.#move(this.lineEnd(caret), extend);
+        return this.moveCaret(this.lineEnd(caret), extend);
       case "Backspace":
         if (this.selectionStart !== this.selectionEnd) return this.#delete(this.selectionStart, this.selectionEnd);
         return this.#delete(word ? wordBefore(this.value, caret) : previousBoundary(this.value, caret), caret);
@@ -143,7 +139,8 @@ export class InputState {
     return end === -1 ? this.value.length : end;
   }
 
-  #caret(): number {
+  /** The caret: the end of the selection on the side of its direction. */
+  protected caret(): number {
     return this.selectionDirection === "backward" ? this.selectionStart : this.selectionEnd;
   }
 
@@ -153,15 +150,6 @@ export class InputState {
 
   /** Put the caret at `target`. With `extend`, the selection grows from its anchor to it. */
   protected moveCaret(target: number, extend: boolean): boolean {
-    return this.#move(target, extend);
-  }
-
-  /** The caret: the end of the selection on the side of its direction. */
-  protected caret(): number {
-    return this.#caret();
-  }
-
-  #move(target: number, extend: boolean): boolean {
     if (!extend) {
       this.setSelectionRange(target, target);
       return true;

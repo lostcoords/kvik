@@ -26,6 +26,7 @@ import type {
   Style,
   TerminalKeyEvent,
   TextareaElement,
+  TextareaOptions,
   TextareaState,
   TextElement,
   TextOptions,
@@ -142,7 +143,7 @@ export function input(state: InputState, options: InputOptions = {}): InputEleme
   return { kind: "input", state, selectionStyle: MARKED, placeholderStyle: FAINT, ...options };
 }
 
-export function textarea(state: TextareaState, options: InputOptions = {}): TextareaElement {
+export function textarea(state: TextareaState, options: TextareaOptions = {}): TextareaElement {
   return { kind: "textarea", state, selectionStyle: MARKED, placeholderStyle: FAINT, ...options };
 }
 

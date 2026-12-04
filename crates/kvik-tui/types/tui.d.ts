@@ -295,8 +295,6 @@ declare module "kvik:tui" {
    * A draw outside its rect is cut off.
    */
   export interface Canvas extends Size {
-    /** The whole canvas as a rect from (0, 0). */
-    readonly area: Rect;
     /**
      * Lay out the element tree `tree` in the canvas and draw it, in Rust, in one call, in the order of the tree. The
      * paint elements of the tree then draw on canvases of their rects, over the rest.
@@ -1359,7 +1357,6 @@ declare module "kvik:tui" {
     readonly draw: (canvas: Canvas) => void;
   }
 
-  /** A part of a screen. Each frame builds a new tree, and `canvas.render` lays it out and draws it in Rust. */
   /**
    * An image of the terminal: kitty images where the terminal has them, else half-blocks. Without a `height`, it takes
    * the rows of its aspect at its width, as `tui.imageRows` gives them; without a `width`, the columns of its aspect at
@@ -1427,11 +1424,9 @@ declare module "kvik:tui" {
     handleKey(event: TerminalKeyEvent): boolean;
   }
 
-  export interface InputOptions extends ElementSizing {
+  export interface TextareaOptions extends ElementSizing {
     /** The text that shows while the value is empty. */
     readonly placeholder?: string | undefined;
-    /** `password` shows each grapheme as `•`, as `<input type="password">`. A text area has no password. */
-    readonly type?: "text" | "password" | undefined;
     /** Show the cursor at the caret. The program gives the focus, as it gives the keys. */
     readonly focused?: boolean | undefined;
     readonly style?: CanvasStyle | undefined;
@@ -1441,6 +1436,11 @@ declare module "kvik:tui" {
     readonly selectionStyle?: CanvasStyle | undefined;
   }
 
+  export interface InputOptions extends TextareaOptions {
+    /** `password` shows each grapheme as `•`, as `<input type="password">`. */
+    readonly type?: "text" | "password" | undefined;
+  }
+
   /** One line of text that scrolls so its caret shows, as `<input>`. It takes one row. */
   export interface InputElement extends InputOptions {
     readonly kind: "input";
@@ -1448,7 +1448,7 @@ declare module "kvik:tui" {
   }
 
   /** Lines of text that wrap and scroll so the caret shows, as `<textarea>`. Without a `height`, it takes its rows. */
-  export interface TextareaElement extends InputOptions {
+  export interface TextareaElement extends TextareaOptions {
     readonly kind: "textarea";
     readonly state: TextareaState;
   }
@@ -1479,10 +1479,11 @@ declare module "kvik:tui" {
     setSelectionRange(start: number, end: number, direction?: "forward" | "backward" | "none"): void;
     /** Select the whole value. */
     select(): void;
-    /** Replace the text from `start` to `end`, by default the selection, and put the caret after the new text. */
+    /**
+     * Replace the text from `start` to `end`, by default the selection, and put the caret after the new text. An input
+     * turns each line end into a space. Give it the text of a paste.
+     */
     setRangeText(replacement: string, start?: number, end?: number): void;
-    /** Put pasted text at the selection. An input turns each line end into a space. */
-    handlePaste(text: string): void;
     /**
      * Edit or move for a key, and give whether the key did: a typed text, Backspace, Delete, ArrowLeft, ArrowRight
      * (with ctrl or alt by word, with shift a selection), Home, End, and the readline keys ctrl+a, ctrl+e, ctrl+w,
@@ -1514,6 +1515,7 @@ declare module "kvik:tui" {
     readonly children: readonly Element[];
   }
 
+  /** A part of a screen. Each frame builds a new tree, and `canvas.render` lays it out and draws it in Rust. */
   export type Element =
     | LayersElement
     | TextElement
@@ -1543,7 +1545,7 @@ declare module "kvik:tui" {
   /** One line of text that the program edits through `state`, as `<input>`. */
   export function input(state: InputState, options?: InputOptions): InputElement;
   /** Lines of text that the program edits through `state`, as `<textarea>`. */
-  export function textarea(state: TextareaState, options?: InputOptions): TextareaElement;
+  export function textarea(state: TextareaState, options?: TextareaOptions): TextareaElement;
   /** Children on top of each other: a dialog over a screen. */
   export function layers(children: readonly Element[], options?: LayersOptions): LayersElement;
   /** An element that paints itself on a canvas of its rect. */

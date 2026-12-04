@@ -30,7 +30,6 @@ export function createCanvas(screen: Screen, rect: Rect, clip: Rect, base?: Canv
   return {
     width: rect.width,
     height: rect.height,
-    area: { column: 0, row: 0, width: rect.width, height: rect.height },
     text(column: number, row: number, text: string, style?: CanvasStyle): number {
       const line = rect.row + row;
       const right = line >= clip.row && line < clip.row + clip.height ? clip.column + clip.width : clip.column;

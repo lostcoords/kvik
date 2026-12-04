@@ -1553,6 +1553,74 @@ async fn a_list_shows_its_selected_item_and_gives_its_state_the_scroll() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn a_list_keeps_a_scroll_past_the_cells_of_a_screen() {
+    let folder = folder("a_list_keeps_a_scroll_past_the_cells_of_a_screen");
+    let output = Output::default();
+    let (display, _requests) =
+        Display::new(Size { columns: 12, rows: 2 }, Box::new(output.clone()), TRUECOLOR).unwrap();
+    let (faults, mut reports) = mpsc::unbounded_channel();
+    let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), faults).await;
+    evaluate::<()>(
+        &runtime,
+        "const { Terminal, ListState, list } = await import('kvik:tui');
+         globalThis.state = new ListState();
+         state.scroll = 70000;
+         const items = Array.from({ length: 100000 }, (_, index) => `item ${index}`);
+         await Terminal.open({ onDraw: (screen) => screen.render(list(items, { state })) });",
+    )
+    .await
+    .unwrap();
+    tui.show(None);
+    kvik_core::wait_for_settled().await;
+
+    let written = output.text(&display);
+    assert!(reports.try_recv().is_err(), "the render reported a fault");
+    assert!(
+        written.contains("\x1b[1;1Hitem 70000"),
+        "no item 70000 on top: {written:?}"
+    );
+    assert_eq!(
+        evaluate::<String>(&runtime, "return `${state.selectedIndex} ${state.scroll}`;")
+            .await
+            .unwrap(),
+        "-1 70000"
+    );
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_render_of_an_unknown_element_throws_a_type_error() {
+    let folder = folder("a_render_of_an_unknown_element_throws_a_type_error");
+    let output = Output::default();
+    let (display, _requests) =
+        Display::new(Size { columns: 12, rows: 2 }, Box::new(output.clone()), TRUECOLOR).unwrap();
+    let (faults, _reports) = mpsc::unbounded_channel();
+    let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), faults).await;
+    evaluate::<()>(
+        &runtime,
+        "const { Terminal, column } = await import('kvik:tui');
+         globalThis.thrown = 'no throw';
+         await Terminal.open({
+           onDraw(screen) {
+             try {
+               screen.render(column([{ kind: 'grid' }]));
+             } catch (error) {
+               thrown = `${error.name}: ${error.message}`;
+             }
+           },
+         });",
+    )
+    .await
+    .unwrap();
+    tui.show(None);
+    kvik_core::wait_for_settled().await;
+
+    assert_eq!(
+        evaluate::<String>(&runtime, "return thrown;").await.unwrap(),
+        "TypeError: unknown element kind \"grid\""
+    );
+}
+
+#[tokio::test(flavor = "local")]
 async fn a_terminal_shows_the_title_and_the_cursor_of_the_program() {
     let folder = folder("a_terminal_shows_the_title_and_the_cursor_of_the_program");
     let output = Output::default();
@@ -1642,7 +1710,7 @@ async fn an_input_state_edits_and_selects_as_its_keys_say() {
              steps.push(show(input));
              input.handleKey(key('ArrowLeft', {{ shiftKey: true }}));
              steps.push(show(input));
-             input.handlePaste('a\\nb');
+             input.setRangeText('a\\nb');
              steps.push(show(input));
              steps.push(`Enter ${{input.handleKey(key('Enter'))}}`);
 
