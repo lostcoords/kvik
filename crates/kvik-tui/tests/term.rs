@@ -1244,8 +1244,8 @@ async fn a_live_frame_fits_the_last_draw_with_cells_and_an_empty_draw_does_not_s
 }
 
 #[tokio::test(flavor = "local")]
-async fn run_gives_the_tui_of_the_program_and_its_keys_quit() {
-    let folder = folder("run_gives_the_tui_of_the_program_and_its_keys_quit");
+async fn run_binds_no_quit_key_and_a_key_that_the_program_binds_quits() {
+    let folder = folder("run_binds_no_quit_key_and_a_key_that_the_program_binds_quits");
     let output = Output::default();
     let (display, mut requests) =
         Display::new(Size { columns: 20, rows: 3 }, Box::new(output.clone()), TRUECOLOR).unwrap();
@@ -1254,20 +1254,33 @@ async fn run_gives_the_tui_of_the_program_and_its_keys_quit() {
     evaluate::<()>(
         &runtime,
         "const { run } = await import('kvik:tui');
-         const tui = run();
+         globalThis.tui = run();
          tui.setMain(() => ({ draw: (canvas) => canvas.text(0, 0, `Hello ${tui.size.width}`) }));",
     )
     .await
     .unwrap();
-
     tui.show(None);
     output.until("Hello 20", 1).await;
     let mut ctrl_c = Key::new(Code::Char('c'));
     ctrl_c.modifiers = Modifiers::CTRL;
-    display.send(DisplayInput::Event(Event::Key(ctrl_c.clone())));
-    display.send(DisplayInput::Event(Event::Key(ctrl_c)));
+    let press_twice = || {
+        display.send(DisplayInput::Event(Event::Key(ctrl_c.clone())));
+        display.send(DisplayInput::Event(Event::Key(ctrl_c.clone())));
+    };
 
-    assert_eq!(requests.recv().await, Some(DisplayRequest::Quit(None)));
+    press_twice();
+    kvik_core::wait_for_settled().await;
+    assert!(
+        requests.try_recv().is_err(),
+        "an unbound ctrl+c ctrl+c asked for a quit"
+    );
+
+    evaluate::<()>(&runtime, "tui.keys.add('ctrl+c ctrl+c', 'core:quit');")
+        .await
+        .unwrap();
+    press_twice();
+    let request = tokio::time::timeout(Duration::from_secs(5), requests.recv()).await;
+    assert_eq!(request.ok().flatten(), Some(DisplayRequest::Quit(None)));
     assert_eq!(
         evaluate::<String>(
             &runtime,
