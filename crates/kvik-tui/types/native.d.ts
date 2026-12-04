@@ -17,8 +17,11 @@ declare module "kvik:internal/tui/native" {
     readonly underline?: boolean;
   }
 
-  /** Start the frame loop with `event` and `draw`. A second call throws. Without a display, it and the grid calls throw. */
-  export function termRun(event: (event: object) => void, draw: () => void): void;
+  /**
+   * Start the frame loop with `event` and `draw`. With `web`, a key event has the shape of `TerminalKeyEvent`. A second
+   * call throws. Without a display, it and the grid calls throw.
+   */
+  export function termRun(event: (event: object) => void, draw: () => void, web?: boolean): void;
 
   /** Ask for a frame in `delay` milliseconds. The earliest ask wins. */
   export function termRequestFrame(delay: number): void;

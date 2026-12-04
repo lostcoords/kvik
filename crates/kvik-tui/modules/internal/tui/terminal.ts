@@ -1,6 +1,7 @@
 /**
  * The `Terminal` of `kvik:tui`: the terminal of a program that draws itself. It opens the terminal, gives each event to
- * its callback with the key names of the web, and calls `onDraw` with a canvas of the whole screen at each frame.
+ * its callback, with the key events that Rust makes in the shape of the web, and calls `onDraw` with a canvas of the
+ * whole screen at each frame.
  */
 
 import { type TermEvent, term } from "kvik:internal/term";
@@ -9,50 +10,6 @@ import { DEFAULT_THEME } from "kvik:internal/tui/default-theme";
 import { termImage, termImages, termOpen } from "kvik:internal/tui/native";
 import { Styles } from "kvik:internal/tui/styles";
 import type { Cursor, KeyEvent, Size, TerminalKeyEvent, TerminalOptions } from "kvik:tui";
-
-/** The web names of the keys that are not characters. */
-const KEY_NAMES: Readonly<Record<string, string>> = {
-  enter: "Enter",
-  tab: "Tab",
-  backspace: "Backspace",
-  esc: "Escape",
-  insert: "Insert",
-  delete: "Delete",
-  left: "ArrowLeft",
-  right: "ArrowRight",
-  up: "ArrowUp",
-  down: "ArrowDown",
-  pageup: "PageUp",
-  pagedown: "PageDown",
-  home: "Home",
-  end: "End",
-  menu: "ContextMenu",
-};
-
-/**
- * The key event of the web shape for `event`: `key` is the web name of the key, or the character that it types, else
- * its character.
- *
- * @param event The key event of the frame loop.
- * @returns The key event of `Terminal`.
- */
-export function webKey(event: KeyEvent): TerminalKeyEvent {
-  let key: string;
-  if (event.code === "character") key = event.text !== "" ? event.text : event.character;
-  else if (/^f\d+$/.test(event.code)) key = event.code.toUpperCase();
-  else key = KEY_NAMES[event.code] ?? "Unidentified";
-  return {
-    type: "key",
-    key,
-    text: event.text,
-    ctrlKey: event.modifiers.ctrl,
-    altKey: event.modifiers.alt,
-    shiftKey: event.modifiers.shift,
-    metaKey: event.modifiers.meta,
-    superKey: event.modifiers.super,
-    hyperKey: event.modifiers.hyper,
-  };
-}
 
 /** Only `Terminal.open` makes a `Terminal`. */
 const OPENING = Symbol("opening");
@@ -74,8 +31,8 @@ export class Terminal implements Disposable {
   static async open(options: TerminalOptions = {}): Promise<Terminal> {
     await termOpen();
     const terminal = new Terminal(OPENING, options);
-    term.run({
-      event: (event: TermEvent) => terminal.#event(event),
+    term.runWeb({
+      event: (event) => terminal.#event(event),
       draw: () => terminal.#draw(),
     });
     return terminal;
@@ -139,11 +96,11 @@ export class Terminal implements Disposable {
     this.close();
   }
 
-  #event(event: TermEvent): void {
+  #event(event: Exclude<TermEvent, KeyEvent> | TerminalKeyEvent): void {
     const options = this.#options;
     switch (event.type) {
       case "key":
-        options.onKey?.(webKey(event));
+        options.onKey?.(event);
         return;
       case "mouse":
         options.onMouse?.(event);

@@ -21,7 +21,7 @@ import {
   termTitle,
   termTruecolor,
 } from "kvik:internal/tui/native";
-import type { JsonValue, KeyEvent, MouseEvent, PasteEvent } from "kvik:tui";
+import type { JsonValue, KeyEvent, MouseEvent, PasteEvent, TerminalKeyEvent } from "kvik:tui";
 
 export type Style = TermStyle;
 
@@ -44,6 +44,12 @@ interface Handler {
   draw: () => void;
 }
 
+/** What `term.runWeb` takes: its key events have the shape of the web. */
+interface WebHandler {
+  event: (event: Exclude<TermEvent, KeyEvent> | TerminalKeyEvent) => void;
+  draw: () => void;
+}
+
 export const term = {
   /** Start the frame loop. A second call in a runtime throws. The events that came earlier wait for it. */
   run(handler: Handler): void {
@@ -51,6 +57,15 @@ export const term = {
     termRun(
       (value) => event.call(handler, value as TermEvent),
       () => draw.call(handler),
+    );
+  },
+  /** As `run`, with key events in the shape of `TerminalKeyEvent`, which Rust makes. */
+  runWeb(handler: WebHandler): void {
+    const { event, draw } = handler;
+    termRun(
+      (value) => event.call(handler, value as Exclude<TermEvent, KeyEvent> | TerminalKeyEvent),
+      () => draw.call(handler),
+      true,
     );
   },
   /**

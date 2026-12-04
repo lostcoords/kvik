@@ -57,6 +57,8 @@ impl Handler {
 struct Functions {
     event: Persistent<Function<'static>>,
     draw: Persistent<Function<'static>>,
+    /// The key events have the names and the fields of the web, as `Terminal` gives them.
+    web: bool,
 }
 
 impl Frames {
@@ -251,7 +253,7 @@ fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
         "termRun",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, event: Function<'js>, draw: Function<'js>| -> rquickjs::Result<_> {
+            move |ctx: Ctx<'js>, event: Function<'js>, draw: Function<'js>, web: Opt<bool>| -> rquickjs::Result<_> {
                 let handler = kvik_core::native::state::<Handler>(&ctx)?;
                 if held.auto && !handler.is_set() && held.display.borrow().is_none() {
                     let opened = crate::auto::open_device().map_err(|error| {
@@ -266,6 +268,7 @@ fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
                 *handler.0.borrow_mut() = Some(Functions {
                     event: Persistent::save(&ctx, event),
                     draw: Persistent::save(&ctx, draw),
+                    web: web.0.unwrap_or(false),
                 });
                 held.changed.notify_one();
                 Ok(())
@@ -426,7 +429,7 @@ pub(crate) async fn drive(
         if frames.closed.get() {
             return;
         }
-        let Some((event, draw)) = restore(&ctx) else {
+        let Some((event, draw, web)) = restore(&ctx) else {
             continue;
         };
         let mut redraw = false;
@@ -447,7 +450,7 @@ pub(crate) async fn drive(
             .any(|input| !matches!(input, DisplayInput::Event(Event::Mouse(mouse)) if mouse.kind == MouseKind::Motion));
         let handled = std::time::Instant::now();
         for input in inputs {
-            if let Some(value) = event_object(&ctx, &display, input) {
+            if let Some(value) = event_object(&ctx, &display, input, web) {
                 dispatch(&ctx, &event, value, &reporter);
             }
         }
@@ -473,13 +476,14 @@ async fn sleep_until(due: Option<Instant>) {
     }
 }
 
-fn restore<'js>(ctx: &Ctx<'js>) -> Option<(Function<'js>, Function<'js>)> {
+fn restore<'js>(ctx: &Ctx<'js>) -> Option<(Function<'js>, Function<'js>, bool)> {
     let handler = kvik_core::native::state::<Handler>(ctx).ok()?;
     let functions = handler.0.borrow();
     let functions = functions.as_ref()?;
     Some((
         functions.event.clone().restore(ctx).ok()?,
         functions.draw.clone().restore(ctx).ok()?,
+        functions.web,
     ))
 }
 
@@ -511,7 +515,12 @@ fn paint<'js>(ctx: &Ctx<'js>, display: &Display, draw: &Function<'js>, reporter:
 }
 
 /// The JavaScript event of `input`, or `None` for an input that gives none, such as an unchanged background.
-fn event_object<'js>(ctx: &Ctx<'js>, display: &Display, input: DisplayInput) -> Option<rquickjs::Result<Object<'js>>> {
+fn event_object<'js>(
+    ctx: &Ctx<'js>,
+    display: &Display,
+    input: DisplayInput,
+    web: bool,
+) -> Option<rquickjs::Result<Object<'js>>> {
     let value = match input {
         DisplayInput::Event(Event::Resize(window)) => {
             let size = window.cells;
@@ -525,6 +534,7 @@ fn event_object<'js>(ctx: &Ctx<'js>, display: &Display, input: DisplayInput) -> 
                 Ok(object)
             })
         }
+        DisplayInput::Event(Event::Key(key)) if web => web_key(ctx, &key),
         DisplayInput::Event(Event::Key(key)) => kind(ctx, "key").and_then(|object| {
             let character = match key.code {
                 Code::Char(character) => character.to_string(),
@@ -646,6 +656,53 @@ fn code_name(code: Code) -> &'static str {
             .copied()
             .unwrap_or("unknown"),
         Code::Char(_) => "character",
+    }
+}
+
+/// The key event of `Terminal` for `key`, with the names and the fields of the web: `key` is the web name of the key, or
+/// the text that it types, else its character.
+fn web_key<'js>(ctx: &Ctx<'js>, key: &kvik_term::Key) -> rquickjs::Result<Object<'js>> {
+    let object = kind(ctx, "key")?;
+    let name = match key.code {
+        Code::Char(character) if key.text.is_empty() => character.to_string(),
+        Code::Char(_) => key.text.clone(),
+        Code::F(number) => format!("F{number}"),
+        code => web_key_name(code).to_owned(),
+    };
+    object.set("key", name)?;
+    object.set("text", key.text.as_str())?;
+    for (field, modifier) in [
+        ("ctrlKey", Modifiers::CTRL),
+        ("altKey", Modifiers::ALT),
+        ("shiftKey", Modifiers::SHIFT),
+        ("metaKey", Modifiers::META),
+        ("superKey", Modifiers::SUPER),
+        ("hyperKey", Modifiers::HYPER),
+    ] {
+        object.set(field, key.modifiers.contains(modifier))?;
+    }
+    Ok(object)
+}
+
+/// The web name of a key that is not a character or a function key.
+fn web_key_name(code: Code) -> &'static str {
+    match code {
+        Code::Enter => "Enter",
+        Code::Tab => "Tab",
+        Code::Backspace => "Backspace",
+        Code::Escape => "Escape",
+        Code::Insert => "Insert",
+        Code::Delete => "Delete",
+        Code::Left => "ArrowLeft",
+        Code::Right => "ArrowRight",
+        Code::Up => "ArrowUp",
+        Code::Down => "ArrowDown",
+        Code::PageUp => "PageUp",
+        Code::PageDown => "PageDown",
+        Code::Home => "Home",
+        Code::End => "End",
+        Code::Menu => "ContextMenu",
+        Code::Char(_) | Code::F(_) => "Unidentified",
     }
 }
 
