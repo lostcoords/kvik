@@ -20,14 +20,13 @@ pub fn folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir()
         .join(format!("kvik-tests-{}", std::process::id()))
         .join(format!("{name}-{call}"));
-    // A process with a reused id can find the folder of an older process.
     match std::fs::remove_dir_all(&folder) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         result => result.unwrap_or_else(|error| panic!("cannot remove test folder {}: {error}", folder.display())),
     }
     std::fs::create_dir_all(&folder)
         .unwrap_or_else(|error| panic!("cannot create test folder {}: {error}", folder.display()));
-    // On macOS, the temporary folder is a symbolic link. A command reports the canonical path of its working folder.
+    // External: on macOS the temporary folder is a symbolic link, and a command reports the canonical path.
     folder
         .canonicalize()
         .unwrap_or_else(|error| panic!("cannot canonicalize test folder {}: {error}", folder.display()))

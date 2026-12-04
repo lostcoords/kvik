@@ -1,6 +1,6 @@
 //! The native modules: Rust functions for the built-in modules. `kvik:internal/native` holds the general natives, and a
 //! host adds its own module with [`crate::Runtime::install`]. A native reads its state from the app data
-//! when its group starts, so a function can hold Rust state.
+//! when its group starts.
 
 mod console;
 
@@ -78,7 +78,7 @@ pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[console::add, crate::settled
 pub(crate) type NativeExports<'js> = RefCell<HashMap<String, Object<'js>>>;
 
 /// The module definition of each native module. Its exports are the functions of the object that [`install`] built
-/// for its name, so one place names each function.
+/// for its name.
 pub(crate) struct Native;
 
 impl ModuleDef for Native {
@@ -124,8 +124,7 @@ pub fn names(ctx: &Ctx<'_>, module: &str) -> rquickjs::Result<Vec<String>> {
     exports_object(ctx, module)?.keys::<String>().collect()
 }
 
-/// The app data of a runtime: one value of each type, which the host and the natives share. The runtime holds it, and
-/// the context holds the same store, so a native reads it with its context alone.
+/// The app data of a runtime: one value of each type, which the host and the natives share. A native reads it with its context.
 #[derive(Default)]
 pub(crate) struct AppData(RefCell<HashMap<TypeId, Box<dyn Any>>>);
 
@@ -135,7 +134,7 @@ impl AppData {
         self.0.borrow_mut().insert(TypeId::of::<T>(), Box::new(value));
     }
 
-    /// Drop each value. A value can read the store while it drops, so the store is empty first.
+    /// Drop each value.
     pub(crate) fn clear(&self) {
         let values = std::mem::take(&mut *self.0.borrow_mut());
         drop(values);

@@ -21,8 +21,8 @@ use crate::native::{AppData, ContextAppData};
 use crate::strip::Cache;
 use crate::timers::{self, Timers};
 
-/// The stack that the engine gives the JavaScript. The engine checks it, so a deep recursion throws a catchable
-/// `RangeError` instead of an overflow of the thread, which would abort the process.
+/// The stack that the engine gives the JavaScript. A deep recursion throws a catchable
+/// `RangeError`.
 const STACK: usize = 8 << 20;
 
 /// The room above [`STACK`] for the Rust frames. The engine checks only its own frames.
@@ -66,9 +66,9 @@ pub struct Runtime {
     app_data: Rc<AppData>,
     /// Its drop asks the drive task to stop. Handles can still exist.
     stop: oneshot::Sender<()>,
-    /// Its drop stops each later stretch of JavaScript, so the task ends at its next poll.
+    /// Its drop stops each later stretch of JavaScript.
     stopping: Stopping,
-    /// The engine stops each stretch of JavaScript after this time. A busy loop holds the thread, so no timer can stop it.
+    /// The engine stops each stretch of JavaScript after this time, also a busy loop.
     deadline: Rc<Cell<Option<Instant>>>,
     /// The names of the installed extensions, in their order.
     installed: RefCell<Vec<&'static str>>,
@@ -252,7 +252,6 @@ impl Runtime {
     pub async fn import(&self, name: &str) -> Result<(), Error> {
         let name = name.to_owned();
         let (settle, settled) = oneshot::channel();
-        // The import waits outside the engine, so a top-level `await` that never settles leaves the engine idle.
         self.access
             .with(async move |ctx: Ctx<'_>| {
                 let promise = caught(&ctx, Module::import(&ctx, name))?;
@@ -260,7 +259,6 @@ impl Runtime {
                 let rejected_settle = Rc::clone(&settle);
                 let fulfilled = Function::new(ctx.clone(), move || {
                     if let Some(settle) = settle.take() {
-                        // The caller has left.
                         _ = settle.send(Ok(()));
                     }
                 });
@@ -305,7 +303,6 @@ impl Runtime {
         loop {
             let engine = self.access.engine.upgrade().ok_or(Error::Stopped)?;
             let mut progressed = pin!(engine.progressed.notified());
-            // The registration comes before the check, so a poll of the drive between the two still wakes the wait.
             progressed.as_mut().enable();
             if engine.is_idle().await {
                 return Ok(());
@@ -315,7 +312,6 @@ impl Runtime {
     }
 
     /// Stop each later stretch of JavaScript. The task stays until [`Runtime::shutdown`].
-    /// A test that runs past its time limit calls it, so a cleanup does not wait for the loop of the test.
     pub fn interrupt(&self) {
         self.stopping.0.set(true);
     }
@@ -412,7 +408,6 @@ impl Handle {
         self.post(async move |ctx: Ctx<'_>| {
             tokio::select! {
                 result = f(ctx) => {
-                    // The caller has left.
                     _ = reply.send(result);
                 }
                 () = reply.closed() => {}
@@ -424,7 +419,6 @@ impl Handle {
 }
 
 async fn drive_engine(engine: Rc<Engine>, mut stopped: oneshot::Receiver<()>, reporter: Reporter) {
-    // The drive runs the promise reactions and the spawned futures. It holds the runtime, so it drops before the engine.
     let mut drive = pin!(engine.runtime.drive());
     loop {
         engine.context.with(|ctx| engine.run_deferred(&ctx)).await;
@@ -432,13 +426,9 @@ async fn drive_engine(engine: Rc<Engine>, mut stopped: oneshot::Receiver<()>, re
             _ = &mut stopped => break,
             () = engine.deferred_added.notified() => {},
             job = std::future::poll_fn(|context| {
-                // The drive ends only with the runtime, and the runtime outlives it. So a ready drive has a failed job,
-                // and the next poll goes on with the rest of the queue.
                 if let Poll::Ready(Err(job)) = drive.as_mut().poll(context) {
                     return Poll::Ready(job);
                 }
-                // A poll can end before it runs each job: the lock is busy, or the futures yield. So a rejection gets
-                // the next poll too, and a handler that comes in it is in time. A rejection that waits wakes the drive.
                 let mut pending = engine.rejections.pending.borrow_mut();
                 for (_, error, _) in pending.extract_if(.., |(_, _, seen)| *seen) {
                     reporter.fault(error);
@@ -517,7 +507,6 @@ impl Engine {
             .await;
         let interrupt = Interrupt { stopping, deadline };
         let handler = interrupt.clone();
-        // The engine asks once for each 10,000 interrupt checks.
         runtime
             .set_interrupt_handler(Some(Box::new(move || handler.due())))
             .await;
@@ -588,8 +577,6 @@ impl Rejections {
                 .borrow_mut()
                 .retain(|(rejected, _, _)| *rejected != promise);
         } else {
-            // The conversion can run a getter that rejects another promise and calls this function again. So the
-            // conversion comes before the borrow of `pending`.
             let error = ScriptError::from_value(ctx, reason);
             self.pending.borrow_mut().push((promise, error, false));
         }

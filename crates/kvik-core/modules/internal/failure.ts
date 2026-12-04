@@ -1,14 +1,12 @@
 /**
  * The text form of the thrown `error` for its author: an `Error` adds the frames of the user code on the next lines.
  * Use it for a fault of user code, such as a throw of a listener or a factory. The text of a failed request of the
- * host, such as an open or a send, is `String(error)`, because its frames tell the user nothing.
+ * host, such as an open or a send, is `String(error)`.
  */
 export function failureOf(error: unknown): string {
   const text = String(error);
   const stack = stackOf(error);
   if (stack === undefined) return text;
-  // The frames of the built-in modules tell the author nothing. Their names have a prefix, such as `kvik:`, and a file
-  // module has its path.
   const frames = stack
     .split("\n")
     .filter((line) => line.trim() !== "" && !/\(([a-z][a-z0-9-]*:[^()]*|native)\)$/.test(line));

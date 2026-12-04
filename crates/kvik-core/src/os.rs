@@ -40,7 +40,7 @@ impl OsError {
 /// The class that Deno gives to `error`.
 fn class(error: &io::Error) -> &'static str {
     use io::ErrorKind;
-    // `io::ErrorKind::FilesystemLoop` is not stable, so the error number decides it.
+    // External: `io::ErrorKind::FilesystemLoop` is unstable, so the error number decides it.
     if Errno::from_io_error(error) == Some(Errno::LOOP) {
         return "FilesystemLoop";
     }
@@ -72,7 +72,6 @@ fn class(error: &io::Error) -> &'static str {
 /// The POSIX name of `error`: the name of its error number, else the name of its kind, as Deno gives them.
 fn code(error: &io::Error) -> Option<&'static str> {
     use io::ErrorKind;
-    // The names of libuv, which Node and Deno give.
     const NAMES: &[(Errno, &str)] = &[
         (Errno::TOOBIG, "E2BIG"),
         (Errno::ACCESS, "EACCES"),

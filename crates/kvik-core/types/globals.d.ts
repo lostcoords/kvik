@@ -1,6 +1,3 @@
-// The globals of the runtime besides the language: the timers of crates/kvik/src/timers.rs, `reportError`, and what
-// QuickJS-NG adds.
-
 /** What the host tells a module of itself, with the field names of Node, Deno, and Bun. A path keeps its links. */
 interface ImportMeta {
   /** The `file:` URL of the module, or its built-in name, such as `kvik:fs`. */

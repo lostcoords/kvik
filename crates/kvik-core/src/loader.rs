@@ -1,6 +1,5 @@
 //! The module names and the module loader. A built-in module has a name with a prefix, such as `kvik:fs`, and the
-//! table of [`Modules`] holds each one. A user module has the absolute path of its file, so a stack trace names the
-//! file.
+//! table of [`Modules`] holds each one. A user module has the absolute path of its file.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -114,8 +113,7 @@ fn load_bytecode<'js>(ctx: &Ctx<'js>, bytes: &'static [u8]) -> rquickjs::Result<
 }
 
 /// The resolver of every module name. A built-in name and an absolute path stay as they are. A `./` or `../` name
-/// starts in the folder of the importer. One resolver holds every rule, because the engine tries a second resolver
-/// only after a failure that is not a throw.
+/// starts in the folder of the importer.
 #[derive(Debug)]
 pub(crate) struct NameResolver {
     pub(crate) modules: Rc<RefCell<Modules>>,
@@ -133,7 +131,6 @@ impl Resolver for NameResolver {
     ) -> rquickjs::Result<String> {
         let modules = self.modules.borrow();
         if let Some(prefix) = modules.prefix(name) {
-            // An empty base is an import of the host itself, such as a loader of the host.
             let internal = name[prefix.len() + 1..].starts_with("internal/");
             if internal && modules.prefix(base).is_none() && !base.is_empty() && !self.internal_imports {
                 return Err(throw(
@@ -144,7 +141,6 @@ impl Resolver for NameResolver {
                     ),
                 ));
             }
-            // The loader refuses a built-in name that no built-in module has.
             return Ok(name.to_owned());
         }
 
@@ -171,7 +167,6 @@ impl Resolver for NameResolver {
             ));
         };
 
-        // The input is `&str`, and `normal` only moves its components, so the path is UTF-8.
         Ok(normal(&path).to_string_lossy().into_owned())
     }
 }
@@ -213,7 +208,6 @@ impl Loader for ModuleLoader {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> rquickjs::Result<Module<'js, Declared>> {
-        // The copy ends the borrow before the engine runs.
         let source = self.modules.borrow().table.get(name).copied();
         match source {
             Some(Source::Native) => return Module::declare_def::<native::Native, _>(ctx.clone(), name),

@@ -1,5 +1,3 @@
-// The declaration of the public module `kvik:errors`.
-
 /**
  * The error classes of `Deno.errors`, with the same names. `kvik:fs`, `kvik:net`, and `kvik:process` throw them. An
  * error of the operating system also has the POSIX name of the failure as `code`, such as `ENOENT`, as in Deno. A failure

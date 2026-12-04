@@ -9,15 +9,15 @@ use crate::runtime::NativeGroup;
 pub struct Extension {
     /// The name that the `dependencies` of another extension give, such as `web`.
     pub name: &'static str,
-    /// The extensions that a runtime must have first, because the modules of this one import theirs.
+    /// The extensions that a runtime must have first.
     pub dependencies: &'static [&'static str],
     /// The modules that `kvik_build::build` baked.
     pub modules: BakedModules,
     /// The name of the native module, such as `kvik:internal/web/native`.
     pub native: &'static str,
     /// The groups that put the functions of the native module on its object. A group reads its state from the app
-    /// data, so a host stores the state before the install.
+    /// data.
     pub groups: &'static [NativeGroup],
-    /// The module that the install imports, so that it adds its globals.
+    /// The module that the install imports, which adds its globals.
     pub globals: Option<&'static str>,
 }

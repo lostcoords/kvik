@@ -14,7 +14,7 @@ impl<'js> IntoJs<'js> for JsonText {
     }
 }
 
-/// A value that crosses to JavaScript and back as its serde JSON, so a type of another crate needs no copy here.
+/// A value that crosses to JavaScript and back as its serde JSON.
 #[derive(Debug)]
 pub struct Json<T>(pub T);
 

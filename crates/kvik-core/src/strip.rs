@@ -1,5 +1,4 @@
-//! The cache of stripped TypeScript. The cache holds JavaScript, not bytecode, so no file on disk reaches the bytecode
-//! reader of the engine.
+//! The cache of stripped TypeScript. The cache holds JavaScript, not bytecode.
 
 use std::fmt;
 use std::fs::File;
@@ -63,8 +62,7 @@ impl Cache {
         Ok(code)
     }
 
-    /// Write `code` to `file` through a temporary file, so a reader never sees a part of it. A crash can lose the file,
-    /// and the next load strips the source again.
+    /// Write `code` to `file` through a temporary file, so a reader never sees a part of it.
     fn write(&self, file: &Path, code: &str) -> io::Result<()> {
         std::fs::create_dir_all(&self.folder)?;
         let number = NEXT_TEMPORARY.fetch_add(1, Ordering::Relaxed);

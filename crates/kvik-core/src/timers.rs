@@ -1,6 +1,5 @@
 //! The timer globals `setTimeout`, `setInterval`, `clearTimeout`, and `clearInterval`. One future fires the due
-//! timers by due time, then by id, so timers with one due time fire in the order of their set. The future runs only
-//! while a timer waits, so a runtime with no timer can be idle.
+//! timers by due time, then by id, so timers with one due time fire in the order of their set.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -29,9 +28,9 @@ pub(crate) struct Timers {
 #[derive(Debug, Default)]
 struct State {
     last_id: u64,
-    /// The waiting timers by id. A script holds few timers, so a search by due time reads each one.
+    /// The waiting timers by id.
     waiting: BTreeMap<u64, Timer>,
-    /// The timer whose callback runs now. A clear in the callback takes it, so the timer does not come back.
+    /// The timer whose callback runs now.
     firing: Option<u64>,
 }
 
@@ -44,8 +43,7 @@ struct Timer {
 }
 
 impl Timers {
-    /// Drop each waiting timer. The runtime must outlive each saved value, so the engine calls this before it drops
-    /// the runtime.
+    /// Drop each waiting timer.
     pub(crate) fn clear(&self) {
         self.state.borrow_mut().waiting.clear();
     }
@@ -178,7 +176,6 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, timers: &Rc<Timers>, reporter: &Repor
         )?;
     }
 
-    // One id space holds timeouts and intervals, so one function clears both.
     let clear_timers = Rc::clone(timers);
     let clear = Function::new(ctx.clone(), move |id: Opt<Value<'js>>| {
         if let Some(id) = id_of(id.0) {
@@ -208,7 +205,6 @@ async fn fire(ctx: Ctx<'_>, timers: Rc<Timers>, reporter: Reporter) {
             timers.finish(id, timer);
         }
 
-        // A timer with no delay that sets itself again must let other work run.
         tokio::task::yield_now().await;
     }
 }

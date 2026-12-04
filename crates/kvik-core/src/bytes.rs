@@ -64,7 +64,6 @@ mod tests {
 
     #[test]
     fn an_invalid_sequence_becomes_one_replacement_character_per_maximal_subpart() {
-        // The bytes are `a`, a lone continuation byte, and the start of a 3-byte sequence that `b` cuts.
         assert_eq!(
             decode(b"a\x80\xe2\x82b", false, false),
             Some(("a\u{fffd}\u{fffd}b".to_owned(), 0))
@@ -75,7 +74,6 @@ mod tests {
     fn a_stream_keeps_an_incomplete_sequence_at_the_end() {
         assert_eq!(decode(b"a\xe2\x82", false, true), Some(("a".to_owned(), 2)));
         assert_eq!(decode(b"a\xe2\x82", false, false), Some(("a\u{fffd}".to_owned(), 0)));
-        // Live command output reads this way: an invalid byte decodes now, and only the cut character waits.
         assert_eq!(decode(b"\xff\xe2", false, true), Some(("\u{fffd}".to_owned(), 1)));
     }
 

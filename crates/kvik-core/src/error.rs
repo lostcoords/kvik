@@ -63,7 +63,6 @@ pub(crate) type FaultFunction = Rc<dyn Fn(ScriptError)>;
 /// stdout or stderr.
 #[derive(Clone)]
 pub struct Reporter {
-    /// Shared, so a function that the host sets later reaches each copy.
     functions: Rc<RefCell<ReportFunctions>>,
 }
 
@@ -81,16 +80,13 @@ struct ReportFunctions {
 impl Reporter {
     pub(crate) fn new() -> Self {
         let functions = ReportFunctions {
-            // As in Node, Deno, and Bun: `log`, `info`, and `debug` go to stdout, `warn` and `error` to stderr.
             console: Rc::new(|level, text| {
-                // A closed stream has no reader.
                 _ = match level {
                     Level::Debug | Level::Info => writeln!(io::stdout(), "{text}"),
                     Level::Warn | Level::Error => writeln!(io::stderr(), "{text}"),
                 };
             }),
             fault: Rc::new(|fault| {
-                // A closed stderr has no reader.
                 _ = writeln!(io::stderr(), "{fault}");
             }),
         };
@@ -118,7 +114,6 @@ impl Reporter {
 
     /// Send `text` at `level` to the console function.
     pub(crate) fn console(&self, level: Level, text: String) {
-        // The copy ends the borrow, so the function can set a new one.
         let console = Rc::clone(&self.functions.borrow().console);
         console(level, text);
     }
@@ -143,7 +138,6 @@ impl fmt::Display for Error {
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            // The text is the text of the inner error, so the source is the source of the inner error.
             Self::Script(error) => error.source(),
             Self::Stopped | Self::Panicked(_) => None,
         }
@@ -190,14 +184,12 @@ impl ScriptError {
     /// Copy the thrown `value` out of the engine.
     pub fn from_value<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> Self {
         match value.as_object().cloned().and_then(Exception::from_object) {
-            // The error of `using` has an empty message, so its text names the error that it suppressed and its own.
             Some(exception) if text_of(ctx, &exception, "name").as_deref() == Some("SuppressedError") => {
                 let part = |key: &str| {
                     if let Ok(value) = exception.get::<_, Value<'js>>(key) {
                         return Self::from_value(ctx, &value).to_string();
                     }
-                    // The getter left its own exception, which belongs to no caller.
-                    drop(ctx.catch());
+                    discard_own_exception(ctx);
                     String::new()
                 };
                 Self {
@@ -209,7 +201,6 @@ impl ScriptError {
             Some(exception) => Self {
                 name: text_of(ctx, &exception, "name"),
                 message: text_of(ctx, &exception, "message").unwrap_or_default(),
-                // An error that the host makes has no frame, and its stack is empty.
                 stack: text_of(ctx, &exception, "stack").filter(|stack| !stack.trim().is_empty()),
             },
             None => Self {
@@ -245,13 +236,16 @@ impl fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
+fn discard_own_exception(ctx: &Ctx<'_>) {
+    drop(ctx.catch());
+}
+
 /// The text property `key` of a thrown `Error`. A getter that throws gives no text.
 fn text_of<'js>(ctx: &Ctx<'js>, exception: &Exception<'js>, key: &str) -> Option<String> {
     if let Ok(text) = exception.get::<_, Option<String>>(key) {
         return text;
     }
-    // The getter left its own exception, which belongs to no caller.
-    drop(ctx.catch());
+    discard_own_exception(ctx);
     None
 }
 
@@ -260,17 +254,15 @@ fn string_form<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> String {
     if let Ok(Coerced(text)) = Coerced::<String>::from_js(ctx, value.clone()) {
         return text;
     }
-    // The conversion left its own exception, which belongs to no caller.
-    drop(ctx.catch());
+    discard_own_exception(ctx);
     format!("{value:?}")
 }
 
 /// The message of the throw of the interrupt handler, in `JS_ThrowInterrupted` of the engine.
 const INTERRUPTED: &str = "interrupted";
 
-/// Whether `value` is the throw of the interrupt handler, which stops the JavaScript. The engine makes each
-/// `InternalError` uncatchable, such as `out of memory`, so the message tells the interrupt apart. A script can throw
-/// an equal error, so the interrupt must also be due.
+/// Whether `value` is the throw of the interrupt handler, which stops the JavaScript. A script that throws an equal error is not
+/// the interrupt: the interrupt must also be due.
 fn is_interrupt(ctx: &Ctx<'_>, value: &Value<'_>) -> bool {
     value.is_uncatchable_error()
         && value

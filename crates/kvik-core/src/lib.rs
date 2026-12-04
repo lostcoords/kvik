@@ -7,15 +7,13 @@
 //! [`Runtime::install`], and its state with [`Runtime::set_app_data`]. The crates `kvik-web`, `kvik-fetch`, `kvik-fs`,
 //! `kvik-net`, `kvik-process`, and `kvik-tui` add their modules this way, and so does a host.
 //!
-//! The runtime checks the stack of the JavaScript, so a deep recursion throws and does not crash the thread. The
+//! A deep recursion in the JavaScript throws. The
 //! thread needs [`THREAD_STACK`]. It sets no heap limit and no default time limit.
 
-// `MODULES`: the built-in modules that `build.rs` baked from `modules/`.
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }
 
-// The baked modules name `kvik_core::BakedModules`, as in each other crate.
 extern crate self as kvik_core;
 pub mod bytes;
 pub mod error;
