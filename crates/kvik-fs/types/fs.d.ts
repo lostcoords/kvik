@@ -6,7 +6,8 @@
  *   name, such as `ENOENT`, and its message names the operation and the path: `readfile 'a.txt'`. Bytes that are not
  *   UTF-8 for a `fatal` read, and a name of an entry that is not UTF-8, reject with `InvalidData`. A special file
  *   rejects with a `TypeError` with the code `EINVAL`.
- * - A misuse rejects with a `TypeError`.
+ * - A misuse rejects with a `TypeError`: an option of the wrong type, and data that is no `Uint8Array`. A number option
+ *   that is NaN, a fraction, or out of its range rejects with a `RangeError`.
  * - An option that is `undefined` is missing.
  * - An abort of the `signal` stops the operation at its next check: before each chunk of 1 MiB, and before the rename
  *   of an atomic write. A stopped operation rejects with the reason of the signal.
@@ -25,9 +26,9 @@ declare module "kvik:fs" {
 
   /** The options of `readFile`. */
   export interface ReadFileOptions extends FileOptions {
-    /** The byte to start at. The default is 0. */
+    /** The byte to start at, a safe integer from 0. The default is 0. */
     position?: number;
-    /** The most bytes to read. The default is all bytes to the end. */
+    /** The most bytes to read, a safe integer from 0. The default is all bytes to the end. */
     length?: number;
   }
 
@@ -51,8 +52,8 @@ declare module "kvik:fs" {
      */
     atomic?: boolean;
     /**
-     * The permissions of the file, for example `0o600`, also of a file that exists. The umask does not cut them. An
-     * atomic write without `mode` keeps the permissions of the file that it replaces.
+     * The permissions of the file, an integer from 0 to `0o7777`, for example `0o600`, also of a file that exists. The
+     * umask does not cut them. An atomic write without `mode` keeps the permissions of the file that it replaces.
      */
     mode?: number;
   }
@@ -61,7 +62,7 @@ declare module "kvik:fs" {
   export interface MkdirOptions extends FileOptions {
     /** A recursive `mkdir` also makes the missing parent folders, and it accepts a folder that exists. The default is `false`. */
     recursive?: boolean;
-    /** The permissions of a new folder, for example `0o700`. */
+    /** The permissions of a new folder, an integer from 0 to `0o7777`, for example `0o700`. */
     mode?: number;
   }
 

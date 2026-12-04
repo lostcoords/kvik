@@ -1,12 +1,9 @@
-/**
- * The native module of `kvik:fs`: the file operations. A tuple argument crosses as JSON: an `undefined` item reaches
- * Rust as `null`, and an optional item can take `undefined`.
- */
+/** The native module of `kvik:fs`: the file operations. Each function takes its arguments by position. */
 
 declare module "kvik:internal/fs/native" {
   import type { Operation } from "kvik:internal/native";
 
-  /** The kind of a path, without a follow of a symbolic link for `isSymlink`. */
+  /** The kind of a path. A symbolic link that the operation does not follow has `isSymlink` and no other flag. */
   export interface Kind {
     readonly isFile: boolean;
     readonly isDirectory: boolean;
@@ -26,11 +23,11 @@ declare module "kvik:internal/fs/native" {
 
   export function fsReadTextFile(path: string, folder: string | undefined, fatal: boolean): Operation<string>;
 
-  /** `atomic` comes only with `create`. */
+  /** Write the bytes `data`. `atomic` comes only with `create`. `mode` is the permissions, from 0 to 0o7777. */
   export function fsWriteFile(
     path: string,
     folder: string | undefined,
-    data: Uint8Array | string,
+    data: Uint8Array,
     placement: "replace" | "append" | "atomic",
     creation: "create" | "existing" | "new",
     mode: number | undefined,

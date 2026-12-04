@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
-use rquickjs::{Ctx, Function, IntoJs, Object, TypedArray, Value};
+use rquickjs::{Ctx, FromJs, Function, IntoJs, Object, TypedArray, Value};
 use rustix::io::Errno;
 use tokio_util::sync::CancellationToken;
 
@@ -50,12 +50,11 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
                 |ctx: Ctx<'js>,
                  path: String,
                  folder: Option<String>,
-                 data: Value<'js>,
-                 placement: String,
-                 creation: String,
+                 data: TypedArray<'js, u8>,
+                 placement: Placement,
+                 creation: Creation,
                  mode: Option<u32>| {
-                    let how = (placement.as_str(), creation.as_str());
-                    write_file(&ctx, &path, folder.as_deref(), &data, how, mode)
+                    write_file(&ctx, &path, folder.as_deref(), &data, (placement, creation), mode)
                 },
             )?,
         ),
@@ -144,7 +143,7 @@ fn read_text_file<'js>(
     })
 }
 
-/// How a write puts its bytes into the file.
+/// How a write puts its bytes into the file. The name in JavaScript is the lowercase name of the variant.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Placement {
     /// Replace the content of the file.
@@ -155,7 +154,22 @@ enum Placement {
     Atomic,
 }
 
-/// When a write creates its file.
+impl<'js> FromJs<'js> for Placement {
+    fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Self> {
+        match String::from_js(ctx, value)?.as_str() {
+            "replace" => Ok(Self::Replace),
+            "append" => Ok(Self::Append),
+            "atomic" => Ok(Self::Atomic),
+            other => Err(throw(
+                ctx,
+                ErrorClass::TypeError,
+                &format!("unknown placement of a write: {other}"),
+            )),
+        }
+    }
+}
+
+/// When a write creates its file. The name in JavaScript is the lowercase name of the variant.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Creation {
     /// Create the file when it is missing.
@@ -166,33 +180,35 @@ enum Creation {
     New,
 }
 
-/// `fsWriteFile(path, folder, data, placement, creation, mode)`: write `data`, a `Uint8Array` or a string, to a file.
-/// `placement` is `replace`, `append`, or `atomic`; `creation` is `create`, `existing`, or `new`. Any other
-/// text means `replace` and `create`. It sends `atomic` only with `create`.
+impl<'js> FromJs<'js> for Creation {
+    fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Self> {
+        match String::from_js(ctx, value)?.as_str() {
+            "create" => Ok(Self::Create),
+            "existing" => Ok(Self::Existing),
+            "new" => Ok(Self::New),
+            other => Err(throw(
+                ctx,
+                ErrorClass::TypeError,
+                &format!("unknown creation of a write: {other}"),
+            )),
+        }
+    }
+}
+
+/// `fsWriteFile(path, folder, data, placement, creation, mode)`: write the bytes `data` to a file. `placement` is
+/// `replace`, `append`, or `atomic`; `creation` is `create`, `existing`, or `new`. Any other text throws a
+/// `TypeError`. `kvik:fs` sends `atomic` only with `create`.
 fn write_file<'js>(
     ctx: &Ctx<'js>,
     path: &str,
     folder: Option<&str>,
-    data: &Value<'js>,
-    (placement, creation): (&str, &str),
+    data: &TypedArray<'js, u8>,
+    (placement, creation): (Placement, Creation),
     mode: Option<u32>,
 ) -> rquickjs::Result<Operation<'js>> {
-    let placement = match placement {
-        "atomic" => Placement::Atomic,
-        "append" => Placement::Append,
-        _ => Placement::Replace,
-    };
-    let creation = match creation {
-        "new" => Creation::New,
-        "existing" => Creation::Existing,
-        _ => Creation::Create,
-    };
     let context = format!("writefile '{path}'");
     let path = resolve(path, folder);
-    let bytes = match data.as_string() {
-        Some(text) => text.to_string()?.into_bytes(),
-        None => kvik_core::bytes::copy(&TypedArray::<u8>::from_value(data.clone())?)?,
-    };
+    let bytes = kvik_core::bytes::copy(data)?;
     operation(ctx, context, move |stop| {
         write(&path, &bytes, placement, creation, mode, stop)
     })
@@ -539,7 +555,58 @@ mod tests {
 
     use tokio_util::sync::CancellationToken;
 
+    use rquickjs::{Exception, FromJs, String as JsString};
+
     use super::{CHUNK, Creation, Failure, Placement, read, write};
+
+    /// The name and the message of the exception that is pending.
+    fn describe(ctx: &rquickjs::Ctx<'_>) -> String {
+        let exception = Exception::from_value(ctx.catch()).unwrap();
+        let name: String = exception.as_object().get("name").unwrap();
+        format!("{name}: {}", exception.message().unwrap())
+    }
+
+    #[tokio::test(flavor = "local")]
+    async fn an_unknown_placement_or_creation_throws_a_type_error_and_a_known_one_converts() {
+        let runtime = kvik_core::testing::runtime("an_unknown_placement_or_creation_throws").await;
+        let lines = runtime
+            .with(async |ctx: rquickjs::Ctx<'_>| {
+                let text = |name: &str| JsString::from_str(ctx.clone(), name).map(JsString::into_value);
+                let mut lines = Vec::new();
+                for name in ["atomic", "append", "replace", "sideways", ""] {
+                    let placement = Placement::from_js(&ctx, text(name).unwrap());
+                    lines.push(match placement {
+                        Ok(_) => format!("placement {name:?} ok"),
+                        Err(_) => describe(&ctx),
+                    });
+                }
+                for name in ["create", "existing", "new", "sometimes"] {
+                    let creation = Creation::from_js(&ctx, text(name).unwrap());
+                    lines.push(match creation {
+                        Ok(_) => format!("creation {name:?} ok"),
+                        Err(_) => describe(&ctx),
+                    });
+                }
+                Ok(lines)
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            lines,
+            [
+                r#"placement "atomic" ok"#,
+                r#"placement "append" ok"#,
+                r#"placement "replace" ok"#,
+                "TypeError: unknown placement of a write: sideways",
+                "TypeError: unknown placement of a write: ",
+                r#"creation "create" ok"#,
+                r#"creation "existing" ok"#,
+                r#"creation "new" ok"#,
+                "TypeError: unknown creation of a write: sometimes",
+            ]
+        );
+    }
 
     #[test]
     fn a_read_across_chunks_gives_its_range_and_a_stop_ends_it() {
