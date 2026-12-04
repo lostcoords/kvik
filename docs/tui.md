@@ -80,7 +80,8 @@ using terminal = await Terminal.open({
 | `onDraw(canvas)` | The draw of each frame: the frame loop blanks the grid, calls it, and writes the changed cells. | `Terminal::draw` of ratatui |
 | `terminal.requestFrame(delay?)` | Ask for a frame. Many asks give one frame, at most 60 a second. An input batch draws at once. | `requestAnimationFrame` |
 | `terminal.size`, `background`, `truecolor`, `images` | Facts of the terminal now. | |
-| `terminal.title`, `copy(text)`, `suspend()` | The window title, OSC 52, ctrl+z. | |
+| `terminal.title`, `cursor` | The window title, "" for the title of the shell; the cursor, `null` for none. | `document.title` |
+| `terminal.copy(text)`, `suspend()` | OSC 52, ctrl+z. | |
 | `terminal.close(text?)` / `[Symbol.dispose]` | Restore the terminal, then write `text` to stdout. The program goes on. A second call does nothing. | `ratatui::restore` |
 
 The canvas is the one of today: `text`, `fill`, `cursor`, `drawImage`, `region`, `width`, `height`. Each call is a
@@ -163,6 +164,10 @@ once: it takes the view tree and the plugin model from the history of kvik into 
    own size, sits where `align` says, and covers what is below it. The tree records each draw in its order and draws
    them after the styles of lists and inputs resolve, so a later layer covers a list or an input below it (about 3% more
    draw time on `widgets`, the same bytes). A `paint` element still draws after the whole render.
+   Done: one name for each idea and fewer `undefined`. `ListState` has `selectedIndex` (-1 for none, as
+   `HTMLSelectElement`), `scroll` (as the input and the text), and `length` from the render, so `selectLast` and
+   `PageDown` cut at once. `terminal.title` is "" and `terminal.cursor` is `null` without a value. `box` takes its
+   child: an empty box is `box(spacer(), options)`.
    Next: `table`, `tabs`, `progress`, `spinner`, `markdown`, the toast, the status bar, and the key bindings with their help. Later: an `id` on an element, and
    `render` gives the rect of each id, for the mouse.
 9. kvik drops the view tree and the plugin model.

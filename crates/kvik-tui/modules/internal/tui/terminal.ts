@@ -18,10 +18,10 @@ const OPENING = Symbol("opening");
 export class Terminal implements Disposable {
   readonly #options: TerminalOptions;
   readonly #styles: Styles;
-  #title: string | undefined;
+  #title = "";
   #closed = false;
-  /** The cursor of the next frames. */
-  cursor: Cursor | undefined;
+  /** The cursor of the next frames, or `null` for no cursor. */
+  cursor: Cursor | null = null;
 
   /**
    * Open the terminal of the process, and give each event to the callbacks of `options`.
@@ -66,13 +66,13 @@ export class Terminal implements Disposable {
     return termImages();
   }
 
-  get title(): string | undefined {
+  get title(): string {
     return this.#title;
   }
 
-  set title(title: string | undefined) {
+  set title(title: string) {
     this.#title = title;
-    term.title(title);
+    term.title(title === "" ? undefined : title);
   }
 
   requestFrame(delay?: number): void {
@@ -137,7 +137,7 @@ export class Terminal implements Disposable {
       image: termImage,
       resolve: (style) => this.#styles.cell(style),
     };
-    term.cursor(this.cursor);
+    term.cursor(this.cursor ?? undefined);
     this.#options.onDraw?.(createCanvas(screen, area, area));
   }
 }

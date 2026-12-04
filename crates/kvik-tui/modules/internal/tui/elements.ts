@@ -20,6 +20,7 @@ import type {
   ListOptions,
   LiveImage,
   PaintElement,
+  SpacerElement,
   StackElement,
   StackOptions,
   Style,
@@ -42,11 +43,11 @@ export function row(children: readonly Element[], options: StackOptions = {}): S
   return { kind: "row", children, ...options };
 }
 
-export function box(child?: Element, options: BoxOptions = {}): BoxElement {
-  return child === undefined ? { kind: "box", ...options } : { kind: "box", child, ...options };
+export function box(child: Element, options: BoxOptions = {}): BoxElement {
+  return { kind: "box", child, ...options };
 }
 
-export function spacer(options: ElementSizing = {}): Element {
+export function spacer(options: ElementSizing = {}): SpacerElement {
   return { kind: "spacer", grow: 1, ...options };
 }
 
@@ -66,32 +67,33 @@ export function list(items: readonly (string | ListItem)[], options: ListOptions
 }
 
 export class ListState {
-  selected: number | undefined;
-  offset = 0;
+  selectedIndex: number;
+  scroll = 0;
   height = 0;
+  length = 0;
 
-  constructor(selected?: number) {
-    this.selected = selected;
+  constructor(selectedIndex = -1) {
+    this.selectedIndex = selectedIndex;
   }
 
-  select(index: number | undefined): void {
-    this.selected = index;
+  select(index: number): void {
+    this.selectedIndex = index;
   }
 
   selectNext(): void {
-    this.selected = this.selected === undefined ? 0 : this.selected + 1;
+    this.selectedIndex = this.#clamp(this.selectedIndex + 1);
   }
 
   selectPrevious(): void {
-    this.selected = this.selected === undefined ? 0 : Math.max(0, this.selected - 1);
+    this.selectedIndex = this.#clamp(this.selectedIndex - 1);
   }
 
   selectFirst(): void {
-    this.selected = 0;
+    this.selectedIndex = this.#clamp(0);
   }
 
   selectLast(): void {
-    this.selected = Number.MAX_SAFE_INTEGER;
+    this.selectedIndex = this.length - 1;
   }
 
   handleKey(event: TerminalKeyEvent): boolean {
@@ -110,14 +112,24 @@ export class ListState {
         this.selectLast();
         return true;
       case "PageDown":
-        this.selected = (this.selected ?? 0) + page;
+        this.selectedIndex = this.#clamp(Math.max(0, this.selectedIndex) + page);
         return true;
       case "PageUp":
-        this.selected = Math.max(0, (this.selected ?? 0) - page);
+        this.selectedIndex = this.#clamp(this.selectedIndex - page);
         return true;
       default:
         return false;
     }
+  }
+
+  /**
+   * The item of `index`, cut to the items of the last render: -1 for an empty list.
+   *
+   * @param index The index to cut.
+   * @returns The cut index.
+   */
+  #clamp(index: number): number {
+    return Math.min(Math.max(0, index), this.length - 1);
   }
 }
 

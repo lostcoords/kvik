@@ -1345,7 +1345,7 @@ declare module "kvik:tui" {
   /** A border and a title around one child. */
   export interface BoxElement extends BoxOptions {
     readonly kind: "box";
-    readonly child?: Element | undefined;
+    readonly child: Element;
   }
 
   /** An empty element that takes the cells that are left: `grow` is 1 by default. */
@@ -1394,9 +1394,10 @@ declare module "kvik:tui" {
   }
 
   /**
-   * The selection and the scroll of a list, as the `ListState` of ratatui: the program keeps it, changes `selected`,
-   * and each render cuts `selected` to the last item, moves `offset` so the selected item shows, and sets `height` to
-   * the rows that show.
+   * The selection and the scroll of a list, as the `ListState` of ratatui: the program keeps it, changes
+   * `selectedIndex`, and each render cuts `selectedIndex` to the last item, moves `scroll` so the selected item shows,
+   * and sets `height` to the rows that show and `length` to the items. The select methods cut the index to the
+   * `length` of the last render, so before the first render and on an empty list they select none.
    *
    * ```ts
    * const state = new ListState(0);
@@ -1405,20 +1406,22 @@ declare module "kvik:tui" {
    * ```
    */
   export class ListState {
-    constructor(selected?: number);
-    /** The index of the selected item, or `undefined` for none. */
-    selected: number | undefined;
+    constructor(selectedIndex?: number);
+    /** The index of the selected item, or -1 for none, as `HTMLSelectElement.selectedIndex`. The default is -1. */
+    selectedIndex: number;
     /** The index of the first item that shows. */
-    offset: number;
+    scroll: number;
     /** The rows that showed at the last render. */
     height: number;
-    select(index: number | undefined): void;
+    /** The items at the last render. */
+    length: number;
+    /** Select the item of `index`, or none with -1. The next render cuts it to the last item. */
+    select(index: number): void;
     /** Select the next item. With no selection, select the first one. */
     selectNext(): void;
     /** Select the previous item. With no selection, select the first one. */
     selectPrevious(): void;
     selectFirst(): void;
-    /** Select the last item: the render cuts the index to the last one. */
     selectLast(): void;
     /** Move the selection for ArrowDown, ArrowUp, Home, End, PageDown, and PageUp. Gives whether the key moved it. */
     handleKey(event: TerminalKeyEvent): boolean;
@@ -1530,9 +1533,9 @@ declare module "kvik:tui" {
   /** Children from left to right, as `flex-direction: row`. */
   export function row(children: readonly Element[], options?: StackOptions): StackElement;
   /** A border and a title around `child`. */
-  export function box(child?: Element, options?: BoxOptions): BoxElement;
-  /** An empty element that takes the cells that are left. */
-  export function spacer(options?: ElementSizing): Element;
+  export function box(child: Element, options?: BoxOptions): BoxElement;
+  /** An empty element that takes the cells that are left. An empty box is `box(spacer(), options)`. */
+  export function spacer(options?: ElementSizing): SpacerElement;
   /** An element that draws `bitmap`, from `Terminal.createImageBitmap` or `tui.createImageBitmap`. */
   export function image(bitmap: ImageBitmap | LiveImage, options?: ElementSizing): ImageElement;
   /** A list of `items`, one row each, that shows its selected item. */
@@ -1607,10 +1610,10 @@ declare module "kvik:tui" {
     readonly truecolor: boolean;
     /** Whether `Canvas.drawImage` draws. */
     readonly images: boolean;
-    /** The window title, or `undefined` for the title of the shell. */
-    title: string | undefined;
-    /** The cursor of the next frames, in cells of the screen, or `undefined` for no cursor. */
-    cursor: Cursor | undefined;
+    /** The window title, or "" for the title of the shell, as `document.title`. The default is "". */
+    title: string;
+    /** The cursor of the next frames, in cells of the screen, or `null` for no cursor. The default is `null`. */
+    cursor: Cursor | null;
     /** Ask for a frame in `delay` milliseconds. Many asks give one frame, at most 60 a second. */
     readonly requestFrame: (delay?: number) => void;
     /** Send `text` to the clipboard of the terminal. */

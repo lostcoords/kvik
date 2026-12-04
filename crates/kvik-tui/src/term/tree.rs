@@ -405,8 +405,7 @@ impl<'js> Reader<'js> {
     }
 
     /// The shown rows of the list `index` in `area`, each with its rect, its text, its style, and whether it is the
-    /// selected row. Moves the state of the
-    /// list, so its selected item shows, and gives it the rows that show.
+    /// selected row. Moves the state of the list, so its selected item shows, and gives it the rows and the items.
     fn list_rows(&mut self, index: usize, area: Area, ops: &mut Vec<Op>) -> rquickjs::Result<()> {
         let Some(source) = self.lists.get(index) else {
             return Ok(());
@@ -414,7 +413,7 @@ impl<'js> Reader<'js> {
         let (items, state) = (source.items.clone(), source.state.clone());
         let (style, selected_style) = (source.style.clone(), source.selected_style.clone());
         let selected = state
-            .get::<_, Option<f64>>("selected")?
+            .get::<_, Option<f64>>("selectedIndex")?
             .filter(|selected| *selected >= 0.0)
             .map(|selected| {
                 #[expect(
@@ -425,12 +424,16 @@ impl<'js> Reader<'js> {
                 let selected = selected as usize;
                 selected
             });
-        let offset = cells(state.get("offset")?).map_or(0, usize::from);
+        let offset = cells(state.get("scroll")?).map_or(0, usize::from);
         let height = usize::from(area.height);
         let (selected, offset) = window(items.len(), selected, offset, height);
-        state.set("selected", selected)?;
-        state.set("offset", offset)?;
+        state.set(
+            "selectedIndex",
+            selected.and_then(|selected| i64::try_from(selected).ok()).unwrap_or(-1),
+        )?;
+        state.set("scroll", offset)?;
         state.set("height", height)?;
+        state.set("length", items.len())?;
         let none = Value::new_undefined(self.ctx.clone());
         for row in 0..height.min(items.len().saturating_sub(offset)) {
             let item: Value<'js> = items.get(offset + row)?;
