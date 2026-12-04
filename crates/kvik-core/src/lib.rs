@@ -23,6 +23,7 @@ mod extension;
 pub mod json;
 mod loader;
 pub mod native;
+pub mod os;
 mod runtime;
 mod settled;
 mod strip;

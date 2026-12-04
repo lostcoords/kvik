@@ -5,7 +5,6 @@
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }
-pub mod file;
 mod fs;
 
 use kvik_core::{Error, Extension, Runtime};

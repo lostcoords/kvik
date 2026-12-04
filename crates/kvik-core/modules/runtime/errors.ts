@@ -1,0 +1,25 @@
+/** The code of the public module `kvik:errors`. Its declaration is `types/errors.d.ts`, and `type-tests/modules.ts` compares the two. */
+
+export {
+  AddrInUse,
+  AddrNotAvailable,
+  AlreadyExists,
+  BadResource,
+  BrokenPipe,
+  ConnectionAborted,
+  ConnectionRefused,
+  ConnectionReset,
+  FilesystemLoop,
+  Interrupted,
+  InvalidData,
+  IsADirectory,
+  NetworkUnreachable,
+  NotADirectory,
+  NotConnected,
+  NotFound,
+  PermissionDenied,
+  TimedOut,
+  UnexpectedEof,
+  WouldBlock,
+  WriteZero,
+} from "kvik:internal/errors";

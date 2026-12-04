@@ -10,6 +10,8 @@ publish = false
 
 [dependencies]
 kvik-build.workspace = true
+# rustix gives the names of the error numbers of the operating system.
+rustix.workspace = true
 rquickjs = { workspace = true, features = ["classes", "futures", "loader", "macro"] }
 serde = "1.0.229"
 serde_json.workspace = true

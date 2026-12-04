@@ -699,6 +699,7 @@ version = "0.1.0-dev"
 dependencies = [
  "kvik-build",
  "rquickjs",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

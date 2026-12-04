@@ -61,3 +61,19 @@ pub async fn assert_native_declaration(runtime: &Runtime, module: &'static str, 
     assert_ne!(declared, Vec::<String>::new(), "{module} declares no names");
     assert_eq!(exported, declared, "{module}");
 }
+
+/// Run `source` as the module `main.ts` in the test folder of `name`, and give the text that it puts in
+/// `globalThis.result`.
+///
+/// # Panics
+///
+/// Panics when the module fails, or when it puts no text in `globalThis.result`.
+pub async fn run_module(runtime: &Runtime, name: &str, source: &str) -> String {
+    let path = folder(&format!("{name}-module")).join("main.ts");
+    std::fs::write(&path, source).unwrap();
+    runtime.import(path.to_str().unwrap()).await.unwrap();
+    runtime
+        .with(async |ctx: rquickjs::Ctx<'_>| crate::error::caught(&ctx, ctx.eval::<String, _>("globalThis.result")))
+        .await
+        .unwrap()
+}

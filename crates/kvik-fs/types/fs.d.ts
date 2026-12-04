@@ -4,7 +4,10 @@
  * Files and directories. Each function gives a promise.
  * - A relative path starts in the `folder` of the options. Without `folder`, it starts in the working folder of the
  *   process, as in Deno.
- * - A failure rejects with a `FileSystemError`.
+ * - A failure rejects with the error of `kvik:errors` that Deno gives, such as `NotFound`. Its `code` is the POSIX
+ *   name, such as `ENOENT`, and its message names the operation and the path: `readfile 'a.txt'`. Bytes that are not
+ *   UTF-8 for a `fatal` read, and a name of an entry that is not UTF-8, reject with `InvalidData`. A special file
+ *   rejects with a `TypeError` with the code `EINVAL`.
  * - A misuse rejects with a `TypeError`.
  * - An option that is `undefined` is missing.
  * - An abort of the `signal` stops the operation at its next check: before each chunk of 1 MiB, and before the rename
@@ -40,9 +43,9 @@ declare module "kvik:fs" {
   export interface WriteFileOptions extends FileOptions {
     /** An append adds the data to the end of the file and keeps its content. The default is `false`. */
     append?: boolean | undefined;
-    /** Without `create`, a missing file rejects with `ENOENT`. The default is `true`. */
+    /** Without `create`, a missing file rejects with `NotFound`. The default is `true`. */
     create?: boolean | undefined;
-    /** With `createNew`, a path that exists, also a link, rejects with `EEXIST`. It wins over `create`. */
+    /** With `createNew`, a path that exists, also a link, rejects with `AlreadyExists`. It wins over `create`. */
     createNew?: boolean | undefined;
     /**
      * An atomic write writes a temporary file in the same folder and renames it over the path. A reader then sees the
@@ -95,24 +98,6 @@ declare module "kvik:fs" {
     isSymlink: boolean;
   }
 
-  /** The failure of a file operation. */
-  export class FileSystemError extends Error {
-    constructor(
-      message: string,
-      details: { readonly code: string; readonly path: string; readonly destination?: string | undefined },
-    );
-    /**
-     * The POSIX name of the failure: `ENOENT`, `EEXIST`, `EACCES`, `EPERM`, `ENOTDIR`, `EISDIR`, `ENOTEMPTY`, `EXDEV`,
-     * `ENOSPC`, `EROFS`, `ELOOP`, `ENAMETOOLONG`, `EILSEQ` (bytes or a name that are not UTF-8), `EINVAL` (a special
-     * file), or `EIO` for another failure.
-     */
-    readonly code: string;
-    /** The path of the operation, in its `folder`. */
-    readonly path: string;
-    /** The destination of `rename`, in its `folder`. */
-    readonly destination: string | undefined;
-  }
-
   /** The bytes of a file, or a part of them. A range that starts at or after the end gives no bytes. */
   export function readFile(path: string, options?: ReadFileOptions): Promise<Uint8Array>;
   /**
@@ -132,7 +117,7 @@ declare module "kvik:fs" {
   export function stat(path: string, options?: FileOptions): Promise<FileInfo>;
   /** The facts of a path. A symbolic link gives the facts of the link. */
   export function lstat(path: string, options?: FileOptions): Promise<FileInfo>;
-  /** Create a directory. A directory that exists rejects with `EEXIST`, unless `recursive`. */
+  /** Create a directory. A directory that exists rejects with `AlreadyExists`, unless `recursive`. */
   export function mkdir(path: string, options?: MkdirOptions): Promise<void>;
   /** Remove a file, a symbolic link (not its target), or a directory. */
   export function remove(path: string, options?: RemoveOptions): Promise<void>;

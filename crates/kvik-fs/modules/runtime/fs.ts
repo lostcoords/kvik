@@ -9,6 +9,7 @@ import type {
   RemoveOptions,
   WriteFileOptions,
 } from "kvik:fs";
+import { type OsErrorRecord, osError } from "kvik:internal/errors";
 import {
   fsMkdir,
   fsReadDir,
@@ -23,26 +24,9 @@ import type { Operation } from "kvik:internal/native";
 import { underSignal } from "kvik:internal/web/events";
 import { usvString } from "kvik:internal/web/webidl";
 
-export class FileSystemError extends Error {
-  readonly code: string;
-  readonly path: string;
-  readonly destination: string | undefined;
-
-  constructor(
-    message: string,
-    details: { readonly code: string; readonly path: string; readonly destination?: string | undefined },
-  ) {
-    super(message);
-    this.code = details.code;
-    this.path = details.path;
-    this.destination = details.destination;
-  }
-}
-FileSystemError.prototype.name = "FileSystemError";
-
 /**
  * Run the operation of `start` under `signal`. An aborted signal rejects before the start, and an abort during the
- * operation stops it at its next check. A failure record becomes a `FileSystemError`.
+ * operation stops it at its next check. A failure record becomes the error of `kvik:errors` that Deno throws.
  */
 async function run<T>(signal: AbortSignal | undefined, start: () => Operation<T>): Promise<T> {
   try {
@@ -52,16 +36,11 @@ async function run<T>(signal: AbortSignal | undefined, start: () => Operation<T>
   }
 }
 
-/** The value that a failed operation rejects with, from the record of the native, or `error` as it is. */
+/** The value that a failed operation rejects with: the reason of an abort, the error of a record, or `error`. */
 function fileFailure(error: unknown, signal: AbortSignal | undefined): unknown {
   if (signal?.aborted === true) return signal.reason;
   if (typeof error !== "object" || error === null || error instanceof Error) return error;
-  const record = error as Readonly<Record<string, unknown>>;
-  return new FileSystemError(String(record.message), {
-    code: String(record.code),
-    path: String(record.path),
-    destination: typeof record.destination === "string" ? record.destination : undefined,
-  });
+  return osError(error as OsErrorRecord);
 }
 
 export async function readFile(path: string, options: ReadFileOptions = {}): Promise<Uint8Array> {

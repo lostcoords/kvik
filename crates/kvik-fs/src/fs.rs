@@ -1,7 +1,7 @@
-//! The file operations of `kvik:internal/fs/native`, the native module of `kvik:fs`. Each one runs on a blocking thread of tokio and answers
-//! `{ promise, cancel }`. `cancel` asks the operation to stop at its next check: before the work, between chunks of
-//! 1 MiB, and before the rename of an atomic write. A failure rejects with a record `{ code, message, path,
-//! destination }`, and a stop with `{ cancelled: true }`. `kvik:fs` turns each record into its public value.
+//! The file operations of `kvik:internal/fs/native`, the native module of `kvik:fs`. Each one runs on a blocking thread
+//! of tokio and answers `{ promise, cancel }`. `cancel` asks the operation to stop at its next check: before the work,
+//! between chunks of 1 MiB, and before the rename of an atomic write. A failure rejects with an [`OsError`] that names
+//! the operation and its path as Deno does, and a stop with `{ cancelled: true }`.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -17,8 +17,7 @@ use tokio_util::sync::CancellationToken;
 use kvik_core::bytes::Bytes;
 use kvik_core::error::{ErrorClass, throw};
 use kvik_core::native::{Operation, cancelled, reject};
-
-use crate::file::{check_kind, describe};
+use kvik_core::os::OsError;
 
 /// The bytes of one chunk of a read or a write. A stop takes effect between two chunks.
 const CHUNK: usize = 1 << 20;
@@ -118,8 +117,9 @@ fn read_file<'js>(
     position: u64,
     length: Option<u64>,
 ) -> rquickjs::Result<Operation<'js>> {
+    let context = format!("readfile '{path}'");
     let path = resolve(path, folder);
-    operation(ctx, move |stop| read(&path, position, length, stop).map(Bytes))
+    operation(ctx, context, move |stop| read(&path, position, length, stop).map(Bytes))
 }
 
 /// `fsReadTextFile(path, folder, fatal)`: the whole file as UTF-8. Bytes that are not UTF-8 become U+FFFD, or fail
@@ -130,12 +130,16 @@ fn read_text_file<'js>(
     folder: Option<&str>,
     fatal: bool,
 ) -> rquickjs::Result<Operation<'js>> {
+    let context = format!("readfile '{path}'");
     let path = resolve(path, folder);
-    operation(ctx, move |stop| {
+    operation(ctx, context, move |stop| {
         let bytes = read(&path, 0, None, stop)?;
         match String::from_utf8(bytes) {
             Ok(text) => Ok(text),
-            Err(_) if fatal => Err(Failure::new(io::Error::from(Errno::ILSEQ), &path)),
+            Err(_) if fatal => Err(Failure::Io(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "stream did not contain valid UTF-8",
+            ))),
             Err(error) => Ok(String::from_utf8_lossy(error.as_bytes()).into_owned()),
         }
     })
@@ -184,25 +188,30 @@ fn write_file<'js>(
         "existing" => Creation::Existing,
         _ => Creation::Create,
     };
+    let context = format!("writefile '{path}'");
     let path = resolve(path, folder);
     // A copy at the call, so a later change of the bytes does not reach the file.
     let bytes = match data.as_string() {
         Some(text) => text.to_string()?.into_bytes(),
         None => kvik_core::bytes::copy(&TypedArray::<u8>::from_value(data.clone())?)?,
     };
-    operation(ctx, move |stop| write(&path, &bytes, placement, creation, mode, stop))
+    operation(ctx, context, move |stop| {
+        write(&path, &bytes, placement, creation, mode, stop)
+    })
 }
 
 /// `fsReadDir(path, folder)`: the entries of a directory.
 fn read_dir_entries<'js>(ctx: &Ctx<'js>, path: &str, folder: Option<&str>) -> rquickjs::Result<Operation<'js>> {
+    let context = format!("readdir '{path}'");
     let path = resolve(path, folder);
-    operation(ctx, move |stop| read_dir(&path, stop))
+    operation(ctx, context, move |stop| read_dir(&path, stop))
 }
 
 /// `fsStat(path, folder, follow)`: the facts of a path, of the target of a link when `follow`.
 fn stat_path<'js>(ctx: &Ctx<'js>, path: &str, folder: Option<&str>, follow: bool) -> rquickjs::Result<Operation<'js>> {
+    let context = format!("{} '{path}'", if follow { "stat" } else { "lstat" });
     let path = resolve(path, folder);
-    operation(ctx, move |stop| stat(&path, follow, stop))
+    operation(ctx, context, move |stop| stat(&path, follow, stop))
 }
 
 /// `fsMkdir(path, folder, recursive, mode)`: create a directory.
@@ -213,15 +222,16 @@ fn make_dir<'js>(
     recursive: bool,
     mode: Option<u32>,
 ) -> rquickjs::Result<Operation<'js>> {
+    let context = format!("mkdir '{path}'");
     let path = resolve(path, folder);
-    operation(ctx, move |stop| {
+    operation(ctx, context, move |stop| {
         check(stop)?;
         let mut builder = fs::DirBuilder::new();
         builder.recursive(recursive);
         if let Some(mode) = mode {
             builder.mode(mode);
         }
-        builder.create(&path).map_err(|error| Failure::new(error, &path))
+        builder.create(&path).map_err(Failure::Io)
     })
 }
 
@@ -233,8 +243,9 @@ fn remove_path<'js>(
     recursive: bool,
     force: bool,
 ) -> rquickjs::Result<Operation<'js>> {
+    let context = format!("remove '{path}'");
     let path = resolve(path, folder);
-    operation(ctx, move |stop| remove(&path, recursive, force, stop))
+    operation(ctx, context, move |stop| remove(&path, recursive, force, stop))
 }
 
 /// `fsRename(source, destination, folder)`: move a path.
@@ -244,15 +255,12 @@ fn rename_path<'js>(
     destination: &str,
     folder: Option<&str>,
 ) -> rquickjs::Result<Operation<'js>> {
+    let context = format!("rename '{source}' -> '{destination}'");
     let source = resolve(source, folder);
     let destination = resolve(destination, folder);
-    operation(ctx, move |stop| {
+    operation(ctx, context, move |stop| {
         check(stop)?;
-        fs::rename(&source, &destination).map_err(|error| Failure::Io {
-            error,
-            path: source.clone(),
-            destination: Some(destination.clone()),
-        })
+        fs::rename(&source, &destination).map_err(Failure::Io)
     })
 }
 
@@ -276,57 +284,25 @@ fn check(stop: &CancellationToken) -> Result<(), Failure> {
 enum Failure {
     /// A call of `cancel` came before a check.
     Cancelled,
-    /// The file system failed at `path`, or at the pair of `path` and `destination`.
-    Io {
-        error: io::Error,
-        path: PathBuf,
-        destination: Option<PathBuf>,
-    },
+    /// The file system failed.
+    Io(io::Error),
 }
 
 impl Failure {
-    fn new(error: io::Error, path: &Path) -> Self {
-        Failure::Io {
-            error,
-            path: path.to_owned(),
-            destination: None,
+    /// Throw the record that the promise rejects with. `context` names the operation and its path, as in Deno.
+    fn throw(self, ctx: &Ctx<'_>, context: &str) -> rquickjs::Error {
+        match self {
+            Failure::Cancelled => cancelled(ctx),
+            Failure::Io(error) => reject(ctx, OsError::with_context(&error, context)),
         }
     }
-
-    /// Throw the record that the promise rejects with.
-    fn throw(self, ctx: &Ctx<'_>) -> rquickjs::Error {
-        let Failure::Io {
-            error,
-            path,
-            destination,
-        } = self
-        else {
-            return cancelled(ctx);
-        };
-        let (code, description) = describe(&error);
-        let path = path.to_string_lossy().into_owned();
-        let record = FileError {
-            code,
-            message: format!("{description}: {path}"),
-            path,
-            destination: destination.map(|destination| destination.to_string_lossy().into_owned()),
-        };
-        reject(ctx, record)
-    }
 }
 
-/// The record of a failed operation.
-#[derive(IntoJs)]
-struct FileError {
-    code: &'static str,
-    message: String,
-    path: String,
-    destination: Option<String>,
-}
-
-/// Start `work` on a blocking thread. The worker sees a call of `cancel` at its next check.
+/// Start `work` on a blocking thread. The worker sees a call of `cancel` at its next check. `context` names the
+/// operation and its path in a failure, as Deno does: `readfile 'a.txt'`.
 fn operation<'js, T: IntoJs<'js> + Send + 'static>(
     ctx: &Ctx<'js>,
+    context: String,
     work: impl FnOnce(&CancellationToken) -> Result<T, Failure> + Send + 'static,
 ) -> rquickjs::Result<Operation<'js>> {
     Operation::start(ctx, move |ctx, stop| async move {
@@ -334,7 +310,7 @@ fn operation<'js, T: IntoJs<'js> + Send + 'static>(
         // Each throw comes last, after the await, so no exception waits across it.
         match done {
             Ok(Ok(value)) => Ok(value),
-            Ok(Err(failure)) => Err(failure.throw(&ctx)),
+            Ok(Err(failure)) => Err(failure.throw(&ctx, &context)),
             Err(error) => Err(throw(
                 &ctx,
                 ErrorClass::Error,
@@ -348,7 +324,7 @@ fn operation<'js, T: IntoJs<'js> + Send + 'static>(
 /// fail.
 fn read(path: &Path, position: u64, length: Option<u64>, stop: &CancellationToken) -> Result<Vec<u8>, Failure> {
     // The check before each chunk is the first check too. An open and a seek change nothing.
-    let fail = |error| Failure::new(error, path);
+    let fail = Failure::Io;
     let metadata = fs::metadata(path).map_err(fail)?;
     check_kind(metadata.file_type()).map_err(fail)?;
     let mut file = File::open(path).map_err(fail)?;
@@ -363,6 +339,18 @@ fn read(path: &Path, position: u64, length: Option<u64>, stop: &CancellationToke
         if count == 0 {
             return Ok(bytes);
         }
+    }
+}
+
+/// Refuse a directory with `EISDIR` and a special file with `EINVAL`. An open of a FIFO waits for its other end, so
+/// the check comes before each open.
+fn check_kind(kind: fs::FileType) -> io::Result<()> {
+    if kind.is_dir() {
+        Err(io::Error::from(Errno::ISDIR))
+    } else if kind.is_file() {
+        Ok(())
+    } else {
+        Err(io::Error::from(Errno::INVAL))
     }
 }
 
@@ -381,7 +369,7 @@ fn write(
     stop: &CancellationToken,
 ) -> Result<(), Failure> {
     check(stop)?;
-    let fail = |error| Failure::new(error, path);
+    let fail = Failure::Io;
     // A rename would replace a special file too, so both forms check the kind. A new file opens nothing that exists.
     let existing = match fs::metadata(path) {
         Ok(_) if creation == Creation::New => None,
@@ -411,7 +399,7 @@ fn write(
             // `mode` holds for a file that exists too, and the umask does not cut it.
             file.set_permissions(fs::Permissions::from_mode(mode)).map_err(fail)?;
         }
-        return write_chunks(&mut file, bytes, path, stop);
+        return write_chunks(&mut file, bytes, stop);
     }
 
     let name = path.file_name().ok_or_else(|| fail(io::Error::from(Errno::ISDIR)))?;
@@ -437,16 +425,15 @@ fn write(
         }
     };
     let written = (|| {
-        write_chunks(&mut file, bytes, path, stop)?;
+        write_chunks(&mut file, bytes, stop)?;
         // The rename shows the new file, so its bytes must reach the disk first.
-        file.sync_all().map_err(|error| Failure::new(error, path))?;
+        file.sync_all().map_err(Failure::Io)?;
         if let Some(mode) = wanted {
             // The umask cuts the mode of a new file, and the mode must hold as it was.
-            fs::set_permissions(&temporary, fs::Permissions::from_mode(mode))
-                .map_err(|error| Failure::new(error, path))?;
+            fs::set_permissions(&temporary, fs::Permissions::from_mode(mode)).map_err(Failure::Io)?;
         }
         check(stop)?;
-        fs::rename(&temporary, path).map_err(|error| Failure::new(error, path))
+        fs::rename(&temporary, path).map_err(Failure::Io)
     })();
     if written.is_err() {
         // The temporary file stays. Its name says that it is one, and the failure still reaches the caller.
@@ -455,11 +442,11 @@ fn write(
     written
 }
 
-/// Write `bytes` to `file` in chunks, with a stop check before each chunk. An I/O failure names `path`.
-fn write_chunks(file: &mut File, bytes: &[u8], path: &Path, stop: &CancellationToken) -> Result<(), Failure> {
+/// Write `bytes` to `file` in chunks, with a stop check before each chunk.
+fn write_chunks(file: &mut File, bytes: &[u8], stop: &CancellationToken) -> Result<(), Failure> {
     for chunk in bytes.chunks(CHUNK) {
         check(stop)?;
-        file.write_all(chunk).map_err(|error| Failure::new(error, path))?;
+        file.write_all(chunk).map_err(Failure::Io)?;
     }
     Ok(())
 }
@@ -477,15 +464,15 @@ struct Entry {
 /// The entries of the directory at `path`, in the order of the file system. A name that is not UTF-8 fails.
 fn read_dir(path: &Path, stop: &CancellationToken) -> Result<Vec<Entry>, Failure> {
     check(stop)?;
-    let fail = |error| Failure::new(error, path);
+    let fail = Failure::Io;
     let mut entries = Vec::new();
     for entry in fs::read_dir(path).map_err(fail)? {
         check(stop)?;
         let entry = entry.map_err(fail)?;
-        let name = entry
-            .file_name()
-            .into_string()
-            .map_err(|_| Failure::new(io::Error::from(Errno::ILSEQ), &entry.path()))?;
+        let name = entry.file_name().into_string().map_err(|name| {
+            let text = format!("the name {} is not valid UTF-8", name.to_string_lossy());
+            Failure::Io(io::Error::new(io::ErrorKind::InvalidData, text))
+        })?;
         let kind = entry.file_type().map_err(fail)?;
         entries.push(Entry {
             name,
@@ -518,7 +505,7 @@ fn stat(path: &Path, follow: bool, stop: &CancellationToken) -> Result<Info, Fai
     } else {
         fs::symlink_metadata(path)
     }
-    .map_err(|error| Failure::new(error, path))?;
+    .map_err(Failure::Io)?;
     // A time before the epoch is a negative number of milliseconds.
     let modified = metadata
         .modified()
@@ -543,7 +530,7 @@ fn stat(path: &Path, follow: bool, stop: &CancellationToken) -> Result<Info, Fai
 /// missing path.
 fn remove(path: &Path, recursive: bool, force: bool, stop: &CancellationToken) -> Result<(), Failure> {
     check(stop)?;
-    let fail = |error| Failure::new(error, path);
+    let fail = Failure::Io;
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if force && error.kind() == io::ErrorKind::NotFound => return Ok(()),
