@@ -8,8 +8,7 @@ An HTTP/1.1 client for kvik, a JavaScript runtime for CLIs and TUIs. It uses hyp
 - The client follows no redirect and decodes no `content-encoding`. The caller decides both.
 - The client owns the framing headers. It sets `host` and `content-length`, and it removes `transfer-encoding`.
 - It adds its `user-agent` when the request has none. `Client::new` takes the value as a `HeaderValue`.
-- Each `Request` has its own `idle_timeout` and `deadline`. `Request::new` sets neither, so nothing bounds the wait.
-  One client serves the whole process, and each caller sets the bounds of its requests.
+- The client sets no time bound. The caller stops a request by dropping its future or its body.
 
 ## Cargo features
 

@@ -1,7 +1,4 @@
-/**
- * The native module of `fetch`: the HTTP functions. A tuple argument crosses as JSON: an `undefined` item reaches Rust
- * as `null`, and an optional item can take `undefined`.
- */
+/** The native module of `fetch`: the HTTP functions. */
 
 declare module "kvik:internal/fetch/native" {
   import type { Operation } from "kvik:internal/native";

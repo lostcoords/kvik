@@ -119,13 +119,11 @@ function addContentType(headers: Headers, contentType: string | null): void {
   if (contentType !== null && !headers.has("content-type")) headers.append("content-type", contentType);
 }
 
-type Redirect = "follow" | "error" | "manual";
-
 interface RequestState {
   readonly method: string;
   readonly url: string;
   readonly headers: Headers;
-  readonly redirect: Redirect;
+  readonly redirect: RequestRedirect;
   readonly signal: AbortSignal;
   readonly body: BodyState;
 }
@@ -152,7 +150,7 @@ function methodOf(value: unknown): string {
   return NORMALIZED_METHODS.includes(upper) ? upper : method;
 }
 
-function redirectOf(value: unknown): Redirect {
+function redirectOf(value: unknown): RequestRedirect {
   const text = `${value as string}`;
   if (text !== "follow" && text !== "error" && text !== "manual") {
     throw new TypeError(`the redirect '${text}' is not follow, error, or manual`);
@@ -221,7 +219,7 @@ export class Request {
     return requestState(this).headers;
   }
 
-  get redirect(): Redirect {
+  get redirect(): RequestRedirect {
     return requestState(this).redirect;
   }
 

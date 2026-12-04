@@ -135,11 +135,8 @@ type FetchFailureCode =
   | "badUrl"
   | "dnsFailed"
   | "connectFailed"
-  | "connectTimeout"
   | "certificateRejected"
   | "tlsSetupFailed"
-  | "idleTimeout"
-  | "requestTimeout"
   | "connectionLost"
   | "malformedResponse"
   | "redirect";

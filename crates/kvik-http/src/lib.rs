@@ -24,7 +24,7 @@ use hyper_util::rt::TokioIo;
 use rustls::pki_types::ServerName;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::time::{Instant, Sleep};
+use tokio::time::Instant;
 
 pub use http;
 
@@ -47,23 +47,16 @@ pub struct Request {
     /// The body, in parts that the client sends in order. A request with no body has no
     /// parts.
     pub body: Vec<Bytes>,
-    /// The longest wait for the peer. The connect, the send, and the head share one wait. Each body read has one
-    /// wait. `None` sets no bound.
-    pub idle_timeout: Option<Duration>,
-    /// The end of the whole request, up to the end of the body. `None` sets no bound.
-    pub deadline: Option<std::time::Instant>,
 }
 
 impl Request {
-    /// A request of `method` to `url`, with no header, no body, and no time bound.
+    /// A request of `method` to `url`, with no header and no body.
     pub fn new(method: Method, url: impl Into<String>) -> Self {
         Request {
             method,
             url: url.into(),
             headers: HeaderMap::new(),
             body: Vec::new(),
-            idle_timeout: None,
-            deadline: None,
         }
     }
 }
@@ -76,8 +69,6 @@ impl fmt::Debug for Request {
             .field("url", &self.url)
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .field("body", &self.body.iter().map(Bytes::len).sum::<usize>())
-            .field("idle_timeout", &self.idle_timeout)
-            .field("deadline", &self.deadline)
             .finish()
     }
 }
@@ -114,16 +105,10 @@ pub enum Error {
     DnsFailed,
     /// The socket or the TLS handshake never carried a request.
     ConnectFailed,
-    /// The socket or the TLS handshake did not open before the deadline. No request left.
-    ConnectTimeout,
     /// The TLS handshake rejected the certificate of the peer, for example an expired one or one of an unknown issuer.
     CertificateRejected,
     /// The TLS configuration could not be built, for example because no root certificate loads.
     TlsSetupFailed,
-    /// A wait for the peer (the send, the head, or a body read) passed the idle timeout.
-    IdleTimeout,
-    /// The whole request passed its deadline.
-    RequestTimeout,
     /// An open connection broke during the request.
     ConnectionLost,
     /// The peer sent a head or a chunk that HTTP/1.1 does not allow.
@@ -138,11 +123,8 @@ impl fmt::Display for Error {
             Self::BadUrl => "the URL is not a valid http or https URL",
             Self::DnsFailed => "the host did not resolve",
             Self::ConnectFailed => "the connection failed",
-            Self::ConnectTimeout => "the connection did not open in time",
             Self::CertificateRejected => "the client rejected the TLS certificate of the peer",
             Self::TlsSetupFailed => "the client could not build its TLS configuration",
-            Self::IdleTimeout => "the peer exceeded the idle timeout",
-            Self::RequestTimeout => "the request exceeded its deadline",
             Self::ConnectionLost => "the connection ended",
             Self::MalformedResponse => "the peer sent a malformed response",
         })
@@ -180,30 +162,25 @@ impl Client {
     }
 
     /// Send `request` on an idle connection to its host, else on a new connection, and return the response at its
-    /// head. The idle timeout and the deadline of `request` bound the request up to the end of the body.
+    /// head.
     ///
     /// # Errors
     ///
     /// Returns an [`Error`] if no response head arrives.
     pub async fn send(&self, request: Request) -> Result<Response, Error> {
-        let deadline = request.deadline.map(Instant::from_std);
-        let idle_timeout = request.idle_timeout;
         let target = Target::parse(&request.url)?;
         let http_request = self.build(&target, request)?;
         let key = (target.tls, target.host.clone(), target.port);
 
-        let bound = earlier(idle_timeout.map(|idle| Instant::now() + idle), deadline);
         let from_idle_connection = match self.pool.take(&key) {
-            Some(open) => bounded(bound, send(open, http_request)).await?,
+            Some(open) => send(open, http_request).await?,
             None => Err(http_request),
         };
         let (response, open) = match from_idle_connection {
             Ok(head) => head,
             Err(unsent_request) => {
-                let open = bounded(bound.map(|(at, _)| (at, Error::ConnectTimeout)), self.connect(&target)).await?;
-                bounded(bound, send(open, unsent_request))
-                    .await?
-                    .map_err(|_| Error::ConnectFailed)?
+                let open = self.connect(&target).await?;
+                send(open, unsent_request).await?.map_err(|_| Error::ConnectFailed)?
             }
         };
         let (parts, incoming) = response.into_parts();
@@ -212,10 +189,6 @@ impl Client {
             headers: parts.headers,
             body: Body {
                 incoming,
-                idle_timeout,
-                deadline,
-                timer: None,
-                armed: None,
                 done: false,
                 pooled: Pooled {
                     open,
@@ -468,17 +441,6 @@ async fn send(open: Open, request: http::Request<Parts>) -> Result<Result<Head, 
     }
 }
 
-/// Run `future` until the time of `bound`, and fail with the error of `bound` after it.
-async fn bounded<T>(
-    bound: Option<(Instant, Error)>,
-    future: impl Future<Output = Result<T, Error>>,
-) -> Result<T, Error> {
-    match bound {
-        None => future.await,
-        Some((at, error)) => tokio::time::timeout_at(at, future).await.unwrap_or(Err(error)),
-    }
-}
-
 /// The longest time that a connection waits in the pool for its next request.
 const IDLE_LIMIT: Duration = Duration::from_secs(60);
 
@@ -581,16 +543,6 @@ fn io_error(io: &io::Error) -> Error {
     }
 }
 
-/// Choose the earlier of the idle and the request deadline, with the error that the chosen deadline names.
-fn earlier(idle: Option<Instant>, request: Option<Instant>) -> Option<(Instant, Error)> {
-    match (idle, request) {
-        (None, None) => None,
-        (None, Some(request)) => Some((request, Error::RequestTimeout)),
-        (Some(idle), Some(request)) if request <= idle => Some((request, Error::RequestTimeout)),
-        (Some(idle), _) => Some((idle, Error::IdleTimeout)),
-    }
-}
-
 /// Where one request goes.
 #[derive(Debug)]
 struct Target {
@@ -640,12 +592,6 @@ impl Target {
 /// the body or at its drop, the connection goes back to the client if it can carry a new request, and closes if not.
 pub struct Body {
     incoming: Incoming,
-    idle_timeout: Option<Duration>,
-    deadline: Option<Instant>,
-    /// The timer of the read deadlines. Each read for more bytes resets it.
-    timer: Option<Pin<Box<Sleep>>>,
-    /// The error of the armed deadline, or `None` while no read waits.
-    armed: Option<Error>,
     /// The body ended or failed. It returns nothing more.
     done: bool,
     /// Keep this field after `incoming`: the drop of the body drops `incoming` first.
@@ -690,33 +636,17 @@ impl Body {
                     if let Ok(data) = frame.into_data()
                         && !data.is_empty()
                     {
-                        self.armed = None;
                         return Poll::Ready(Some(Ok(data)));
                     }
                 }
                 Poll::Ready(Some(Err(error))) => return self.fail(error_of(&error)),
                 Poll::Ready(None) => {
                     self.done = true;
-                    self.armed = None;
                     self.pooled.give_back();
                     return Poll::Ready(None);
                 }
                 Poll::Pending => break,
             }
-        }
-        if self.armed.is_none()
-            && let Some((at, error)) = earlier(self.idle_timeout.map(|idle| Instant::now() + idle), self.deadline)
-        {
-            match &mut self.timer {
-                Some(timer) => timer.as_mut().reset(at),
-                None => self.timer = Some(Box::pin(tokio::time::sleep_until(at))),
-            }
-            self.armed = Some(error);
-        }
-        if let (Some(error), Some(timer)) = (self.armed, &mut self.timer)
-            && timer.as_mut().poll(cx).is_ready()
-        {
-            return self.fail(error);
         }
         Poll::Pending
     }

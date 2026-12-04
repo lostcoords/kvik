@@ -25,15 +25,6 @@ fn post(port: u16) -> Request {
     }
 }
 
-/// `request` with the idle timeout `idle_timeout` and the deadline `deadline`.
-fn limited(request: Request, idle_timeout: Option<Duration>, deadline: Option<std::time::Instant>) -> Request {
-    Request {
-        idle_timeout,
-        deadline,
-        ..request
-    }
-}
-
 /// What the client observed of one request.
 #[derive(Debug, Default)]
 struct Out {
@@ -69,20 +60,11 @@ async fn run(client: &Client, request: Request) -> Out {
     out
 }
 
-/// Run one server and one `POST` with `idle_timeout` and `deadline` on a private loopback port.
-async fn exchange(
-    server: Answer,
-    client: &Client,
-    idle_timeout: Option<Duration>,
-    deadline: Option<std::time::Instant>,
-) -> (Seen, Out) {
+/// Run one server and one `POST` on a private loopback port.
+async fn exchange(server: Answer, client: &Client) -> (Seen, Out) {
     let (port, served) = listen(server).await;
-    let out = run(client, limited(post(port), idle_timeout, deadline)).await;
+    let out = run(client, post(port)).await;
     (served.await.unwrap(), out)
-}
-
-fn after(ms: u64) -> std::time::Instant {
-    std::time::Instant::now() + Duration::from_millis(ms)
 }
 
 #[tokio::test]
@@ -293,7 +275,6 @@ async fn the_client_owns_the_framing_and_the_user_agent_of_a_request_wins() {
             .headers
             .insert(TRANSFER_ENCODING, HeaderValue::from_static("gzip"));
         request.body = vec![Bytes::from(body)];
-        request.idle_timeout = Some(Duration::from_secs(1));
         assert_eq!(run(&client, request).await.error, None);
         seen.push(served.await.unwrap());
     }
@@ -316,8 +297,6 @@ async fn a_redirect_and_a_compressed_body_reach_the_caller_as_they_are() {
             ..Answer::default()
         },
         &client(),
-        None,
-        None,
     )
     .await;
     assert_eq!(seen.values("accept-encoding"), Vec::<&str>::new());
@@ -333,78 +312,10 @@ async fn a_redirect_and_a_compressed_body_reach_the_caller_as_they_are() {
             ..Answer::default()
         },
         &client(),
-        None,
-        None,
     )
     .await;
     assert_eq!(out.error, None);
     assert_eq!(out.bytes, b"\x1f\x8b raw");
-}
-
-#[tokio::test]
-async fn stalled_body_hits_idle_timeout() {
-    let server = Answer {
-        status: 200,
-        stall: true,
-        ..Answer::default()
-    };
-    let (_, out) = exchange(server, &client(), Some(Duration::from_millis(50)), None).await;
-    assert_eq!(out.error, Some(Error::IdleTimeout));
-    assert_eq!(out.status, Some(StatusCode::OK));
-}
-
-#[tokio::test]
-async fn silent_peer_hits_idle_timeout() {
-    let server = Answer {
-        status: 200,
-        silent: true,
-        ..Answer::default()
-    };
-    let (_, out) = exchange(server, &client(), Some(Duration::from_millis(50)), None).await;
-    assert_eq!(out.error, Some(Error::IdleTimeout));
-}
-
-#[tokio::test]
-async fn request_deadline_wins_over_longer_idle_timeout() {
-    for idle in [None, Some(Duration::from_secs(30))] {
-        let server = Answer {
-            status: 200,
-            stall: true,
-            ..Answer::default()
-        };
-        let (_, out) = exchange(server, &client(), idle, Some(after(50))).await;
-        assert_eq!(out.error, Some(Error::RequestTimeout));
-        assert_eq!(out.status, Some(StatusCode::OK));
-    }
-}
-
-#[tokio::test]
-async fn stalled_handshake_is_a_connect_timeout() {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let peer = tokio::spawn(async move {
-        let (stream, _) = listener.accept().await.unwrap();
-        tokio::time::sleep(Duration::from_secs(5)).await;
-        drop(stream);
-    });
-    let request = Request::new(Method::POST, format!("https://127.0.0.1:{port}/messages"));
-    let error = client()
-        .send(limited(request, Some(Duration::from_millis(50)), None))
-        .await
-        .err();
-    assert_eq!(error, Some(Error::ConnectTimeout));
-    peer.abort();
-}
-
-#[tokio::test]
-async fn silent_peer_hits_request_deadline() {
-    let server = Answer {
-        status: 200,
-        silent: true,
-        ..Answer::default()
-    };
-    let (_, out) = exchange(server, &client(), None, Some(after(50))).await;
-    assert_eq!(out.error, Some(Error::RequestTimeout));
 }
 
 #[tokio::test]
@@ -428,7 +339,7 @@ async fn malformed_or_truncated_body_fails() {
             raw_response: Some(bytes),
             ..Answer::default()
         };
-        let (_, out) = exchange(server, &client(), None, None).await;
+        let (_, out) = exchange(server, &client()).await;
         assert_eq!(out.error, Some(cause), "{}", String::from_utf8_lossy(bytes));
         assert_eq!(out.status, Some(StatusCode::OK));
     }
@@ -445,15 +356,14 @@ async fn a_dropped_send_or_body_closes_the_connection() {
         };
         let (port, served) = listen(server).await;
         let client = client();
-        let request = || limited(post(port), Some(Duration::from_secs(30)), None);
         if body_wait {
-            let mut response = client.send(request()).await.unwrap();
+            let mut response = client.send(post(port)).await.unwrap();
             assert_eq!(response.status, StatusCode::OK);
             let read = tokio::time::timeout(Duration::from_millis(50), response.body.chunk()).await;
             assert!(read.is_err(), "the stalled body returned a chunk");
             drop(response);
         } else {
-            let sent = tokio::time::timeout(Duration::from_millis(50), client.send(request())).await;
+            let sent = tokio::time::timeout(Duration::from_millis(50), client.send(post(port))).await;
             assert!(sent.is_err(), "the silent peer answered a head");
         }
         tokio::time::timeout(Duration::from_secs(5), served)
@@ -520,13 +430,9 @@ async fn one_client_sends_concurrently() {
     }
 }
 
-/// Send to `url` with an idle timeout of 5 seconds, and return the error.
+/// Send to `url`, and return the error.
 async fn send_error(url: &str) -> Option<Error> {
-    let request = Request::new(Method::POST, url);
-    client()
-        .send(limited(request, Some(Duration::from_secs(5)), None))
-        .await
-        .err()
+    client().send(Request::new(Method::POST, url)).await.err()
 }
 
 #[tokio::test]
@@ -701,7 +607,7 @@ async fn missing_root_certificates_fail_only_https() {
         body: BODY.into(),
         ..Answer::default()
     };
-    let (_, out) = exchange(server, &client, None, None).await;
+    let (_, out) = exchange(server, &client).await;
     assert_eq!(out.error, None);
 }
 

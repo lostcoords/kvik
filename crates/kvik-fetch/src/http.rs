@@ -184,11 +184,8 @@ fn code(error: kvik_http::Error) -> &'static str {
         kvik_http::Error::BadUrl => "badUrl",
         kvik_http::Error::DnsFailed => "dnsFailed",
         kvik_http::Error::ConnectFailed => "connectFailed",
-        kvik_http::Error::ConnectTimeout => "connectTimeout",
         kvik_http::Error::CertificateRejected => "certificateRejected",
         kvik_http::Error::TlsSetupFailed => "tlsSetupFailed",
-        kvik_http::Error::IdleTimeout => "idleTimeout",
-        kvik_http::Error::RequestTimeout => "requestTimeout",
         kvik_http::Error::ConnectionLost => "connectionLost",
         kvik_http::Error::MalformedResponse => "malformedResponse",
     }
