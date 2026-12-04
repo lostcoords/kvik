@@ -9,7 +9,6 @@ export class ManualClock {
   readonly #timers = new Set<{ readonly due: number; readonly callback: () => void }>();
 
   readonly after: After = (delay, callback) => {
-    // As the timers of the runtime, a fraction rounds down and a negative delay counts as 0.
     const timer = { due: this.#now + Math.max(0, Math.floor(delay)), callback };
     this.#timers.add(timer);
     return () => {

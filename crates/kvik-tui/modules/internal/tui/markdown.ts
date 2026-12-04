@@ -1,13 +1,13 @@
 /**
  * `Markdown` of `kvik:tui`: Markdown to styled rows. A stream parses again only its last two blocks. Each closed block
  * keeps its rows for its newest width. A segment with a source maps back to the source. A layout segment, such as the
- * continuation indent of a list item, has none. A link keeps its brackets and its target, so a copy keeps the target.
+ * continuation indent of a list item, has none. A link keeps its brackets and its target.
  * The style groups are `markdown.*`. The default theme gives most of them a look, and a plugin can change each one.
  */
 import { graphemes, measure } from "kvik:internal/tui/text";
 import type { MarkdownBlock, SourceMapping, TextRow } from "kvik:tui";
 
-/** Printable ASCII: each character is one cell and one grapheme, so its width needs no native call. */
+/** Printable ASCII: each character is one cell and one grapheme. */
 const ASCII = /^[\x20-\x7e]*$/;
 
 /** The width of `text` in cells. */
@@ -113,11 +113,10 @@ const FENCE_CLOSE = /^( {0,3})(`{3,}|~{3,})[ \t]*$/;
 const HEADING = /^( {0,3})(#{1,6})(?:([ \t]+)(.*?))?[ \t]*$/;
 const HR = /^( {0,3})(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/;
 const QUOTE = /^( {0,3})>([ \t]?)(.*)$/;
-// An item takes any indent, so a later item of a list matches. `mayStartBlock` keeps a first item within three spaces.
 const UL_ITEM = /^( *)([-*+])([ \t]+)(.*)$/;
 const OL_ITEM = /^( *)(\d{1,9})([.)])([ \t]+)(.*)$/;
 const SETEXT = /^( {0,3})(=+|-+)[ \t]*$/;
-// QuickJS builds a new RegExp each time a literal runs, so the tests per line and per delimiter hold one each.
+// External: QuickJS builds a new RegExp each time a literal runs.
 const TABLE_RULE = /^:?-{1,}:?$/;
 /** An HTML line break tag. GitHub renders it as a line break, and models use it in table cells. */
 const BREAK_TAG = /<br[ \t]*\/?>/iy;
@@ -211,8 +210,8 @@ function segment(text: string, base: number): Block[] {
 }
 
 /**
- * The blocks of `lines`. `starts` holds the source offset of each line, so a list item and a quote parse their inner
- * lines, without the indent or the mark, as blocks of their own.
+ * The blocks of `lines`. `starts` holds the source offset of each line. A list item and a quote parse their inner lines, without
+ * the indent or the mark, as blocks of their own.
  */
 function parseLines(lines: readonly string[], starts: readonly number[]): Block[] {
   const start = (k: number): number => starts[k] as number;
@@ -309,11 +308,8 @@ function parseLines(lines: readonly string[], starts: readonly number[]): Block[
         const itemLine = lines[j] as string;
         const numbered = OL_ITEM.exec(itemLine);
         const m = HR.test(itemLine) ? null : (numbered ?? UL_ITEM.exec(itemLine));
-        // A line without a mark, or a mark of the other kind, ends the list.
         if (m === null || (numbered !== null) !== ordered) break;
-        // The last group runs to the end of the line, so its offset needs no group arithmetic.
         const text = m.at(-1) as string;
-        // A line inside the item reaches the column of its text.
         const column = itemLine.length - text.length;
         const textAt = start(j) + column;
         const inner = [text];
@@ -323,7 +319,6 @@ function parseLines(lines: readonly string[], starts: readonly number[]): Block[
           const sourceLine = lines[k] as string;
           const blank = sourceLine.trim() === "";
           const indent = sourceLine.length - sourceLine.trimStart().length;
-          // A line right after a line of the item, with less indent, continues the item.
           const continues = k === end && !isBlockStart(sourceLine);
           const cut = blank ? sourceLine.length : indent >= column ? column : continues ? indent : -1;
           if (cut < 0) break;
@@ -331,7 +326,6 @@ function parseLines(lines: readonly string[], starts: readonly number[]): Block[
           innerAt.push(start(k) + cut);
           if (!blank) end = k + 1;
         }
-        // The blank lines after the item are a gap before the next item, not a part of this one.
         inner.length = end - j;
         innerAt.length = end - j;
         const marker = numbered !== null ? `${m[2]}. ` : "• ";
@@ -346,7 +340,6 @@ function parseLines(lines: readonly string[], starts: readonly number[]): Block[
       continue;
     }
 
-    // Only a line with an unescaped pipe can start a table. Another line goes on to the paragraph rule.
     const header = hasUnescapedPipe(line) ? splitTableRow(line, start(i)) : [];
     const separator =
       header.length > 0 && i + 1 < lines.length ? splitTableRow(lines[i + 1] as string, start(i + 1)) : [];
@@ -371,7 +364,6 @@ function parseLines(lines: readonly string[], starts: readonly number[]): Block[
       continue;
     }
 
-    // A paragraph runs to a blank line or a new block. A line feed joins as one space and keeps the source length.
     let j = i;
     const body: InlineSource = { text: "", runs: [] };
     for (; j < lines.length; j++) {
@@ -387,7 +379,7 @@ function parseLines(lines: readonly string[], starts: readonly number[]): Block[
   return blocks;
 }
 
-/** The cells of a table row. `base` is the source offset of the line, so a cell keeps its runs and its pipe. */
+/** The cells of a table row. `base` is the source offset of the line. */
 function splitTableRow(line: string, base: number): TableCell[] {
   let start = line.length - line.trimStart().length;
   let stop = start + line.trim().length;
@@ -421,7 +413,7 @@ function isEscaped(text: string, index: number): boolean {
 }
 
 const ESCAPABLE = "\\`*{}[]()#+-.!_<>~|";
-/** The characters that start an inline rule. Each is ASCII, so a scan of UTF-16 units never meets one in a pair. */
+/** The characters that start an inline rule. Each is ASCII. */
 const INLINE_MARKER = /[\\`[*_<]/g;
 
 /** The emphasis group for a bold and an italic depth. */
@@ -484,7 +476,7 @@ function codePointBefore(text: string, at: number): string {
   return text.slice(pair ? at - 2 : at - 1, at);
 }
 
-/** The closing backtick run of exactly `n`, so a shorter run inside stays literal. */
+/** The closing backtick run of exactly `n`. */
 function closeCodeSpan(text: string, start: number, n: number): number {
   let j = text.indexOf("`", start);
   while (j >= 0) {
@@ -535,7 +527,6 @@ function scanLink(text: string, open: number): { close: number; end: number } | 
  * emphasis. A link keeps its brackets and its target as `link` pieces, and its label shows its own inline markup.
  */
 function parseInline(text: string, baseStyle: string = STYLE.text): Piece[] {
-  // A piece range is UTF-16, and each marker is ASCII, so the parser walks UTF-16 units.
   const span = (from: number, to: number): { at: number; len: number } => ({ at: from, len: to - from });
   const nodes: InlineNode[] = [];
   const delimiters: number[] = [];
@@ -574,10 +565,8 @@ function parseInline(text: string, baseStyle: string = STYLE.text): Piece[] {
       if (found !== undefined) {
         const link = text.slice(found.close + 2, found.end);
         nodes.push({ kind: "styled", text: "[", style: STYLE.link, link, ...span(i, i + 1) });
-        // The label is a verbatim slice of the parent, so a range inside it shifts by the label offset.
         for (const piece of parseInline(text.slice(i + 1, found.close), baseStyle)) {
           if (piece.text === "") continue;
-          // An unstyled piece stays text, so an emphasis around the link reaches it.
           if (piece.style === baseStyle)
             nodes.push({ kind: "text", text: piece.text, at: i + 1 + piece.at, len: piece.len, link });
           else
@@ -600,7 +589,6 @@ function parseInline(text: string, baseStyle: string = STYLE.text): Piece[] {
       BREAK_TAG.lastIndex = i;
       const tag = BREAK_TAG.exec(text);
       if (tag !== null) {
-        // The block text holds no other "\n", and this piece joins no other, so the wrap reads each "\n" as a break.
         nodes.push({ kind: "styled", text: "\n", style: baseStyle, ...span(i, i + tag[0].length) });
         i += tag[0].length;
         continue;
@@ -624,7 +612,6 @@ function parseInline(text: string, baseStyle: string = STYLE.text): Piece[] {
       i += d.count;
       continue;
     }
-    // A run of plain characters is one node, because each rule above reads only its marker character.
     INLINE_MARKER.lastIndex = i + 1;
     const j = INLINE_MARKER.exec(text)?.index ?? text.length;
     nodes.push({ kind: "text", text: text.slice(i, j), ...span(i, j) });
@@ -645,7 +632,6 @@ function foldEmphasis(nodes: readonly InlineNode[], delimiters: readonly number[
       for (let oi = ci - 1; oi >= 0; oi--) {
         const opener = nodes[delimiters[oi] as number] as Delimiter;
         if (opener.marker !== closer.marker || !opener.canOpen || opener.count === 0) continue;
-        // The rule of three: a run that opens and closes matches only when the lengths allow it.
         const both = closer.canOpen || opener.canClose;
         if (both && (opener.count + closer.count) % 3 === 0 && !(opener.count % 3 === 0 && closer.count % 3 === 0))
           continue;
@@ -763,7 +749,7 @@ function segmentsJoin(a: Part, b: Part): boolean {
   return a.source?.kind === "text" && b.source?.kind === "text" && a.source.to === b.source.from;
 }
 
-/** Add `part` to `parts`. It extends the last part when `segmentsJoin` allows, so a row holds few objects. */
+/** Add `part` to `parts`. It extends the last part when `segmentsJoin` allows. */
 function appendPart(parts: Part[], part: Part): void {
   const last = parts.at(-1);
   if (last !== undefined && segmentsJoin(last, part)) {
@@ -808,15 +794,11 @@ function wrapSegments(segments: readonly Part[], width: number, options: WrapOpt
   const available = (): number => Math.max(1, width - (rows.length === 0 ? firstWidth : restWidth));
   let line: Part[] = [];
   let lineWidth = 0;
-  // The end of the row is a range of one segment that grows while the row stays contiguous in it, so a row slices each
-  // segment once and not once for each word.
   let open: Part | undefined;
   let openFrom = 0;
   let openTo = 0;
-  // The word that builds, as triples of segment index, start, and end, and its cells.
   const word: number[] = [];
   let wordWidth = 0;
-  // The last blank run, as a segment index, a start, and an end: the space before the word that builds.
   let blankAt = -1;
   let blankFrom = 0;
   let blankTo = 0;
@@ -826,7 +808,6 @@ function wrapSegments(segments: readonly Part[], width: number, options: WrapOpt
     open = undefined;
   };
   const extend = (segment: Part, from: number, to: number): void => {
-    // A replacement maps each piece to its whole source, so its pieces stay apart, as `appendPart` keeps them.
     if (open === segment && openTo === from && segment.source?.kind !== "replacement") {
       openTo = to;
       return;
@@ -899,7 +880,6 @@ function wrapSegments(segments: readonly Part[], width: number, options: WrapOpt
 
   for (const [index, segment] of segments.entries()) {
     const text = segment.text;
-    // A native scan finds the end of each word, and printable ASCII needs no width call.
     const ascii = ASCII_TEXT.test(text);
     let nextSpace = -1;
     let nextTab = -1;
@@ -949,11 +929,9 @@ function hardBreak(pieces: readonly Part[], width: number): Row[] {
   };
   for (const piece of pieces) {
     if (ASCII.test(piece.text)) {
-      // Each character is one cell, so a row takes as many characters as it has cells left.
       let from = 0;
       while (from < piece.text.length) {
         if (segments.length > 0 && lineWidth >= width) emit();
-        // A row of no cells still takes one character, as the grapheme path takes one grapheme.
         const take = Math.max(1, Math.min(piece.text.length - from, width - lineWidth));
         append(sliceSegment(piece, from, from + take), take);
         from += take;
@@ -1003,7 +981,6 @@ function columnWidths(cells: readonly Part[][][], available: number): number[] {
   const cap = low;
   let remaining = excess - cost(cap);
   for (let c = 0; c < widths.length; c++) widths[c] = Math.min(widths[c] as number, cap);
-  // The first columns at the common cap give up the cells that are still too many.
   if (cap > 3) {
     for (let c = 0; c < widths.length && remaining > 0; c++) {
       if (widths[c] !== cap) continue;
@@ -1086,7 +1063,6 @@ function renderBlock(block: Block, width: number, base: string = STYLE.text): Ro
       const rows: Row[] = [];
       for (const item of block.items) {
         if (item.gap) rows.push(plainRow(""));
-        // The blocks of the item line up after its mark.
         const pad = " ".repeat(widthOf(item.marker));
         const indent: Part = { text: pad, style: STYLE.listMark };
         const inner = renderChildren(item.children, Math.max(1, width - pad.length), base);
@@ -1098,7 +1074,6 @@ function renderBlock(block: Block, width: number, base: string = STYLE.text): Ro
             rows.push(row);
             continue;
           }
-          // An indent at the start of a copied line stays in the copy, so a copy keeps the nesting.
           const lineStart = (inner[index - 1] as Row).join === "\n";
           rows.push(withPrefix(row, lineStart ? indent : { ...indent, copy: false }));
         }
@@ -1106,8 +1081,6 @@ function renderBlock(block: Block, width: number, base: string = STYLE.text): Ro
       return rows;
     }
     case "table": {
-      // Cells line up in columns. The widest column shrinks first, and a long cell wraps inside its own column.
-      // A gap between two cells stands for the source pipe between them, when the row has one.
       const pipes = block.rows.map((source) => source.map((cell) => cell.pipe));
       const cells = block.rows.map((source) => {
         const row: TableCell[] = source.slice(0, block.columns);
@@ -1137,7 +1110,6 @@ function renderBlock(block: Block, width: number, base: string = STYLE.text): Ro
             const pad = (widths[c] as number) - (cell?.width ?? 0);
             const align = block.align[c] ?? "left";
             const before = align === "right" ? pad : align === "center" ? Math.floor(pad / 2) : 0;
-            // The last column has no padding after its text, so a copied row ends at its text.
             const after = c + 1 < row.length ? pad - before : 0;
             if (before > 0) segments.push({ text: " ".repeat(before), style: STYLE.text, copy: false });
             if (cell !== undefined) segments.push(...cell.segments);
@@ -1169,7 +1141,7 @@ interface CacheEntry {
 
 /** The parse of a text that changes. While the source only grows, an offset and an end name one text. */
 interface Stream {
-  /** The source text that the last parse read, so an append never slices the whole source. */
+  /** The source text that the last parse read. */
   tail: string;
   readonly blocks: Block[];
   readonly cache: Map<number, CacheEntry>;
@@ -1180,7 +1152,7 @@ function newStream(): Stream {
 }
 
 /**
- * A Markdown text as styled rows. A text that changes keeps its blocks and the rows of its closed blocks, so a stream
+ * A Markdown text as styled rows. A text that changes keeps its blocks and the rows of its closed blocks. A stream
  * parses again only its last two blocks. A text that stays keeps only its source, and each read parses it. Each source
  * offset indexes `source()`. The cache shares the rows, so they are read-only.
  */
@@ -1249,7 +1221,7 @@ export class Markdown {
     return this.#stream?.blocks ?? segment(this.#source, 0);
   }
 
-  /** Parse again from the block before the last one. `text` is the end of the source, which holds it already. */
+  /** Parse again from the block before the last one. `text` is the end of the source. */
   #parse(text: string): void {
     const stream = this.#stream;
     if (stream === undefined) return;
@@ -1257,7 +1229,6 @@ export class Markdown {
     const at = source.length - text.length;
     const keep = Math.max(0, stream.blocks.length - 2);
     const from = keep > 0 ? (stream.blocks[keep] as Block).at : 0;
-    // A tail of fewer than two blocks starts before `at`, so only then the parse slices the whole source.
     const tail = from >= at ? text.slice(from - at) : source.slice(from);
     const blocks = segment(tail, from);
     stream.blocks.length = keep;

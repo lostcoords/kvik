@@ -1,5 +1,3 @@
-// The native module of the terminal interface: Rust functions for its built-in modules (crates/kvik-tui/src/term.rs).
-
 declare module "kvik:internal/tui/native" {
   import type { Cursor, Frame } from "kvik:tui";
 

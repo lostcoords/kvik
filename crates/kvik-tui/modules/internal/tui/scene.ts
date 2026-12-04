@@ -64,7 +64,7 @@ interface Overlay extends Layer {
   readonly place: ((size: Size) => Rect) | undefined;
 }
 
-/** The layer of each hosted view of a root. All roots count as one, so a wrap or a close keeps a widget mount. */
+/** The layer of each hosted view of a root. All roots count as one. */
 const ROOTS = {};
 
 export class Scene {
@@ -73,7 +73,7 @@ export class Scene {
   readonly #roots: Layer[];
   readonly #overlays: Overlay[] = [];
   #rootFocus: View | undefined;
-  /** The last focused view inside each view of the focus path, so a refocus of a view finds its inner focus again. */
+  /** The last focused view inside each view of the focus path. */
   readonly #lastInside = new WeakMap<View, View>();
   #capture: { readonly view: View; readonly button: MouseButton; point: Point } | undefined;
   /** The focus path of the input layer at the last layout. Its targets reach a view that left the tree since. */
@@ -96,7 +96,6 @@ export class Scene {
       if (layer !== undefined) this.#roots.splice(this.#roots.indexOf(layer), 1);
       this.#host.requestFrame();
     });
-    // A root in the middle can close, so `inner` finds the root below at each layout.
     const inner: View = {
       layout: (size) => {
         const below = layer === undefined ? undefined : this.#roots[this.#roots.indexOf(layer) - 1];
@@ -108,7 +107,6 @@ export class Scene {
     const view = startView(owner, (own) => create(own, inner), mount, this.#host.report);
     if (view === undefined) return mount;
     layer = { view, focus: undefined, tree: undefined };
-    // Only the top root keeps a tree, so a lower root keeps no views of an old layout.
     this.#root.tree = undefined;
     this.#roots.push(layer);
     this.#host.requestFrame();
@@ -150,7 +148,6 @@ export class Scene {
     if (this.#root.tree !== undefined) collect(this.#root.tree, ROOTS);
     for (const layer of this.#overlays) if (layer.tree !== undefined) collect(layer.tree, layer);
     this.#host.placed(hosted);
-    // A captured view that left the tree gets its `cancel` now: no release can reach it.
     if (this.#capture !== undefined && this.#find(this.#capture.view) === undefined) this.cancelCapture();
     this.#syncFocus();
   }
@@ -158,7 +155,6 @@ export class Scene {
   /** Draw the root tree, then each overlay over a blank rect, then the cursor of the focused view. */
   draw(): void {
     const focused = new Set(this.#path.map((target) => target.view));
-    // The frame starts blank in the terminal colors, so only a theme with a background needs this fill.
     const blank = this.#host.screen.resolve(undefined);
     if (blank.bg !== undefined) {
       const size = this.#host.size();
@@ -218,7 +214,6 @@ export class Scene {
         this.#route(layer, event);
         return;
       }
-      // A float routes only inside its rect: the hit test stops at the clip of its tree.
       if (this.#route(layer, event)) return;
     }
     this.#route(this.#root, event);
@@ -330,7 +325,6 @@ export class Scene {
     if (event.action === "press" && !wheel) {
       for (let target: Target | undefined = hit; target !== undefined; target = target.parent) {
         const view = target.view;
-        // The main view takes a press, as it takes the focus without `focusable`.
         if (view === this.#host.main() || (view.focusable === true && view.focusOnPress !== false)) {
           this.#setFocus(layer, view);
           break;
@@ -341,7 +335,6 @@ export class Scene {
       const current = target;
       const { view } = current;
       if (view.onMouse?.(local(event, current)) === true) {
-        // A handler that opened a modal gave the input away, so it gets no capture.
         if (event.action === "press" && event.button === "left" && this.#inputLayer() === input) {
           const point = { column: event.column, row: event.row };
           this.#capture = { view, button: event.button, point };
@@ -398,7 +391,6 @@ export class Scene {
     const viewsBefore = before.map((target) => target.view);
     const inputChanged = !sameViews(views, viewsBefore);
     if (inputChanged) {
-      // A target of an earlier layout reaches a view that left the tree.
       for (const target of before) if (!views.includes(target.view)) target.view.onFocusChange?.(false);
       for (const target of path) if (!viewsBefore.includes(target.view)) target.view.onFocusChange?.(true);
     }

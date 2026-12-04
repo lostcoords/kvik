@@ -62,7 +62,7 @@ interface PlacedRange {
 export class TextView implements TextWidget<TextPosition, TextViewChange> {
   readonly kind = "textView";
   readonly focusable = true;
-  /** A press gives the focus to the nearest parent that takes it, so a click or a selection keeps the composer. */
+  /** A press gives the focus to the nearest parent that takes it. */
   focusOnPress = false;
   readonly role: string;
   readonly rows: TextCoordinates<TextPosition>;
@@ -106,7 +106,6 @@ export class TextView implements TextWidget<TextPosition, TextViewChange> {
       group: support.group,
       attach: (host) => {
         support.attach(host);
-        // The view draws the list itself, so the list gets its host through the view.
         attachHost(list, host);
       },
       key: (event, phase) => support.key(event, phase),
@@ -190,7 +189,6 @@ export class TextView implements TextWidget<TextPosition, TextViewChange> {
     const anchor = keep(this.#selection?.anchor);
     const head = keep(this.#selection?.head);
     this.#selection = anchor !== undefined && head !== undefined ? Object.freeze({ anchor, head }) : undefined;
-    // A press keeps its start only while that position stays, so a release never reads a removed item.
     const drag = this.#drag;
     if (drag !== undefined && (keep(drag.start) === undefined || keep(drag.end) === undefined)) this.#drag = undefined;
     this.#emit("document");
@@ -202,7 +200,6 @@ export class TextView implements TextWidget<TextPosition, TextViewChange> {
 
   /** The order of two checked positions. */
   #compare(first: TextPosition, second: TextPosition): number {
-    // Each caller validates its positions first.
     const a = this.#order.get(first.item) as ItemOrder;
     const b = this.#order.get(second.item) as ItemOrder;
     if (a.at !== b.at) return a.at - b.at;
@@ -283,7 +280,6 @@ export class TextView implements TextWidget<TextPosition, TextViewChange> {
       drawMarked(canvas, line, view.segments, 0, this.#marksOf(view, top + line, ranges));
       const image = view.image;
       if (image !== undefined) {
-        // A region of this row cuts the image to the row, so each row draws its own part, also in a scroll.
         const region = canvas.region(0, line, canvas.width, 1);
         region.drawImage(image.image, image.column, -image.index, image.width, image.height);
       }
@@ -356,7 +352,7 @@ export class TextView implements TextWidget<TextPosition, TextViewChange> {
 
   /**
    * The end of the grapheme at `point`: a column one cell on with the `after` bias reaches past a wide grapheme and a
-   * replacement, so a selection holds the whole of them.
+   * replacement.
    */
   #endAt(point: Point): TextPosition | undefined {
     return this.rows.at(
@@ -475,7 +471,6 @@ export class TextView implements TextWidget<TextPosition, TextViewChange> {
     for (const [index, segment] of view.segments.entries()) {
       const end = at + segment.text.length;
       const source = segment.source;
-      // A cell at a boundary belongs to the segment that starts there; only the end of the row stays in the last one.
       const inside = offset < end || (offset === end && index === view.segments.length - 1);
       if (source !== undefined && offset >= at && inside) {
         if (source.kind === "text") return position(source.from + offset - at);
@@ -484,7 +479,6 @@ export class TextView implements TextWidget<TextPosition, TextViewChange> {
         return position(bias === "before" ? source.from : source.to);
       }
       if (source === undefined && offset >= at && inside) {
-        // A layout piece has no source, so the position goes to the shown source next to it.
         const next = view.segments.slice(index + 1).find((item) => item.source !== undefined)?.source?.from;
         const chosen = bias === "before" ? (previous ?? next) : (next ?? previous);
         return position(chosen ?? this.#nearest(found.item.id, view.section, row, bias));
@@ -590,7 +584,6 @@ function renderItem(item: TextItem, width: number): ViewRow[] {
   for (const section of item.sections) {
     const own = section.render === undefined ? plainRows(section.text, width) : section.render(width);
     if (own.length === 0) continue;
-    // A copy puts one line end after a section, so also between two sections and between two items.
     for (const [index, row] of own.entries()) {
       const join = index + 1 === own.length ? "\n" : row.join;
       rows.push({ segments: row.segments, join, image: row.image, section: section.id });

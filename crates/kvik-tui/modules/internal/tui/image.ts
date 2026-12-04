@@ -37,14 +37,13 @@ export class ImageBitmap implements Bitmap {
   close(): void {
     if (this.#id === undefined) return;
     this.#delete(this.#id);
-    // As on the web, a closed image has no size.
     this.#id = undefined;
     this.width = 0;
     this.height = 0;
   }
 }
 
-/** A live image is an image handle whose frames `update` replaces, so it starts with no size. */
+/** A live image is an image handle whose frames `update` replaces. It starts with no size. */
 export class LiveImage extends ImageBitmap implements Live {
   readonly #driver: Pick<Driver, "updateLiveImage" | "deleteImage" | "requestFrame">;
 
@@ -60,7 +59,6 @@ export class LiveImage extends ImageBitmap implements Live {
     if (shown.width !== this.width || shown.height !== this.height) {
       this.width = shown.width;
       this.height = shown.height;
-      // A new aspect can change the rows of the image.
       this.#driver.requestFrame();
     }
   }

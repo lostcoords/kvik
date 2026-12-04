@@ -180,7 +180,6 @@ export class TextEditor implements TextWidget<number, EditorChange> {
     const added = insertedSpans.map((span) => shifted(span, effectiveFrom));
     const textAfter = old.text.slice(0, effectiveFrom) + inserted + old.text.slice(effectiveTo);
     const spansAfter = Object.freeze([...kept, ...added].sort((a, b) => a.from - b.from));
-    // An insertion can join a grapheme with its neighbor, so the caret goes to the next whole boundary.
     const caret = nextBoundary(textAfter, spansAfter, effectiveFrom + inserted.length);
     const after = Object.freeze({
       text: textAfter,
@@ -236,7 +235,6 @@ export class TextEditor implements TextWidget<number, EditorChange> {
   }
 
   layout(size: Size): readonly Placement[] {
-    // A new prompt changes the wrap at the same size, so the text width counts too.
     const textWidth = this.#textWidth(size.width);
     if (size.width !== this.#size.width || size.height !== this.#size.height || textWidth !== this.#laidOut) {
       this.#size = { width: size.width, height: size.height };
@@ -263,7 +261,6 @@ export class TextEditor implements TextWidget<number, EditorChange> {
     const last = Math.min(layout.rows.length, this.#scroll + canvas.height);
     for (let index = this.#scroll; index < last; index += 1) {
       const row = layout.rows[index] as Row;
-      // A whole-row mark applies to the rows that it overlaps, so the draw sees only those.
       const own = marks.filter((mark) => !mark.wholeRows || overlaps(mark, row));
       drawMarked(text, index - this.#scroll, [{ text: layout.shown.slice(row.from, row.to) }], row.from, own);
     }
@@ -312,7 +309,6 @@ export class TextEditor implements TextWidget<number, EditorChange> {
           : stroke === "alt+d"
             ? [head, this.#word(head, 1)]
             : [stroke === "ctrl+u" ? this.#lineEdge(head, -1) : this.#word(head, -1), head];
-      // An empty edit still notifies the change listeners.
       if (from < to) this.replace(from, to, "");
       return true;
     }
@@ -357,7 +353,6 @@ export class TextEditor implements TextWidget<number, EditorChange> {
       this.#drag = undefined;
       return true;
     }
-    // A drag above the text reaches its start, and one below it reaches its end.
     const hit = this.hitTest(event) ?? (event.row < 0 ? 0 : this.#state.text.length);
     if (event.action === "press") {
       this.#drag = hit;
@@ -401,7 +396,7 @@ export class TextEditor implements TextWidget<number, EditorChange> {
     return Object.freeze({ text, selection, spans });
   }
 
-  /** `text` of a one-line editor writes each line end as a space, so each offset stays. */
+  /** `text` of a one-line editor writes each line end as a space. */
   #line(text: string): string {
     return this.#multiline ? text : text.replace(/[\r\n]/g, " ");
   }
@@ -419,7 +414,6 @@ export class TextEditor implements TextWidget<number, EditorChange> {
     const { text, spans } = this.#state;
     let start = previousBoundary(text, from, true);
     let end = nextBoundaryOf(text, to);
-    // Spans end on grapheme edges and do not overlap, so one pass over them is enough.
     for (const span of spans) {
       if (span.from < end && span.to > start) {
         start = Math.min(start, span.from);
@@ -450,7 +444,6 @@ export class TextEditor implements TextWidget<number, EditorChange> {
    */
   #word(offset: number, direction: -1 | 1): number {
     const { text, spans } = this.#state;
-    // The move reads the grapheme starts once, so a long word costs one pass.
     const starts = boundaries(text);
     let index = starts.indexOf(offset);
     let inWord = false;
@@ -486,7 +479,6 @@ export class TextEditor implements TextWidget<number, EditorChange> {
 
   #promptWidth(width: number): number {
     const prompt = this.#support.appearance(this.#appearance).prompt ?? "";
-    // The prompt leaves at least one cell for the text.
     return Math.max(0, Math.min(measure(prompt), width - 1));
   }
 
@@ -520,7 +512,6 @@ export class TextEditor implements TextWidget<number, EditorChange> {
       at = label.to;
     }
     shown += state.text.slice(at);
-    // No line is as wide as the widest width, so its wrap gives the lines alone.
     const lines = rowsOf(wrap(shown, UNWRAPPED));
     const layout = { state, width, labels, shown, lines, rows: rowsOf(wrap(shown, width)) };
     this.#layout = layout;
@@ -572,7 +563,6 @@ export class TextEditor implements TextWidget<number, EditorChange> {
         const layout = editor.#current();
         const rows = pick(layout);
         if (point.row < 0) return undefined;
-        // The row after a full last row holds only the end of the text.
         if (point.row === rows.length && rows === layout.rows && editor.#rowCount(layout) > rows.length) {
           return layout.state.text.length;
         }
@@ -592,7 +582,6 @@ export class TextEditor implements TextWidget<number, EditorChange> {
         const before = layout.shown.slice(row.from, display);
         const column = unit === "cell" ? measure(before) : graphemes(before).length / 3;
         if (rows !== layout.rows || unit !== "cell" || column < layout.width) return { column, row: index };
-        // A caret after a full last row goes to the start of the next row; on another row it stays in the last cell.
         return index === rows.length - 1 ? { column: 0, row: index + 1 } : { column: layout.width - 1, row: index };
       },
     });
@@ -601,7 +590,6 @@ export class TextEditor implements TextWidget<number, EditorChange> {
   /** The styled runs of the display text: span labels, the selection, then the decorations of the extensions. */
   #marks(layout: Layout): Mark[] {
     const marks: Mark[] = [];
-    // A masked editor shows a span as one mask, with no label to mark.
     for (const span of this.#mask ? [] : layout.state.spans) {
       const from = this.#toDisplay(layout, span.from, "before");
       marks.push({ from, to: from + span.label.length, style: LABEL, wholeRows: false });
@@ -662,7 +650,6 @@ function masked(state: EditorState): Label[] {
     const span = state.spans[next];
     if (span === undefined || from < span.from) labels.push({ from, to, label: MASK });
     else if (from === span.from) labels.push({ from: span.from, to: span.to, label: MASK });
-    // Spans end on grapheme edges, so the last grapheme of a span ends at its end.
     if (span !== undefined && to === span.to) next += 1;
   }
   return labels;

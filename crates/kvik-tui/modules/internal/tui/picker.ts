@@ -27,7 +27,7 @@ const MATCH = "picker.match";
 const DETAIL = "picker.detail";
 const SELECTED = "picker.selected";
 
-/** A shown match, its key, and whether it is selected. A new selection gives a new entry, so its rows render again. */
+/** A shown match, its key, and whether it is selected. A new selection gives a new entry. */
 interface Entry<T> {
   readonly match: PickerMatch<T>;
   readonly key: string;
@@ -41,7 +41,7 @@ export class Picker<T> implements View {
   #items: readonly T[];
   #entries: Entry<T>[] = [];
   #selected: string | undefined;
-  /** The selection moved, so the next layout shows it. A wheel scroll leaves it where the user put it. */
+  /** The selection moved. A wheel scroll leaves it where the user put it. */
   #reveal = true;
 
   constructor(options: PickerOptions<T>) {
@@ -51,7 +51,6 @@ export class Picker<T> implements View {
     const extension = this.input.extend(new AbortController().signal);
     extension.addKeyHandler((event) => this.onKey(event));
     extension.addChangeListener((change) => {
-      // A new query selects its best result, as the user expects at the top.
       if (change.before.text !== change.after.text) this.#rank(true);
     });
     this.#list = new ScrollList<Entry<T>>({
@@ -62,7 +61,6 @@ export class Picker<T> implements View {
           : this.#options.render(entry.match, width, entry.selected),
     });
     const list = this.#list;
-    // The picker draws its list itself, so the list gets its host through the picker.
     registerHost(this, (host) => attachHost(list, host));
     this.#rank();
   }
@@ -147,7 +145,6 @@ export class Picker<T> implements View {
 
   /** The wheel scrolls the results, and a press on a result chooses it. */
   onMouse(event: MouseEvent): boolean {
-    // The search field takes the first row.
     const local = { ...event, row: event.row - 1 };
     if (event.button === "wheelup" || event.button === "wheeldown") return this.#list.onMouse(local);
     if (event.button !== "left" || event.action !== "press" || local.row < 0) return false;
@@ -175,7 +172,7 @@ export class Picker<T> implements View {
     if (moved) this.#options.onSelectionChange?.(this.selectedItem);
   }
 
-  /** Select `key`: the old and the new selected entries become new objects, so only their rows render again. */
+  /** Select `key`: the old and the new selected entries become new objects. */
   #select(key: string): void {
     if (key === this.#selected) return;
     const old = this.#selected;
@@ -222,7 +219,6 @@ function defaultRank<T>(query: string, items: readonly T[], label: (item: T) => 
     const match = fuzzyMatch(query, label(item));
     if (match !== undefined) scored.push({ item, score: match.score, ranges: match.ranges });
   }
-  // The sort keeps the input order of equal scores. Two infinite scores give NaN, which the sort reads as equal.
   scored.sort((a, b) => b.score - a.score);
   return scored.map((entry) => ({ item: entry.item, ranges: entry.ranges }));
 }

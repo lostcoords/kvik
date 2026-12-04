@@ -6,7 +6,6 @@ fn rows(text: &str, width: usize) -> Vec<i32> {
 
 #[test]
 fn wrap_breaks_after_the_last_space_and_keeps_utf16_offsets() {
-    // These cases come from an earlier Zig version of this wrap.
     assert_eq!(rows("", 1), [0, 0, 0]);
     assert_eq!(rows("hello world", 5), [0, 6, 1, 6, 11, 0]);
     assert_eq!(rows("  keep   spaces", 7), [0, 9, 1, 9, 15, 0]);
@@ -22,14 +21,12 @@ fn wrap_ends_a_row_at_crlf() {
 
 #[test]
 fn wrap_breaks_at_the_space_only_when_the_rest_fits() {
-    // The rest "ab界" needs 4 cells, so the break comes at the grapheme that does not fit.
     assert_eq!(rows(" ab界", 3), [0, 3, 1, 3, 4, 0]);
     assert_eq!(rows("x abcdef", 4), [0, 2, 1, 2, 6, 1, 6, 8, 0]);
 }
 
 #[test]
 fn a_tab_takes_four_cells_and_wrap_breaks_after_it() {
-    // "ab" and the tab fill 6 cells, so "cd" starts the next row.
     assert_eq!(rows("ab\tcd", 6), [0, 3, 1, 3, 5, 0]);
     assert_eq!(rows("ab\tcd", 8), [0, 5, 0]);
     assert_eq!([fit("a\tb", 4), fit("a\tb", 5), fit("a\tb", 6)], [1, 2, 3]);
@@ -45,7 +42,6 @@ fn wrap_keeps_the_head_rows() {
     let text = format!("first\n{}last", "middle\n".repeat(1000));
     assert_eq!(wrap(&text, Some(20), 2), [0, 5, 0, 6, 12, 0]);
     assert_eq!(wrap("aaaa bbbb cccc", Some(4), 1), [0, 5, 1]);
-    // A head longer than the text keeps every row.
     assert_eq!(wrap("x", Some(80), 100), [0, 1, 0]);
 }
 

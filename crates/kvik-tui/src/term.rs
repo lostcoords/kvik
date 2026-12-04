@@ -23,7 +23,7 @@ use kvik_core::json::Json;
 /// The shortest time between two asked frames: at most 60 frames each second. A frame after input does not wait.
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 
-/// The frame loop state of one runtime. It holds no JavaScript value, so the natives and the loop can keep a copy.
+/// The frame loop state of one runtime. It holds no JavaScript value.
 #[derive(Debug)]
 pub(crate) struct Frames {
     /// The display. With an automatic terminal, the first `term.run` gives it, and a close takes it.
@@ -39,13 +39,12 @@ pub(crate) struct Frames {
     changed: Notify,
 }
 
-/// The functions of `term.run`. The app data holds the only copy, so the engine drops them before the context; a native
-/// and the loop read it at each use.
+/// The functions of `term.run`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Handler(Rc<RefCell<Option<Functions>>>);
 
 impl Handler {
-    /// `term.run` ran, so the loop gives events and draws.
+    /// `term.run` ran.
     fn is_set(&self) -> bool {
         self.0.borrow().is_some()
     }
@@ -358,15 +357,12 @@ pub(crate) async fn drive(
     let Ok(reporter) = kvik_core::native::state::<Reporter>(&ctx) else {
         return;
     };
-    // A runtime that is not shown waits here, so it takes no input and draws nothing while another runtime draws.
     let Ok(mut snapshot) = shown.await else {
         return;
     };
     let mut started = false;
-    // The time of the event handlers since the last frame.
     let mut input_time = Duration::ZERO;
     loop {
-        // An asked frame waits for `term.run`, so a deadline that is due cannot wake the loop again and again.
         let running = kvik_core::native::state::<Handler>(&ctx).is_ok_and(|handler| handler.is_set());
         let due = if running { frames.due() } else { None };
         tokio::select! {
@@ -378,7 +374,6 @@ pub(crate) async fn drive(
             return;
         }
         let Some((event, draw)) = restore(&ctx) else {
-            // The inputs wait for `term.run`.
             continue;
         };
         let mut redraw = false;
@@ -394,11 +389,9 @@ pub(crate) async fn drive(
             dispatch(&ctx, &event, start, &reporter);
         }
         let inputs = display.take_inputs();
-        // Mouse motion comes often. A handler that changes the look asks for its frame.
         redraw |= inputs
             .iter()
             .any(|input| !matches!(input, DisplayInput::Event(Event::Mouse(mouse)) if mouse.kind == MouseKind::Motion));
-        // Each input changes the display state when its event comes, so a handler reads the state of its own event.
         let handled = std::time::Instant::now();
         for input in inputs {
             if let Some(value) = event_object(&ctx, &display, input) {
@@ -409,7 +402,6 @@ pub(crate) async fn drive(
         let now = Instant::now();
         redraw |= frames.due().is_some_and(|due| due <= now);
         if redraw {
-            // The frame answers each ask that is due now, also one that the rate limit holds back.
             if frames.deadline.get().is_some_and(|deadline| deadline <= now) {
                 frames.deadline.set(None);
             }
@@ -438,7 +430,7 @@ fn restore<'js>(ctx: &Ctx<'js>) -> Option<(Function<'js>, Function<'js>)> {
     ))
 }
 
-/// Call `event` with `value`, then run the promise reactions, so they settle before the frame.
+/// Call `event` with `value`, then run the promise reactions.
 fn dispatch<'js>(ctx: &Ctx<'js>, event: &Function<'js>, value: rquickjs::Result<Object<'js>>, reporter: &Reporter) {
     let called = value.and_then(|value| event.call::<_, ()>((value,)));
     reporter.finish_callback(ctx, caught(ctx, called));
@@ -535,7 +527,6 @@ fn mouse_object<'js>(ctx: &Ctx<'js>, mouse: kvik_term::Mouse) -> rquickjs::Resul
         Button::Right => "right".to_owned(),
         Button::Extra(number) => format!("button{number}"),
     };
-    // A wheel turn is a press of a wheel button in JS, as the terminal reports it.
     let (button, action) = match mouse.kind {
         MouseKind::Press(button) => (name(button), "press"),
         MouseKind::Release(button) => (name(button), "release"),
@@ -716,7 +707,7 @@ fn color_of<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<Color> 
 fn hex(text: &str) -> Option<Rgb> {
     let digits = text
         .strip_prefix('#')
-        // `from_str_radix` takes a sign too, so each byte must be a hex digit.
+        // External: `from_str_radix` takes a sign too.
         .filter(|digits| digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
     let channel = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
     Some(Rgb {

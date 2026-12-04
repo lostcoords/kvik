@@ -156,7 +156,6 @@ async fn measure(settings: &Settings) -> Result<Report, String> {
         .map_err(|error| error.to_string())?;
     let (frame_sender, mut frames) = mpsc::unbounded_channel();
     display.set_frame_function(move |timing| {
-        // The receiver lives until the end of the run.
         _ = frame_sender.send(timing);
     });
 
@@ -182,7 +181,6 @@ async fn measure(settings: &Settings) -> Result<Report, String> {
     runtime.import_main(path).await.map_err(|error| error.to_string())?;
     tui.show(None);
 
-    // The first frame shows the start screen. It is not part of the measure.
     let mut errors = usize::from(tokio::time::timeout(FRAME_LIMIT, frames.recv()).await.is_err());
     let mut report = Report {
         timings: Vec::with_capacity(settings.frames),

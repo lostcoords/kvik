@@ -9,7 +9,6 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# image reads the images of the terminal interface. The formats are the four that a terminal image takes.
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 kvik-core.workspace = true
 kvik-term.workspace = true
@@ -18,16 +17,12 @@ serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
-# The image tests write their images in base64.
 base64.workspace = true
-# A test reads the names of the native declaration.
 kvik-build.workspace = true
-# The scripts of the tests use the web globals.
 kvik-web.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
 
 [build-dependencies]
-# build.rs strips and compiles the built-in modules with the stripper of the runtime.
 kvik-build.workspace = true
 
 [lints]

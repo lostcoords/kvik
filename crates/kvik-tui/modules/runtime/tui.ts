@@ -33,7 +33,6 @@ export {
   truncate,
 };
 
-// A plugin wraps a few rows at a time, so objects cost little here. The editor and the text view keep the packed form.
 export function wrap(text: string, width: number, head?: number): WrappedRow[] {
   const packed = wrapPacked(text, width, head);
   const rows: WrappedRow[] = [];
@@ -46,6 +45,5 @@ export function wrap(text: string, width: number, head?: number): WrappedRow[] {
 /** Start the terminal interface of the program, and give its `Tui`. See `run` of `types/tui.d.ts`. */
 export function run(): Tui {
   const core = startCore({ defaultTheme: DEFAULT_THEME, readImage: async () => undefined, onHostValue: () => {} });
-  // The program owns the interface until the runtime ends, so its signal never aborts.
   return createSurface(core, "app", new AbortController().signal);
 }

@@ -27,7 +27,6 @@ interface Span {
   readonly length: number;
 }
 
-// The tables of the last alignments stay for the next one, so a keystroke over a long list allocates little.
 let textKeys = new Int32Array(0);
 let queryKeys = new Int32Array(0);
 let bonus = new Float64Array(0);
@@ -36,7 +35,6 @@ let best = new Float64Array(0);
 
 export function fuzzyMatch(query: string, text: string): FuzzyMatch | undefined {
   if (query === "") return { score: 0, ranges: [] };
-  // Without surrogates and with a lower case of the same length, each UTF-16 unit is one point.
   if (!SURROGATE.test(query) && !SURROGATE.test(text)) {
     const lowerQuery = query.toLowerCase();
     const lowerText = text.toLowerCase();
@@ -52,7 +50,6 @@ function matchUnits(lowerQuery: string, text: string, lowerText: string): FuzzyM
   const m = lowerQuery.length;
   const n = text.length;
   const greedy: number[] = [];
-  // The first pass finds whether the query is a subsequence, so a miss fills no table.
   let at = -1;
   for (let j = 0; j < m; j += 1) {
     at = lowerText.indexOf(lowerQuery[j] as string, at + 1);
@@ -89,7 +86,6 @@ function matchPoints(query: string, text: string): FuzzyMatch | undefined {
   const m = wanted.length;
   if (n > ALIGN_LIMIT) return { score: Number.NEGATIVE_INFINITY, ranges: rangesOf(text, spans(greedy)) };
   if (n === m) return { score: Number.POSITIVE_INFINITY, ranges: rangesOf(text, spans(greedy)) };
-  // A number for each folded form, so the alignment compares numbers.
   const ids = new Map<string, number>();
   const id = (folded: string): number => {
     let found = ids.get(folded);
@@ -176,7 +172,6 @@ function align(n: number, m: number, bonusAt: (i: number) => number): [number, n
       best[j * n + i] = running;
     }
   }
-  // Walk back from the end: each letter takes the last point where its best score ends with a match.
   const positions = new Array<number>(m);
   let consecutive = false;
   let i = n - 1;

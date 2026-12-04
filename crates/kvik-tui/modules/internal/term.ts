@@ -44,7 +44,6 @@ interface Handler {
   draw: () => void;
 }
 
-// `fill`, `cursor`, `suspend`, and `askHost` are the natives, which document their calls in `native.d.ts`.
 export const term = {
   /** Start the frame loop. A second call in a runtime throws. The events that came earlier wait for it. */
   run(handler: Handler): void {

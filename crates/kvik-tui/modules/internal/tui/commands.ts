@@ -1,6 +1,6 @@
 /**
  * The commands of the terminal interface. A key binding names a command, and a list of commands shows them. A run can be
- * async: the caller does not wait, so the keys go on during a dialog of the command.
+ * async: the caller does not wait.
  */
 import { failureOf } from "kvik:internal/failure";
 import type { Command, CommandItem } from "kvik:tui";
@@ -36,7 +36,6 @@ export class Commands {
   add(command: Command, name: string = command.name): () => void {
     const { description, slash, argumentHint } = command;
     if (!NAME.test(name)) throw new TypeError(`'${name}' is no command name: letters, digits, and : . _ -`);
-    // The text after a space is the text of the command, so a word with a space never matches.
     if (slash !== undefined && !NAME.test(slash)) {
       throw new TypeError(`'${slash}' is no slash word: letters, digits, and : . _ -`);
     }
@@ -82,7 +81,6 @@ export class Commands {
     if (result === undefined) {
       this.#changed();
     } else {
-      // `Promise.resolve` also follows a thenable that is no `Promise`.
       Promise.resolve(result).then(() => this.#changed(), failed);
     }
     return true;
@@ -92,7 +90,6 @@ export class Commands {
   list(): CommandItem[] {
     const claimed = new Set<string | undefined>();
     return [...this.#commands].map(([name, entry]) => {
-      // The first command with a word keeps it, and a later one shows its full name.
       const slash = claimed.has(entry.slash) ? name : entry.slash;
       if (slash !== undefined) claimed.add(slash);
       return {

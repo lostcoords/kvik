@@ -54,7 +54,6 @@ class Scope {
     this.#owner = owner;
     this.#signal = signal;
     this.#report = report;
-    // An aborted signal fires no listener, and the scope then has nothing to clean.
     signal.addEventListener("abort", () => this.#stop(), { once: true });
   }
 
@@ -65,7 +64,7 @@ class Scope {
     }
   }
 
-  /** Keep `dispose` until the stop. The returned disposer leaves the scope, so a closed registration holds nothing. */
+  /** Keep `dispose` until the stop. The returned disposer leaves the scope. */
   own(dispose: () => void): () => void {
     const cleanup = (): void => {
       if (!this.#cleanups.delete(cleanup)) return;
@@ -102,7 +101,6 @@ function closed(mount: Mount): Promise<void> {
 /** The surface of `owner`, which stops with `signal`. */
 export function createSurface(core: Core, owner: string, signal: AbortSignal): Tui {
   const scope = new Scope(owner, signal, (text) => core.notices.add({ level: "error", source: owner, text }));
-  // The stop of the owner deletes its status items.
   scope.own(() => core.status.deleteOwned(owner));
   const prefix = `${owner}:`;
   /** The qualified form of `name`: a bare name gets the prefix of this owner. */
@@ -117,14 +115,12 @@ export function createSurface(core: Core, owner: string, signal: AbortSignal): T
     }
     return qualified;
   };
-  // Each call checks the scope first, so a stopped owner gets a clear error.
   const live =
     <A extends unknown[], R>(f: (...args: A) => R) =>
     (...args: A): R => {
       scope.check();
       return f(...args);
     };
-  // A registration lives until its remover runs or the owner stops.
   const registered = <A extends unknown[]>(add: (...args: A) => () => void) =>
     live((...args: A): (() => void) => scope.own(add(...args)));
   const mounted = <M extends Mount>(mount: M): M => {
@@ -136,18 +132,15 @@ export function createSurface(core: Core, owner: string, signal: AbortSignal): T
   const addQuitGuard = registered((guard: (quit: (text?: string) => void) => void) => core.addQuitGuard(guard));
   const dialog = live((options: DialogOptions): Mount => {
     const rows = options.rows ?? DIALOG_ROWS;
-    // The view forms before the overlay, so a bad key throws to the caller, not as a fault of the overlay.
     const view = dialogView(options);
     const mount = mounted(
       core.scene.overlay(owner, () => view, {
-        // The rows at the bottom of the screen, cut to its height.
         place: (size) => {
           const height = Math.min(rows, size.height);
           return { column: 0, row: size.height - height, width: size.width, height };
         },
       }),
     );
-    // The listener leaves `options.signal` at the close, so a long-lived signal holds no closed dialog.
     options.signal?.addEventListener("abort", () => mount.close(), { once: true, signal: mount.signal });
     if (options.signal?.aborted === true) mount.close();
     return mount;
@@ -156,7 +149,6 @@ export function createSurface(core: Core, owner: string, signal: AbortSignal): T
     <T>(options: SelectOptions<T>): Promise<T | undefined> =>
       new Promise((resolve) => {
         let picked: T | undefined;
-        // Two equal items are one choice, so each item has one place, and that place is its id.
         const items = [...new Set(options.items)];
         const picker = new Picker<T>({
           items,
@@ -188,7 +180,6 @@ export function createSurface(core: Core, owner: string, signal: AbortSignal): T
         let failure: string | undefined;
         let pending = false;
         const accept = async (text: string): Promise<void> => {
-          // A throw or a rejection of the check keeps the dialog, with its message below the field.
           try {
             await options.onSubmit?.(text);
           } catch (error) {
@@ -244,7 +235,6 @@ export function createSurface(core: Core, owner: string, signal: AbortSignal): T
           id: "confirm",
           items: [{ id: "text", sections: [{ id: "text", kind: "text" as const, text: options.text }] }],
         };
-        // The rows of the text at the width of the screen now, so a short question gets a short dialog.
         const lines = options.text
           .split("\n")
           .reduce((sum, line) => sum + Math.max(1, Math.ceil(measure(line) / Math.max(1, core.driver.width() - 2))), 0);
@@ -299,7 +289,6 @@ export function createSurface(core: Core, owner: string, signal: AbortSignal): T
     addInputHandler: registered((handler: (event: InputEvent) => boolean) => core.addInputHandler(handler)),
     now: live((): number => core.driver.now()),
     addTimer: live((delay: number, callback: () => void): (() => void) => {
-      // A fired timer leaves the scope, so a callback that calls `addTimer` again leaves no old disposer.
       const cancel: () => void = scope.own(
         core.addTimer(owner, delay, () => {
           cancel();

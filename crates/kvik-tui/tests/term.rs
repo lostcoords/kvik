@@ -59,7 +59,6 @@ async fn runtime(folder: &Path, faults: mpsc::UnboundedSender<ScriptError>) -> R
     .unwrap();
     kvik_web::install(&runtime).await.unwrap();
     runtime.set_fault_function(move |fault| {
-        // A test that reads no faults drops the receiver.
         _ = faults.send(fault);
     });
     runtime
@@ -155,8 +154,7 @@ impl Output {
         self.gate.1.notify_all();
     }
 
-    /// Wait until the runtime of `runtime` drew `count` frames. A requested frame waits for the frame interval, so the
-    /// wait wakes at each flush of the output.
+    /// Wait until the runtime of `runtime` drew `count` frames.
     async fn frames(&self, runtime: &Runtime, count: i32) {
         let drawn = tokio::time::timeout(Duration::from_secs(5), async {
             while evaluate::<i32>(runtime, "return frames;").await.unwrap() < count {
@@ -244,7 +242,6 @@ async fn started(name: &str) -> Started {
     tui.show(None);
     kvik_core::wait_for_settled().await;
     assert!(evaluate::<bool>(&runtime, "return frames === 1;").await.unwrap());
-    // The writer is a thread of its own, so a wait for the tasks does not wait for it.
     display.hold(|| ());
     (runtime, reports, display, output, requests)
 }
@@ -379,7 +376,6 @@ async fn the_frame_function_gets_each_frame_with_the_bytes_that_reach_the_output
     display.set_frame_function(move |timing| kept.lock().unwrap().push(timing));
     output.clear(&display);
 
-    // The writer is a thread of its own: a frame that comes while it writes waits, so each key waits for the writer.
     for character in ['a', 'b'] {
         display.send(key(character));
         kvik_core::wait_for_settled().await;
@@ -395,7 +391,6 @@ async fn the_frame_function_gets_each_frame_with_the_bytes_that_reach_the_output
 #[tokio::test(flavor = "local")]
 async fn a_redraw_draws_a_frame_at_once_and_gives_the_handler_no_event() {
     let (runtime, _reports, display, _output, _requests) = started("a_redraw_draws_a_frame_at_once").await;
-    // The start frame was just drawn, so an asked frame would wait for the frame limit.
     display.send(DisplayInput::Redraw);
     kvik_core::wait_for_settled().await;
     let text = evaluate::<String>(&runtime, "return `${frames} ${seen.length}`;")
@@ -411,7 +406,6 @@ async fn a_slow_output_skips_frames_but_not_events_and_its_end_draws_the_last_st
     output.close();
     display.send(key('a'));
     kvik_core::wait_for_settled().await;
-    // The frame of `a` waits in the writer, so the key after it draws no frame, but its event comes.
     display.send(key('b'));
     kvik_core::wait_for_settled().await;
     let text = evaluate::<String>(
@@ -426,7 +420,6 @@ async fn a_slow_output_skips_frames_but_not_events_and_its_end_draws_the_last_st
     display.hold(|| ());
     kvik_core::wait_for_settled().await;
     assert_eq!(evaluate::<i32>(&runtime, "return frames;").await.unwrap(), 3);
-    // The frame changes only the digit of its count.
     let written = output.text(&display);
     assert!(written.ends_with("\x1b[1;7H3\x1b[0m\x1b[?2026l"), "{written:?}");
 }
@@ -441,7 +434,6 @@ async fn the_frame_after_a_failed_write_writes_every_cell() {
     display.send(key('b'));
     kvik_core::wait_for_settled().await;
     assert_eq!(evaluate::<i32>(&runtime, "return frames;").await.unwrap(), 3);
-    // A frame that changes only its text would not move to the blank last row.
     let written = output.text(&display);
     assert!(
         written.contains("frame 3") && written.contains("\x1b[3;1H"),
@@ -626,7 +618,6 @@ async fn each_event_of_a_batch_comes_alone_with_the_state_of_its_time() {
     let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), sender).await;
     tui.show(None);
     global_term(&runtime).await;
-    // The inputs wait for `term.run`, so they come in one batch after the start event.
     for input in [
         wheel(Direction::Up, 1),
         wheel(Direction::Up, 1),
@@ -669,7 +660,6 @@ async fn a_resize_sets_the_size_before_its_event_and_writes_every_cell() {
     .await
     .unwrap();
     assert_eq!(text, "30x4 30 4");
-    // The resize writes every cell of the new size: the frame text, and also row 4.
     let written = output.text(&display);
     assert!(written.contains("frame 2"), "{written:?}");
     assert!(written.contains("\x1b[4;1H"), "{written:?}");
@@ -698,7 +688,6 @@ async fn quit_suspend_and_a_host_request_reach_the_host_and_a_scheme_change_asks
     );
     output.clear(&display);
     display.send(DisplayInput::Event(Event::SchemeChanged));
-    // The scheme change gives the handler no event, so the key is the next event.
     display.send(key('x'));
     kvik_core::wait_for_settled().await;
     assert!(evaluate::<bool>(&runtime, "return seen.length === 2;").await.unwrap());
@@ -854,7 +843,6 @@ async fn only_a_drawn_image_uploads_and_it_gets_a_placement_for_each_new_size_be
              globalThis.frames = 0;
              term.run({{
                event() {{}},
-               // The number makes each frame new, so each one reaches the output.
                draw: () => {{
                  frames += 1;
                  term.text(0, 2, String(frames), undefined, 0, 20);
@@ -867,7 +855,6 @@ async fn only_a_drawn_image_uploads_and_it_gets_a_placement_for_each_new_size_be
     .await
     .unwrap();
     tui.show(None);
-    // The first draw decodes the image, and the frame after the decode shows it.
     output.until("\u{10eeee}", 1).await;
     evaluate::<()>(&runtime, "width = 6; term.requestFrame();")
         .await
@@ -881,7 +868,6 @@ async fn only_a_drawn_image_uploads_and_it_gets_a_placement_for_each_new_size_be
     .unwrap();
     let written = output.text(&display);
     let count = |part: &str| written.matches(part).count();
-    // The hidden image never draws, so it never decodes, never uploads, and needs no delete.
     assert_eq!(
         [
             count("\x1b_Ga=t,f=100"),
@@ -903,7 +889,6 @@ async fn only_a_drawn_image_uploads_and_it_gets_a_placement_for_each_new_size_be
 #[tokio::test(flavor = "local")]
 async fn an_image_without_kitty_images_draws_half_blocks_of_two_pixels_for_each_cell() {
     let (runtime, mut tui, display, output) = image_runtime("an_image_draws_half_blocks", TRUECOLOR).await;
-    // The PNG has a red row over a blue row, so each cell shows red over blue.
     evaluate::<()>(
         &runtime,
         &format!(
@@ -920,7 +905,6 @@ async fn an_image_without_kitty_images_draws_half_blocks_of_two_pixels_for_each_
     tui.show(None);
     output.until("▀", 2).await;
     let written = output.text(&display);
-    // The clip ends at the column 3, so 2 of the 4 cells show, and no kitty command goes.
     assert!(
         written.contains("\x1b[0;38;2;255;0;0;48;2;0;0;255m▀▀\x1b[0m"),
         "{written:?}"
@@ -957,7 +941,6 @@ async fn after_a_suspend_only_a_drawn_kitty_image_uploads_again_before_its_place
     .await
     .unwrap();
     tui.show(None);
-    // Each image shows: a cell of each carries its row and its column.
     output.until("\u{10eeee}\u{0305}\u{0305}", 2).await;
     evaluate::<()>(&runtime, "both = false;").await.unwrap();
     output.clear(&display);
@@ -965,7 +948,6 @@ async fn after_a_suspend_only_a_drawn_kitty_image_uploads_again_before_its_place
     evaluate::<()>(&runtime, "term.requestFrame();").await.unwrap();
     output.until("\x1b_Ga=p,U=1", 1).await;
     let written = output.text(&display);
-    // The hidden image does not draw, so it does not upload.
     let upload = format!("\x1b_Ga=t,f=100,q=2,i={shown},");
     assert_eq!(written.matches("\x1b_Ga=t,f=100").count(), 1, "{written:?}");
     assert!(
@@ -993,7 +975,6 @@ async fn a_live_image_uploads_each_frame_again_with_its_id_in_a_synchronized_blo
     let id = evaluate::<u32>(
         &runtime,
         "globalThis.id = native.termCreateLiveImage();
-         // The grid does not change after the first frame, so no render of the screen closes a synchronized block.
          term.run({
            event() {},
            draw: () => {
@@ -1007,7 +988,6 @@ async fn a_live_image_uploads_each_frame_again_with_its_id_in_a_synchronized_blo
     .unwrap();
     tui.show(None);
     output.until("static", 1).await;
-    // Before its first frame the image draws no cell and sends no command.
     let empty = output.text(&display);
     assert!(!empty.contains('\u{10eeee}') && !empty.contains("\x1b_G"), "{empty:?}");
 
@@ -1027,7 +1007,6 @@ async fn a_live_image_uploads_each_frame_again_with_its_id_in_a_synchronized_blo
     let written = output.text(&display);
     let upload = format!("\x1b[?2026h\x1b_Ga=t,f=100,q=2,i={id},");
     let placement = format!("\x1b_Ga=p,U=1,q=2,i={id},p=1,c=4,r=1\x1b\\");
-    // Each upload is in a synchronized block that places it and ends. No delete goes.
     let blocks: Vec<&str> = written.split(&upload).skip(1).collect();
     assert_eq!(blocks.len(), 2, "{written:?}");
     for block in &blocks {
@@ -1037,7 +1016,6 @@ async fn a_live_image_uploads_each_frame_again_with_its_id_in_a_synchronized_blo
     assert_eq!(written.matches("\x1b_Ga=t").count(), 2, "{written:?}");
     assert!(!written.contains("\x1b_Ga=d"), "{written:?}");
 
-    // After a suspend, the next draw gives the terminal the frame that shows.
     display.forget_kitty_images();
     evaluate::<()>(&runtime, "term.requestFrame();").await.unwrap();
     output.until(&format!("\x1b_Ga=t,f=100,q=2,i={id},"), 3).await;
@@ -1054,7 +1032,6 @@ async fn a_live_image_shows_only_the_newest_frame_and_the_replaced_updates_resol
     };
     let (runtime, mut tui, display, output) = image_runtime("a_live_image_shows_only_the_newest", images).await;
     tui.show(None);
-    // No draw runs before `term.run`, so each later update replaces the frame of the update before.
     let results = evaluate::<String>(
         &runtime,
         &format!(
@@ -1085,7 +1062,6 @@ async fn a_live_frame_whose_pixels_do_not_decode_resolves_without_a_size_and_a_l
     };
     let (runtime, mut tui, display, output) = image_runtime("a_live_frame_whose_pixels_do_not_decode", images).await;
     tui.show(None);
-    // The cut PNG keeps its header, so the update starts, and the decode of its pixels fails.
     let good = png_of(4, 2);
     let bytes: Vec<&str> = good.split(", ").collect();
     let cut = bytes[..bytes.len() - 20].join(", ");
@@ -1116,7 +1092,6 @@ async fn a_live_frame_that_shows_already_uploads_after_the_cells_of_its_frame() 
         &runtime,
         "globalThis.id = native.termCreateLiveImage();
          globalThis.frames = 0;
-         // The number changes each frame, as a key that a frame shows does.
          term.run({
            event() {},
            draw: () => {
@@ -1131,7 +1106,6 @@ async fn a_live_frame_that_shows_already_uploads_after_the_cells_of_its_frame() 
     .unwrap();
     tui.show(None);
     output.until("frame 1", 1).await;
-    // No frame draws after the one that shows the second frame, so `frames` is the number of that frame.
     let frames = evaluate::<u32>(
         &runtime,
         &format!(
@@ -1148,12 +1122,10 @@ async fn a_live_frame_that_shows_already_uploads_after_the_cells_of_its_frame() 
     let upload = format!("\x1b[?2026h\x1b_Ga=t,f=100,q=2,i={id},");
     let uploads: Vec<usize> = written.match_indices(&upload).map(|(at, _)| at).collect();
     assert_eq!(uploads.len(), 2, "{written:?}");
-    // The first upload comes before the cells that show it. The second comes right after the cells of its frame.
     let first_cells = written.find('\u{10eeee}').unwrap();
     assert!(uploads[0] < first_cells, "{written:?}");
     let before_second = &written[..uploads[1]];
     assert!(before_second.ends_with("\x1b[?2026l"), "{written:?}");
-    // The cells before it are those of the frame that drew it: only its changed digit goes out, at the column 7.
     let frame_start = before_second.rfind("\x1b[?2026h").unwrap();
     assert!(
         before_second[frame_start..].contains(&format!("\x1b[3;7H{frames}")),
@@ -1187,7 +1159,6 @@ async fn an_image_uploads_to_fit_the_cells_of_its_first_draw_but_not_past_the_lo
         ..TRUECOLOR
     };
     let (runtime, mut tui, display, output) = image_runtime("an_image_uploads_to_fit_its_cells", images).await;
-    // A terminal tells its cell size with a resize, which the frame loop takes before its first draw.
     display.send(DisplayInput::Event(Event::Resize(WindowSize {
         cells: Size { columns: 20, rows: 3 },
         cell_pixels: Some(Pixels { width: 10, height: 10 }),
@@ -1212,13 +1183,10 @@ async fn an_image_uploads_to_fit_the_cells_of_its_first_draw_but_not_past_the_lo
     .await
     .unwrap();
     tui.show(None);
-    // Each upload ends with its last chunk.
     output.until("m=0;", 2).await;
     let (small, large) = (ids[0], ids[1]);
     let written = output.text(&display);
-    // 2 × 1 cells of 10 × 10 pixels hold 20 × 10 pixels.
     assert_eq!(last_upload_size(&written, small), (20, 10));
-    // 200 × 100 cells hold 2000 × 1000 pixels, but the upload stays in 768 × 768.
     assert_eq!(last_upload_size(&written, large), (768, 384));
 }
 
@@ -1229,7 +1197,6 @@ async fn a_live_frame_fits_the_last_draw_with_cells_and_an_empty_draw_does_not_s
         ..TRUECOLOR
     };
     let (runtime, mut tui, display, output) = image_runtime("a_live_frame_fits_the_last_draw", images).await;
-    // A terminal tells its cell size with a resize, which the frame loop takes before its first draw.
     display.send(DisplayInput::Event(Event::Resize(WindowSize {
         cells: Size { columns: 20, rows: 3 },
         cell_pixels: Some(Pixels { width: 10, height: 10 }),
@@ -1258,11 +1225,9 @@ async fn a_live_frame_fits_the_last_draw_with_cells_and_an_empty_draw_does_not_s
         png_of(100, 50)
     );
 
-    // No draw had cells, so the frame fits the longest side and stays whole.
     evaluate::<()>(&runtime, &update).await.unwrap();
     assert_eq!(last_upload_size(&output.text(&display), id), (100, 50));
 
-    // A draw of 2 × 1 cells of 10 × 10 pixels fits the next frame in 20 × 10 pixels.
     let drawn = evaluate::<i32>(&runtime, "rows = 1; term.requestFrame(); return frames;")
         .await
         .unwrap();
@@ -1270,7 +1235,6 @@ async fn a_live_frame_fits_the_last_draw_with_cells_and_an_empty_draw_does_not_s
     evaluate::<()>(&runtime, &update).await.unwrap();
     assert_eq!(last_upload_size(&output.text(&display), id), (20, 10));
 
-    // A draw with no row keeps that fit.
     let drawn = evaluate::<i32>(&runtime, "rows = 0; term.requestFrame(); return frames;")
         .await
         .unwrap();

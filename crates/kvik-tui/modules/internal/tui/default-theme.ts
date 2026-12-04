@@ -1,6 +1,6 @@
 /**
  * The `default` theme of kvik: the palettes of each background and the style groups of the built-in widgets. It sits
- * below each `styles.add` and each other theme, so a theme changes only what it names. A host can add the groups of
+ * below each `styles.add` and each other theme. A host can add the groups of
  * its own views to it.
  */
 import type { DefaultTheme } from "kvik:internal/tui/styles";

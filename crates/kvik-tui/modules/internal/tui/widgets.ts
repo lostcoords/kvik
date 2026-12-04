@@ -22,7 +22,7 @@ import type {
 /** What a placed widget asks of the core. */
 export interface WidgetHost {
   readonly requestFrame: () => void;
-  /** The context atoms of an extension changed, so a pending key sequence ends. */
+  /** The context atoms of an extension changed. */
   readonly contextsChanged: () => void;
   /** Send `text` to the clipboard of the terminal. */
   readonly copy: (text: string) => void;
@@ -165,7 +165,7 @@ export class TextSupport<P, E> {
     return Object.assign({}, base, ...this.#parts.map((part) => part.appearance.top() ?? {}));
   }
 
-  /** The decorations of the extensions, the newest last, so a widget that draws them in order lets the newest win. */
+  /** The decorations of the extensions, the newest last. */
   decorations(): Decoration<P>[] {
     return this.#parts.flatMap((part) => part.decorations.top() ?? []);
   }
@@ -326,7 +326,6 @@ export class PlacedWidgets {
   }
 
   #visit(watch: Watch, mount: PlacedWidget): void {
-    // A watch that starts inside an attach sees the mounts of the running update already.
     if (!this.#watches.has(watch) || mount.signal.aborted || watch.cleanups.has(mount)) return;
     watch.cleanups.set(mount, undefined);
     try {

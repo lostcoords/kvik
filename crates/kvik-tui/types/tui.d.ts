@@ -1,5 +1,3 @@
-// The declaration of the public module `kvik:tui`.
-
 /**
  * The terminal interface: `run` starts it, and the types and the stateless helpers serve its views. An import of this
  * module starts nothing, so code that does not run the interface can use the helpers. Each registration has an owner,
@@ -328,9 +326,8 @@ declare module "kvik:tui" {
   }
 
   /**
-   * An image whose frames its owner replaces, for a live pane such as a simulator. It keeps one image in the terminal,
-   * so each frame only uploads again. With kitty images, a draw scales a frame to the pixels of its cells. A frame fits
-   * the cells of the draw before its `update`, so after the pane grows the frame looks soft until the next `update`.
+   * An image whose frames its owner replaces, for a live pane such as a simulator. With kitty images, a draw scales a frame to the pixels of its cells. A frame
+   * fits the cells of the draw before its `update`, so after the pane grows the frame looks soft until the next `update`.
    */
   export interface LiveImage {
     /** The width in pixels of the frame that shows, or 0 before the first frame and after `close`. */

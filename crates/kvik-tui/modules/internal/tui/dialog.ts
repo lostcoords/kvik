@@ -1,6 +1,3 @@
-// The view of `tui.dialog`: an optional head row, a body, and a footer of the keys that work now. The body gets each key first,
-// and the dialog gets what the body leaves, as the scene routes a key from the focused view up to its parents.
-
 import { parseKeys, strokeOf } from "kvik:internal/tui/keys";
 import type { DialogKey, DialogOptions, Size, View } from "kvik:tui";
 
@@ -32,8 +29,6 @@ export function dialogView(options: DialogOptions): View {
   const body = options.body;
   return {
     focusable: true,
-    // The scene follows one `initialFocus`, so a picker body hands its search field here. A body that cannot take the
-    // focus, such as a scroll list, leaves it on the dialog, which still gets each key.
     initialFocus: body.initialFocus ?? (body.focusable === true ? body : undefined),
     layout: (size: Size) => {
       bodyHeight = Math.max(0, size.height - head - 1);

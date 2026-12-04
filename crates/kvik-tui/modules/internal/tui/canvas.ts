@@ -32,7 +32,6 @@ export function createCanvas(screen: Screen, rect: Rect, clip: Rect, base?: Canv
     height: rect.height,
     text(column: number, row: number, text: string, style?: CanvasStyle): number {
       const line = rect.row + row;
-      // A row outside the clip shows no cell, so its columns are empty.
       const right = line >= clip.row && line < clip.row + clip.height ? clip.column + clip.width : clip.column;
       const cell = screen.resolve(layered(base, style));
       return screen.text(rect.column + column, line, text, cell, clip.column, right) - rect.column;
@@ -44,7 +43,6 @@ export function createCanvas(screen: Screen, rect: Rect, clip: Rect, base?: Canv
       }
     },
     drawImage(image, column: number, row: number, width: number, height: number): void {
-      // Only an image of `createImageBitmap` or `createLiveImage` that is not closed has an id.
       const id = image instanceof ImageBitmap ? image.id : undefined;
       if (id === undefined) return;
       const bounds = [clip.column, clip.row, clip.column + clip.width, clip.row + clip.height] as const;
@@ -78,7 +76,7 @@ export interface Mark {
 
 /**
  * Draw one row from `segments` on the line `line`. The first segment starts at the display offset `start`. A segment
- * breaks only where a mark starts or ends, so a row without marks draws each segment whole.
+ * breaks only where a mark starts or ends.
  */
 export function drawMarked(
   canvas: Canvas,
@@ -94,9 +92,7 @@ export function drawMarked(
     const end = at + segment.text.length;
     let from = at;
     for (const to of [...edges.filter((edge) => edge > at && edge < end), end]) {
-      // An empty segment or an edge that two marks share gives a piece with no text.
       if (to === from) continue;
-      // A piece without a mark passes the style of its segment as it is, so the style cache knows it.
       let style = segment.style;
       for (const mark of marks) {
         if (mark.wholeRows || (mark.from <= from && mark.to >= to)) style = layered(style, mark.style);

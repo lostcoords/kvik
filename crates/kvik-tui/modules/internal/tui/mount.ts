@@ -3,8 +3,7 @@ import { failureOf } from "kvik:internal/failure";
 import type { Mount, View } from "kvik:tui";
 
 /**
- * A mount whose first `close()` aborts its signal, then runs `closed`. Later calls do nothing, so each close path (a
- * command, Escape, the stop of the owner) can call it.
+ * A mount whose first `close()` aborts its signal, then runs `closed`. Later calls do nothing.
  */
 export function createMount(closed: () => void): Mount {
   const controller = new AbortController();
@@ -30,7 +29,6 @@ export function startView<V extends View>(
 ): V | undefined {
   try {
     const view = create(mount);
-    // A factory that closed its own mount wants no view.
     return mount.signal.aborted ? undefined : view;
   } catch (error) {
     report(owner, `A view did not start: ${failureOf(error)}`);

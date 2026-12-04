@@ -157,7 +157,6 @@ export class Styles {
     const palette: Record<string, TermColor> = { ...base };
     const groups = new Map<string, StylePatch>();
     for (const { theme } of this.#chain()) {
-      // A theme with one mode gives it for both.
       const look = theme[background] ?? theme[background === "dark" ? "light" : "dark"];
       Object.assign(palette, look?.palette, truecolor ? undefined : look?.palette256);
       for (const [name, patch] of Object.entries(look?.groups ?? {}))
@@ -194,7 +193,6 @@ export class Styles {
   resolve(group: string | Style): TermStyle {
     const look = this.#lookNow();
     if (typeof group !== "string") return this.#cell(group, look, new Set());
-    // Only a whole resolve enters the cache: a group inside a link cycle depends on the group where the cycle starts.
     let style = this.#cache.get(group);
     if (style === undefined) {
       style = this.#named(group, look, new Set());
@@ -205,7 +203,7 @@ export class Styles {
 
   /**
    * The cell style of a draw: each item of `style` in order, and a later item wins per field. Each missing `fg` or `bg`
-   * then takes its palette color, unless that color is `reset`. It comes last, so a band keeps the color of its text.
+   * then takes its palette color, unless that color is `reset`.
    */
   cell(style: CanvasStyle | undefined): TermStyle {
     const known = typeof style === "object" ? this.#objectCells.get(style) : this.#cells.get(style);
@@ -231,7 +229,6 @@ export class Styles {
   }
 
   #named(name: string, look: Look, seen: Set<string>): TermStyle {
-    // A link cycle stops at the first repeated group.
     if (seen.has(name)) return {};
     seen.add(name);
     const fields: Record<string, unknown> = {};
@@ -281,7 +278,7 @@ function indexed(color: TermColor): TermColor {
   return cube <= distance([level, level, level]) ? 16 + 36 * red + 6 * green + blue : 232 + gray;
 }
 
-/** Copy the registered look so later plugin changes do not change cached styles. */
+/** Copy the registered look. */
 function copyLook(look: ThemeLook | undefined): ThemeLook | undefined {
   if (look === undefined) return undefined;
   return {

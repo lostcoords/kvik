@@ -37,7 +37,7 @@ pub enum DisplayRequest {
 /// The cell grid of the terminal interface, its output, the queue of [`DisplayInput`], and the sender of
 /// [`DisplayRequest`]. Give it to [`install`](crate::install) in each runtime of a reload.
 ///
-/// A thread of the display writes the output, so a slow terminal does not stop the JavaScript. While a write runs, the
+/// A thread of the display writes the output. While a write runs, the
 /// frame loop draws no frame. The end of the write then asks for one frame, which holds each change.
 pub struct Display {
     frame: Mutex<Frame>,
@@ -48,7 +48,7 @@ pub struct Display {
     pub(crate) tmux: bool,
     /// How the terminal draws an image.
     pub(crate) image_mode: ImageMode,
-    /// The images of the runtimes by id. A lock of their own lets a decode thread and a hold of the output reach them.
+    /// The images of the runtimes by id.
     pub(crate) images: Mutex<HashMap<u32, Image>>,
     inputs: Mutex<VecDeque<DisplayInput>>,
     /// A new input wakes the frame loop of the runtime.
@@ -271,7 +271,6 @@ impl Display {
     }
 
     pub(crate) fn ask(&self, request: DisplayRequest) {
-        // The host dropped the receiver, so it answers no request.
         _ = self.requests.send(request);
     }
 
@@ -311,7 +310,6 @@ impl Display {
     }
 
     pub(crate) fn report_frame(&self, timing: FrameTiming) {
-        // The clone ends the lock, so the function can set another one.
         let observe = lock(&self.frame_function).clone();
         if let Some(observe) = observe {
             observe(timing);
@@ -355,15 +353,11 @@ fn write_output(output: &Output, display: &Weak<Display>, mut device: Box<dyn Wr
             return;
         }
         state.busy = true;
-        // A swap keeps both buffers, so the frames reuse their memory.
         std::mem::swap(&mut bytes, &mut state.waiting);
         drop(state);
         let written = device.write_all(&bytes).and_then(|()| device.flush());
         bytes.clear();
-        // The upgrade comes before the lock: the drop of the last display locks the state too.
         let display = display.upgrade();
-        // The terminal shows an unknown part of the frame, so the next frame writes every cell. A render locks the
-        // frame before the state, so this lock comes before the lock of the state.
         if written.is_err()
             && let Some(display) = &display
         {
@@ -371,7 +365,6 @@ fn write_output(output: &Output, display: &Weak<Display>, mut device: Box<dyn Wr
         }
         let mut state = lock(&output.state);
         state.busy = false;
-        // The redraw goes in before the output is idle, so a `hold` that ends finds it in the queue.
         if std::mem::take(&mut state.skipped)
             && let Some(display) = &display
         {
@@ -392,7 +385,7 @@ pub(crate) fn scheme_of(color: Rgb) -> Scheme {
     }
 }
 
-/// Lock `mutex`. A panic of another holder leaves state that a frame can still read, so a poisoned lock goes on.
+/// Lock `mutex`. A poisoned lock goes on.
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }

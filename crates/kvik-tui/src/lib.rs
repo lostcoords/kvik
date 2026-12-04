@@ -6,7 +6,6 @@
 //! host talk through [`DisplayInput::Host`] and [`DisplayRequest::Host`], whose values the host and its own
 //! JavaScript define.
 
-// `MODULES`: the built-in modules that `build.rs` baked from `modules/`.
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }
@@ -45,11 +44,9 @@ pub struct Tui {
 
 impl Tui {
     /// Start the frame loop on the display. Its start event has `snapshot` when the argument is `Some`. The inputs and
-    /// the frames follow. Until this call, the runtime draws nothing and takes no input, so a reload can load a new
-    /// runtime while the old one draws. A second call, or a call without a display, does nothing.
+    /// the frames follow. Until this call, the runtime draws nothing and takes no input. A second call, or a call without a display, does nothing.
     pub fn show(&mut self, snapshot: Option<String>) {
         if let Some(show) = self.show.take() {
-            // The frame loop has ended: the runtime has no display, or it stopped.
             _ = show.send(snapshot);
         }
     }

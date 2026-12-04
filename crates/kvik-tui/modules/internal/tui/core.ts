@@ -126,7 +126,7 @@ export class Core {
   readonly driver: Driver;
   readonly #mains = new Stack<MainSlot>();
   #main: Main | undefined;
-  /** The start event came, so a new slot shows at once. */
+  /** The start event came. */
   #started = false;
   /** The main view of the snapshot of a reload. The first main view after the start takes it, or drops it. */
   #saved: SavedMain | undefined;
@@ -136,11 +136,10 @@ export class Core {
   readonly #focusListeners = new Listeners<[FocusChange]>();
   readonly #themeListeners = new Listeners<[ThemeChange]>();
   readonly #inputHandlers = new Set<{ readonly handler: (event: InputEvent) => boolean }>();
-  /** A frame request or a resize came after the last layout, so the next event needs a new layout. */
+  /** A frame request or a resize came after the last layout. */
   #stale = true;
 
   constructor(driver: Driver) {
-    // Each change that a frame shows asks for the frame, so the request also tells that the layout is old.
     this.driver = {
       ...driver,
       requestFrame: (delay) => {
@@ -153,9 +152,7 @@ export class Core {
     const themeChanged = (): void =>
       this.#themeListeners.call({ name: this.styles.theme, background: driver.background() });
     this.styles = new Styles(driver.truecolor, driver.background, driver.defaultTheme, frame, themeChanged);
-    // A notice changes what a listener, such as the toasts, draws.
     this.notices.addListener(frame);
-    // A command name starts with the plugin that owns it, so its fault names that plugin.
     this.commands = new Commands(
       (name, text) => report(name.includes(":") ? name.slice(0, name.indexOf(":")) : CORE, text),
       frame,
@@ -165,7 +162,6 @@ export class Core {
       this.commands,
       () => {
         frame();
-        // The keys of a sequence wait for their next stroke, so the bar shows them.
         const pending = this.keymap.pending();
         if (pending === "") this.status.delete(KEYS_ITEM);
         else this.status.set(KEYS_ITEM, { text: pending, side: "right", order: -1, priority: 100 });
@@ -175,7 +171,6 @@ export class Core {
     this.widgets = new PlacedWidgets(
       {
         requestFrame: frame,
-        // A key sequence belongs to the contexts where it started.
         contextsChanged: () => this.keymap.cancel(),
         copy: (text) => driver.copy(text),
       },
@@ -195,7 +190,6 @@ export class Core {
         report,
         main: () => this.#main?.view,
         focusMoved: (change) => {
-          // A key sequence belongs to the focus where it started.
           this.keymap.cancel();
           if (change !== undefined) this.#focusListeners.call(change);
         },
@@ -288,7 +282,6 @@ export class Core {
     switch (event.type) {
       case "key": {
         this.#layout();
-        // In a modal, ctrl+c is esc, so each modal closes in its own way.
         const key: KeyEvent =
           strokeOf(event) === "ctrl+c" && this.scene.modalOpen()
             ? { ...event, code: "esc", character: "", text: "", modifiers: { ...event.modifiers, ctrl: false } }
@@ -317,12 +310,9 @@ export class Core {
         }
         return;
       case "host":
-        // The host code reads its own values before the core.
         return;
       case "start":
-        // The plugins of a first start load after this event, and those of a reload before it.
         this.#started = true;
-        // A snapshot of an older host has no `main`, so its main view starts new.
         this.#saved =
           event.snapshot === undefined ? undefined : (JSON.parse(event.snapshot) as { main?: SavedMain }).main;
         this.#showMain();
@@ -340,7 +330,6 @@ export class Core {
   /** Lay out for an event only when a frame request or a resize came since the last layout. */
   #layout(): void {
     if (!this.#stale) return;
-    // A request during the layout comes after the reset, so the next event lays out again.
     this.#stale = false;
     this.scene.layout();
   }
@@ -395,7 +384,6 @@ export class Core {
   /** Give `event` to the input handlers, newest first, until one takes it. */
   #takenByHandler(event: InputEvent): boolean {
     for (const entry of [...this.#inputHandlers].toReversed()) {
-      // A handler that an earlier handler removed sees no more events.
       if (this.#inputHandlers.has(entry) && entry.handler(event)) return true;
     }
     return false;
@@ -410,7 +398,6 @@ export class Core {
       "quit",
       "Quit",
       () => {
-        // Each guard in add order gets a call, and the quit goes on after the last guard calls its `quit`.
         const guards = [...this.#quitGuards];
         const texts: string[] = [];
         const next = (index: number): void => {
@@ -419,7 +406,6 @@ export class Core {
             driver.quit(texts.length === 0 ? undefined : texts.join("\n"));
             return;
           }
-          // A guard that a stopped plugin removed while an earlier guard waited does not ask.
           if (!this.#quitGuards.has(entry)) {
             next(index + 1);
             return;

@@ -38,7 +38,6 @@ export class StatusItems {
       last.side !== item.side ||
       last.order !== item.order ||
       last.priority !== priority ||
-      // A plugin can give an equal style in a new object, as on each update.
       JSON.stringify(last.style) !== JSON.stringify(item.style)
     ) {
       this.#change();

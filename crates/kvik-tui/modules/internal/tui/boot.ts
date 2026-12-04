@@ -25,7 +25,7 @@ export interface BootOptions {
 }
 
 /**
- * Start the core on the terminal and its frame loop. A second call in a runtime throws, because `term.run` runs once.
+ * Start the core on the terminal and its frame loop. A second call in a runtime throws.
  *
  * @param options What the host gives the core.
  * @returns The core.
@@ -53,7 +53,6 @@ export function startCore(options: BootOptions): Core {
       const timer = setTimeout(callback, delay);
       return () => clearTimeout(timer);
     },
-    // A monotonic clock, so a change of the system time does not move a duration.
     now: () => performance.now(),
     copy: (text) => term.copy(text),
     readImage: options.readImage,

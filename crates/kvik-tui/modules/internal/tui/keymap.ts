@@ -46,7 +46,6 @@ export class Keymap {
       if (at < 0) return;
       this.#bindings.splice(at, 1);
       this.#changed();
-      // The wait may belong to this binding, as when its plugin stops.
       this.cancel();
     };
   }
@@ -61,9 +60,7 @@ export class Keymap {
     if (this.#pending.length > 0) {
       const strokes = [...this.#pending, stroke];
       this.cancel();
-      // Esc ends a sequence. Ctrl+c ends one that it does not continue, so `ctrl+c ctrl+c` can still match.
       if (stroke === "esc" || this.#press(strokes, atoms) || stroke === "ctrl+c") return true;
-      // An unmatched second stroke goes on as a new key.
     }
     return this.#press([stroke], atoms);
   }
@@ -95,7 +92,7 @@ export class Keymap {
   /**
    * Wait for the next stroke when an available longer sequence starts with `strokes`, else run the binding of
    * `strokes`. A deeper binding of exactly `strokes` runs at once, and the sequence waits only when no command takes
-   * the key. Such a wait runs no prefix at its end, because the prefix already ran.
+   * the key. Such a wait runs no prefix at its end.
    */
   #press(strokes: readonly string[], atoms: readonly string[]): boolean {
     let exact = -1;

@@ -20,7 +20,7 @@ import type {
 /** A wheel step moves this many rows. */
 const WHEEL_ROWS = 3;
 
-/** The rendered rows that a list keeps outside its view, so a long list costs little more than its heights. */
+/** The rendered rows that a list keeps outside its view. */
 const KEPT_ROWS = 2000;
 
 interface Entry<T> {
@@ -70,7 +70,6 @@ export class ScrollList<T extends object> implements View, ScrollControl {
     this.#following = options.followTail === true;
     registerHost(this, (host) => {
       this.#host = host;
-      // The first layout runs before the host comes, so a request that it allowed starts now.
       this.#askOlder();
     });
     if (options.items !== undefined) this.setItems(options.items);
@@ -277,7 +276,7 @@ export class ScrollList<T extends object> implements View, ScrollControl {
     this.#trim(item);
   }
 
-  /** While the kept rows exceed `KEPT_ROWS`, drop the oldest items outside the view. A caller reads `newest`, so it stays. */
+  /** While the kept rows exceed `KEPT_ROWS`, drop the oldest items outside the view. The `newest` item stays. */
   #trim(newest?: T): void {
     for (const [oldest, kept] of this.#rendered) {
       if (this.#renderedRows <= KEPT_ROWS) break;
@@ -343,7 +342,6 @@ export class ScrollList<T extends object> implements View, ScrollControl {
       this.#olderPending = false;
       this.#askOlder();
     };
-    // A promise job runs the call after the layout, and a throw and a rejection end the same way.
     Promise.resolve()
       .then(() => request())
       .then(settle, (error: unknown) => {

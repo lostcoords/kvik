@@ -13,7 +13,7 @@ const HISTORY = 100;
 
 export class Notices {
   readonly #entries: Notice[] = [];
-  /** Each registration is its own entry, so a disposer removes only its own one. */
+  /** Each registration is its own entry. */
   readonly #listeners = new Listeners<[Notice]>();
 
   /**

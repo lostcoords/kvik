@@ -1,6 +1,5 @@
 /**
- * Key specs and key strokes. `parseKeys` folds a written spec and `strokeOf` folds a key event, so the two always
- * agree.
+ * Key specs and key strokes. `parseKeys` folds a written spec and `strokeOf` folds a key event.
  */
 import type { KeyEvent } from "kvik:tui";
 
@@ -36,17 +35,16 @@ export function parseKeys(spec: string): readonly string[] {
 export function strokeOf(event: KeyEvent): string {
   const { code, character, shifted, modifiers } = event;
   const { ctrl, alt, super: superKey, hyper, meta } = modifiers;
-  // No spec names hyper or meta, so a key with one of them takes no binding.
   if (hyper || meta) return "";
   let { shift } = modifiers;
   let key: string;
   if (code === "character") {
     if (character === "") return "";
     if (ctrl || alt || superKey) {
-      // A legacy terminal cannot tell ctrl+G from ctrl+g, so another modifier folds the case.
+      // External: A legacy terminal cannot tell ctrl+G from ctrl+g, so another modifier folds the case.
       key = character.toLowerCase();
     } else {
-      // A kitty terminal reports the shifted key apart; a legacy terminal sends the shifted character.
+      // External: A kitty terminal reports the shifted key apart; a legacy terminal sends the shifted character.
       key = shift ? shifted || character.toUpperCase() : character;
     }
     shift = false;
@@ -83,7 +81,7 @@ function parseStroke(spec: string, stroke: string): string {
     if (ctrl || alt || superKey) {
       key = key.toLowerCase();
     } else if (shift) {
-      // A kitty terminal reports shift+1 as `!`, so a shifted symbol has only its own spec.
+      // External: A kitty terminal reports shift+1 as `!`, so a shifted symbol has only its own spec.
       if (key.toUpperCase() === key.toLowerCase()) {
         throw new TypeError(`'${spec}': write the shifted character itself, such as '!' for shift+1`);
       }
@@ -91,7 +89,6 @@ function parseStroke(spec: string, stroke: string): string {
     }
     shift = false;
   } else if (key === "space") {
-    // `strokeOf` reads space as a character, so shift drops as for a character.
     shift = false;
   } else if (!NAMED.has(key)) {
     throw new TypeError(`'${spec}': '${key}' is no key: one character, or a name such as enter, esc, or space`);
