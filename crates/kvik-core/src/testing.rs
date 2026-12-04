@@ -4,18 +4,23 @@
 #![expect(clippy::panic, clippy::unwrap_used, reason = "a test helper fails by panicking")]
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Options, Runtime};
 
-/// A new empty folder for the test `name`, below the temporary folder. A second call removes the old contents.
+/// A new empty folder for the test `name`, below the temporary folder. Each call gives its own folder, also for a
+/// name that another call used, so tests that run at the same time never share one.
 ///
 /// # Panics
 ///
 /// Panics when the folder cannot be removed, made, or canonicalized.
 pub fn folder(name: &str) -> PathBuf {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
     let folder = std::env::temp_dir()
         .join(format!("kvik-tests-{}", std::process::id()))
-        .join(name);
+        .join(format!("{name}-{call}"));
+    // A process with a reused id can find the folder of an older process.
     match std::fs::remove_dir_all(&folder) {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         result => result.unwrap_or_else(|error| panic!("cannot remove test folder {}: {error}", folder.display())),
