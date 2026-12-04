@@ -9,7 +9,8 @@ use std::rc::{Rc, Weak};
 use std::task::Poll;
 use std::time::Instant;
 
-use rquickjs::{AsyncContext, AsyncRuntime, Ctx, Module, Object, Persistent, Value};
+use rquickjs::function::This;
+use rquickjs::{AsyncContext, AsyncRuntime, Ctx, Function, Module, Object, Persistent, Value};
 use tokio::sync::{Notify, oneshot};
 
 use crate::error::{Error, Level, Reporter, ScriptError, caught, report_job};
@@ -250,13 +251,54 @@ impl Runtime {
     /// Returns [`Error::Stopped`] when the task has ended or ends during the import.
     pub async fn import(&self, name: &str) -> Result<(), Error> {
         let name = name.to_owned();
+        let (settle, settled) = oneshot::channel();
+        // The import waits outside the engine, so a top-level `await` that never settles leaves the engine idle.
         self.access
             .with(async move |ctx: Ctx<'_>| {
                 let promise = caught(&ctx, Module::import(&ctx, name))?;
-                caught(&ctx, promise.into_future::<Value<'_>>().await)?;
+                let settle = Rc::new(Cell::new(Some(settle)));
+                let rejected_settle = Rc::clone(&settle);
+                let fulfilled = Function::new(ctx.clone(), move || {
+                    if let Some(settle) = settle.take() {
+                        // The caller has left.
+                        _ = settle.send(Ok(()));
+                    }
+                });
+                let rejected = Function::new(ctx.clone(), move |reason: Value<'_>| {
+                    if let Some(settle) = rejected_settle.take() {
+                        let ctx = reason.ctx().clone();
+                        _ = settle.send(caught(&ctx, Err::<(), _>(ctx.throw(reason))));
+                    }
+                });
+                let then = caught(&ctx, promise.then())?;
+                caught(
+                    &ctx,
+                    then.call::<_, Value<'_>>((This(promise), caught(&ctx, fulfilled)?, caught(&ctx, rejected)?)),
+                )?;
                 Ok(())
             })
-            .await
+            .await?;
+        settled.await.map_err(|_| Error::Stopped)?
+    }
+
+    /// Wait until the engine is idle: no promise job waits, no spawned future runs, and no rejection waits for its
+    /// report. A waiting timer, a native operation, and a frame loop each run as a spawned future. A program of
+    /// `kvik run` ends after this wait.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Stopped`] when the engine has ended.
+    pub async fn wait_for_idle(&self) -> Result<(), Error> {
+        loop {
+            let engine = self.access.engine.upgrade().ok_or(Error::Stopped)?;
+            let mut progressed = pin!(engine.progressed.notified());
+            // The registration comes before the check, so a poll of the drive between the two still wakes the wait.
+            progressed.as_mut().enable();
+            if engine.is_idle().await {
+                return Ok(());
+            }
+            progressed.await;
+        }
     }
 
     /// Stop each later stretch of JavaScript. The task stays until [`Runtime::shutdown`].
@@ -394,6 +436,8 @@ async fn drive_engine(engine: Rc<Engine>, mut stopped: oneshot::Receiver<()>, re
                     }
                     context.waker().wake_by_ref();
                 }
+                drop(pending);
+                engine.progressed.notify_waiters();
                 Poll::Pending
             }) => engine.context.with(|ctx| report_job(&ctx, &job, &reporter)).await,
         }
@@ -409,6 +453,8 @@ pub(crate) struct Engine {
     /// The work of [`Handle::defer`] that has not run yet.
     deferred: RefCell<Vec<Deferred>>,
     deferred_added: Notify,
+    /// Each poll of the drive wakes the waits of [`Runtime::wait_for_idle`].
+    progressed: Notify,
     /// The state of the host and of the natives. The engine drops each value before the context, as Deno drops its
     /// `OpState`.
     app_data: Rc<AppData>,
@@ -420,6 +466,12 @@ pub(crate) struct Engine {
 type Deferred = Box<dyn for<'js> FnOnce(&Ctx<'js>)>;
 
 impl Engine {
+    async fn is_idle(&self) -> bool {
+        self.deferred.borrow().is_empty()
+            && self.rejections.pending.borrow().is_empty()
+            && !self.runtime.is_job_pending().await
+    }
+
     fn run_deferred(&self, ctx: &Ctx<'_>) {
         let deferred = self.deferred.take();
         for f in deferred {
@@ -474,6 +526,7 @@ impl Engine {
             timers,
             deferred: RefCell::new(Vec::new()),
             deferred_added: Notify::new(),
+            progressed: Notify::new(),
             app_data: Rc::clone(&app_data),
             modules,
         };
@@ -487,7 +540,7 @@ impl Engine {
                 {
                     return Err(rquickjs::Error::Unknown);
                 }
-                timers::install(&ctx, &engine.timers, reporter.clone())?;
+                timers::install(&ctx, &engine.timers, &reporter)?;
                 crate::error::install_report_error(&ctx, reporter.clone())?;
                 native::install(&ctx, native::GENERAL, native::GENERAL_GROUPS)?;
                 Ok(())

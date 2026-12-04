@@ -1,7 +1,8 @@
 //! The timer globals `setTimeout`, `setInterval`, `clearTimeout`, and `clearInterval`. One future fires the due
-//! timers by due time, then by id, so timers with one due time fire in the order of their set.
+//! timers by due time, then by id, so timers with one due time fire in the order of their set. The future runs only
+//! while a timer waits, so a runtime with no timer can be idle.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -21,6 +22,8 @@ const LONGEST_DELAY: f64 = i32::MAX as f64;
 pub(crate) struct Timers {
     state: RefCell<State>,
     changed: Notify,
+    /// The future of [`fire`] runs.
+    firing: Cell<bool>,
 }
 
 #[derive(Debug, Default)]
@@ -152,19 +155,24 @@ fn id_of(value: Option<Value<'_>>) -> Option<u64> {
     Some(number as u64)
 }
 
-/// Add the timer globals to `ctx`, and start the future that fires the timers. A throw of a callback goes to
-/// `reporter`.
-pub(crate) fn install<'js>(ctx: &Ctx<'js>, timers: &Rc<Timers>, reporter: Reporter) -> rquickjs::Result<()> {
+/// Add the timer globals to `ctx`. The first timer starts the future that fires the timers. A throw of a callback goes
+/// to `reporter`.
+pub(crate) fn install<'js>(ctx: &Ctx<'js>, timers: &Rc<Timers>, reporter: &Reporter) -> rquickjs::Result<()> {
     let globals = ctx.globals();
 
     for (name, repeat) in [("setTimeout", false), ("setInterval", true)] {
         let set_timers = Rc::clone(timers);
+        let reporter = reporter.clone();
         globals.set(
             name,
             Function::new(
                 ctx.clone(),
                 move |ctx: Ctx<'js>, callback: Function<'js>, delay: Opt<Value<'js>>, arguments: Rest<Value<'js>>| {
-                    set_timers.set(&ctx, callback, delay, arguments, repeat)
+                    let id = set_timers.set(&ctx, callback, delay, arguments, repeat)?;
+                    if !set_timers.firing.replace(true) {
+                        ctx.spawn(fire(ctx.clone(), Rc::clone(&set_timers), reporter.clone()));
+                    }
+                    Ok::<_, rquickjs::Error>(id)
                 },
             )?,
         )?;
@@ -179,17 +187,15 @@ pub(crate) fn install<'js>(ctx: &Ctx<'js>, timers: &Rc<Timers>, reporter: Report
     })?;
     globals.set("clearTimeout", clear.clone())?;
     globals.set("clearInterval", clear)?;
-
-    ctx.spawn(fire(ctx.clone(), Rc::clone(timers), reporter));
     Ok(())
 }
 
-/// Fire each timer at its due time, for as long as the runtime lives.
+/// Fire each timer at its due time, until no timer waits.
 async fn fire(ctx: Ctx<'_>, timers: Rc<Timers>, reporter: Reporter) {
     loop {
         let Some(due) = timers.next_due() else {
-            timers.changed.notified().await;
-            continue;
+            timers.firing.set(false);
+            return;
         };
         tokio::select! {
             () = tokio::time::sleep_until(due) => {}

@@ -1,0 +1,169 @@
+# The kvik CLI
+
+Draft of 2026-12-04. It defines the binary `kvik` before the code exists. The plan comes from yuke-rs
+`notes/kvik-api.md` and `notes/kvik-modules.md`, "The CLI".
+
+The rule: copy Deno as much as possible, its names, its flags, and its behavior. An agent then knows the API, and
+kvik stays consistent. Each change from Deno has a reason in this file.
+
+## Scope
+
+- The first version has `kvik run` and `kvik compile`.
+- `kvik test`, `kvik types`, `kvik check`, the import map `kvik.json`, and `compile --target` come later.
+- A crate `kvik-cli` holds the binary `kvik`. It turns on every feature of `kvik` and installs `kvik-tui`. It parses
+  its arguments with no new dependency.
+
+## Commands
+
+```text
+kvik run <file> [arguments...]
+kvik compile [--output <path>] [--include <path>]... <file>
+kvik --version
+kvik --help
+```
+
+- `<file>` is a `.ts` or a `.js` file. A path is relative to the current folder.
+- `kvik run` gives each argument after `<file>` to the program, as it is. A flag of kvik comes before `<file>`.
+- `kvik compile` writes one executable. `--output` (`-o`) names it. The default is the name that Deno infers from
+  `<file>`, in the current folder. (Check the rule of Deno in its source before the code.)
+- `--include <path>` adds a module that no static import reaches, as in `deno compile`. It can repeat.
+- A compiled program gives each of its arguments to the program. It has no subcommands and no flags of kvik.
+
+## Output and exit codes
+
+- `console.log`, `console.info`, and `console.debug` write to stdout. `console.warn` and `console.error` write to
+  stderr. This exists.
+- A fault is the name, the message, and the stack on stderr. A fault is an uncaught throw or an unhandled rejection.
+  The first fault ends the program with exit code 1, as in Deno.
+- An error of kvik itself, such as a missing file, is one line on stderr: `kvik: <text>`. The exit code is 1.
+- A bad command line gives the usage on stderr. The exit code is 2.
+- At the normal end, the exit code is `exitCode` (see the JavaScript API), else 0.
+
+## When a program ends
+
+A program ends when its main module has run and the event loop has no work that keeps it alive. As in Deno and Node,
+this work keeps the loop alive:
+
+- a timer that has not fired, or an interval that is not cleared;
+- a native operation that has not settled, such as a read, a write, a `fetch`, or the wait for a child program;
+- a listening socket and an open connection of `kvik:net`;
+- a running `term.run` of `kvik:tui`, until `term.quit`.
+
+The loop also runs each pending job of QuickJS, such as a promise reaction, before it ends.
+
+kvik copies LLRT, which also runs on rquickjs: each piece of such work is a future that the engine spawns, and the
+program ends when rquickjs `AsyncRuntime::idle` finds no job and no future. The future that fires the timers starts at
+the first timer and ends when no timer is left (LLRT `modules/llrt_timers/src/lib.rs`, `create_spawn_loop`). So kvik
+needs no count of its own, as the libuv refs of Node and txiki.js are.
+
+A pending promise with no such work does not keep the loop alive. When the loop ends and the top-level `await` of the
+main module has not settled, `kvik run` writes `kvik: the top-level await of <file> never settled` and ends with exit
+code 1, as Deno does ("Top-level await promise never resolved").
+
+`Deno.unrefTimer` does not exist yet.
+
+A gap: a child program keeps the loop alive only while a script waits for its status or its output. In Deno, a
+`ChildProcess` keeps the loop alive until it ends, unless the script calls `unref()`.
+
+## The JavaScript API
+
+The additions copy the names and the behavior of the `Deno` namespace. A program reads them from `kvik:process`, as
+it reads `env` and `Command` now, and from `import.meta`.
+
+| Name | Shape | As in |
+| --- | --- | --- |
+| `args` | `readonly string[]`: the arguments after `<file>`, or all the arguments of a compiled program | `Deno.args` |
+| `exit(code?)` | `(code?: number) => never`: end the process now. The default code is `exitCode`. | `Deno.exit` |
+| `exitCode` | the exit code at the normal end, 0 by default. A set of a value that is not a number throws a `TypeError`. | `Deno.exitCode` |
+| `import.meta.main` | `true` in the module that `kvik run` or a compiled program starts | `import.meta.main` |
+
+`import.meta.url`, `import.meta.filename`, and `import.meta.dirname` exist for a file module.
+
+An importer cannot assign to an import, so `exitCode` needs an object. The default export of `kvik:process` is that
+object: it holds each export of the module, and `exitCode` is a property with a getter and a setter. Both forms work:
+
+```ts
+import { args, exit } from "kvik:process";
+import process from "kvik:process";
+
+process.exitCode = 1;
+```
+
+This is the one change from Deno: Deno has the global `Deno`, and kvik has modules. The shape of the default export
+is the one of `node:process`, which Deno also gives.
+
+## The terminal interface
+
+- A program that imports no `kvik:tui` does not touch the terminal.
+- The first `term.run` opens the terminal: raw mode, the alternate screen, and the input reader. `term.quit(text)`
+  restores the terminal, then writes `text` to stdout. A fault, `exit`, and a panic also restore it.
+- stdin and stdout must be a terminal. Else `term.run` throws, and the program can catch it.
+- `console` writes while the interface runs break the screen. Later work routes them to the notices
+  (yuke-rs `notes/kvik-registry.md`, "console and faults in a TUI program").
+
+## `kvik compile`
+
+1. Start at `<file>` and at each `--include`. Follow each static `import`, each `export ... from`, and each `import()`
+   of a string literal, with a relative or absolute path, as `deno compile` does.
+2. Strip each `.ts` file, and compile each module to QuickJS bytecode.
+3. Copy the running `kvik` binary to the output, and add the bytecode and a trailer to it.
+
+- The payload is a table of modules: the name of each module, its bytecode, and the name of the entry.
+- The trailer holds a magic text, an engine stamp, and the length of the payload as a little-endian `u64`. A start of
+  `kvik` reads the end of its own file. When it finds the trailer, it runs the payload.
+- QuickJS bytecode needs the exact engine build. The stamp holds the version of kvik and the version of rquickjs, and
+  a wrong stamp stops the start with an error. quickjs-ng `qjs --compile` and `tjs compile` check only their magic
+  text; kvik checks more, because a payload can move to another binary.
+- The bytecode keeps its debug data, so a stack has its lines. It drops the source (`strip_source`, not
+  `strip_debug` of rquickjs `WriteOptions`). The byte order is little-endian.
+- `qjs --compile` and `tjs compile` take one file and leave each import out. kvik follows the graph, as Deno does.
+- An `import()` of a file that is not in the payload throws. Its error names the file and `--include`.
+- On macOS, the output has an ad-hoc signature, as in `deno compile`: `codesign --verify` passes.
+- The modules `kvik:*` are in the binary already, so the payload holds only the files of the program.
+- A compiled module keeps its path relative to the folder of `<file>`. Its `import.meta.url` is that path below the
+  folder of the executable. The entry has `import.meta.main` set to `true`, as in Deno. (The compiled entry of
+  txiki.js has `false`; kvik does not copy that.)
+- The first version copies the full binary, with the TypeScript stripper. A smaller stub with no stripper comes
+  later, with `--target`.
+
+## The Rust API changes
+
+| Change | Why |
+| --- | --- |
+| `Runtime::wait_for_idle(&self) -> Result<(), Error>` resolves when the engine has no job and no spawned future | `kvik run` ends with it. A host such as yuke does not call it. |
+| The timer future ends when no timer is left, and the next timer starts it again | Else the loop is never idle. |
+| `Runtime::import` of the entry sets `import.meta.main` | The main module of a program. |
+| A module table that a host gives at start, from the payload of a compiled program | The loader then reads the program from memory, not from files. |
+| `kvik_tui::install(&runtime, Terminal)` with `Terminal::None`, `Terminal::Auto`, and `Terminal::Host(display)` | `Auto` opens the terminal at the first `term.run`. yuke gives `Host`. |
+
+## Sources
+
+- Deno: https://docs.deno.com/runtime/reference/cli/compile, https://docs.deno.com/api/deno/runtime, and `exit` in
+  `ext/os/30_os.js` (the default code is `exitCode`).
+- QuickJS runtimes (2026-12-04): quickjs-ng `standalone.js` and `qjs.c` (commit `ce03c99`), txiki.js
+  `src/js/run-main/index.js`, `src/vm.c`, and `src/mod_engine.c` (commit `f6108b3`), and LLRT `src/compiler.rs` and
+  `src/vm.rs` (commit `589900a`).
+
+## Decided
+
+- Copy Deno (the user, 2026-12-04).
+- `exitCode`: the default export of `kvik:process`, as above.
+- macOS: an ad-hoc signature, as `deno compile` gives. First try: append the payload, then `codesign --force -s -`.
+  If `codesign --verify` then fails, put the payload in a Mach-O section, as Deno does with `libsui`. That needs a new
+  dependency, so ask first.
+- `kvik run` ends at the first fault with exit code 1, as Deno does. A host such as yuke keeps its own choice
+  through `set_fault_function`.
+
+## Order of work
+
+Each step is one commit, and `mise run check` passes after each one.
+
+1. The end of the loop: the timer future stops with the last timer, and `Runtime::wait_for_idle`. Tests: a pending
+   timer keeps the runtime busy, a cleared interval does not, and a promise that never settles does not.
+2. The JavaScript API: `args`, `exit`, `exitCode`, the default export of `kvik:process`, and `import.meta.main`.
+3. The crate `kvik-cli` with `kvik run`, `--version`, and `--help`: the fault ends the program, and the exit codes.
+4. `Terminal::Auto` in `kvik-tui`: the terminal opens at the first `term.run` and closes at the end, a fault, an
+   `exit`, and a panic.
+5. `kvik compile`: the walk of the import graph, the payload, the stamp, the in-memory module table, and the
+   signature on macOS.
+6. The skill `verify-kvik` in `.agents/skills/`, with the feature map, proved against the binary.
