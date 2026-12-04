@@ -2,7 +2,7 @@
 //! - `netConnect` connects to a path. `netRead` reads one chunk, and gives `undefined` at the end.
 //! - `netWrite` writes each byte. `netClose` shuts down both directions of the socket.
 //! - `netListen` binds a path. `netAccept` gives the next connection. `netUnlisten` closes and removes the socket file.
-//! - A failure rejects with a record `{ code, message }`. A stop or a closed connection rejects with `{ cancelled: true }`.
+//! - A failure rejects with an [`OsError`]. A close stops each pending read, write, and accept with `{ cancelled: true }`.
 
 use std::future::poll_fn;
 use std::io;
@@ -11,13 +11,14 @@ use std::rc::Rc;
 use std::task::{Poll, ready};
 
 use rquickjs::class::Trace;
-use rquickjs::{Class, Ctx, Function, IntoJs, JsLifetime, Object, Promise, TypedArray};
+use rquickjs::{Class, Ctx, Function, JsLifetime, Object, Promise, TypedArray};
 use rustix::io::Errno;
 use rustix::net::{Shutdown, shutdown};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_util::sync::CancellationToken;
 
-use kvik_core::native::{Operation, cancelled, reject};
+use kvik_core::native::{cancelled, reject};
+use kvik_core::os::OsError;
 
 /// The most bytes of one read.
 const CHUNK: usize = 64 * 1024;
@@ -78,12 +79,10 @@ fn add_connections<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Resul
     object.set(
         "netConnect",
         Function::new(ctx.clone(), |ctx: Ctx<'js>, path: String| {
-            Operation::start(&ctx, move |ctx, stop| async move {
-                let stream = tokio::select! {
-                    stream = UnixStream::connect(&path) => stream,
-                    () = stop.cancelled() => return Err(cancelled(&ctx)),
-                };
-                let stream = stream.map_err(|error| failure(&ctx, &format!("connect {path}"), &error))?;
+            Promise::wrap_future(&ctx.clone(), async move {
+                let stream = UnixStream::connect(&path)
+                    .await
+                    .map_err(|error| failure(&ctx, &error))?;
                 Class::instance(ctx.clone(), Connection::of(stream))
             })
         })?,
@@ -101,10 +100,10 @@ fn add_connections<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Resul
                             return Poll::Ready(Err(cancelled(&ctx)));
                         };
                         loop {
-                            ready!(stream.poll_read_ready(task)).map_err(|error| failure(&ctx, "read", &error))?;
+                            ready!(stream.poll_read_ready(task)).map_err(|error| failure(&ctx, &error))?;
                             match stream.try_read(&mut buffer) {
                                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {},
-                                read => return Poll::Ready(read.map_err(|error| failure(&ctx, "read", &error))),
+                                read => return Poll::Ready(read.map_err(|error| failure(&ctx, &error))),
                             }
                         }
                     }) => read,
@@ -134,12 +133,12 @@ fn add_connections<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Resul
                             };
                             while written < bytes.len() {
                                 ready!(stream.poll_write_ready(task))
-                                    .map_err(|error| failure(&ctx, "write", &error))?;
+                                    .map_err(|error| failure(&ctx, &error))?;
                                 match stream.try_write(&bytes[written..]) {
-                                    Ok(0) => return Poll::Ready(Err(failure(&ctx, "write", &io::ErrorKind::WriteZero.into()))),
+                                    Ok(0) => return Poll::Ready(Err(failure(&ctx, &io::ErrorKind::WriteZero.into()))),
                                     Ok(count) => written += count,
                                     Err(error) if error.kind() == io::ErrorKind::WouldBlock => {},
-                                    Err(error) => return Poll::Ready(Err(failure(&ctx, "write", &error))),
+                                    Err(error) => return Poll::Ready(Err(failure(&ctx, &error))),
                                 }
                             }
                             Poll::Ready(Ok(()))
@@ -160,7 +159,7 @@ fn add_connections<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Resul
             state.stop.cancel();
             match shutdown(stream, Shutdown::Both) {
                 Ok(()) | Err(Errno::NOTCONN) => {}
-                Err(error) => return Err(failure(&ctx, "close", &error.into())),
+                Err(error) => return Err(failure(&ctx, &error.into())),
             }
             // On macOS, shutdown alone still lets the peer write until the socket drops.
             drop(state.stream.take());
@@ -175,8 +174,7 @@ fn add_listeners<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<
     object.set(
         "netListen",
         Function::new(ctx.clone(), |ctx: Ctx<'js>, path: String| {
-            let listener =
-                UnixListener::bind(&path).map_err(|error| failure(&ctx, &format!("listen {path}"), &error))?;
+            let listener = UnixListener::bind(&path).map_err(|error| failure(&ctx, &error))?;
             Class::instance(
                 ctx,
                 Listener {
@@ -202,7 +200,7 @@ fn add_listeners<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<
                     accepted = shared.accept() => accepted,
                     () = stop.cancelled() => return Err(cancelled(&ctx)),
                 };
-                let (stream, _address) = accepted.map_err(|error| failure(&ctx, "accept", &error))?;
+                let (stream, _address) = accepted.map_err(|error| failure(&ctx, &error))?;
                 Class::instance(ctx.clone(), Connection::of(stream))
             })
         })?,
@@ -216,9 +214,7 @@ fn add_listeners<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<
             }
             state.stop.cancel();
             match std::fs::remove_file(&state.path) {
-                Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                    Err(failure(&ctx, &format!("unlisten {}", state.path.display()), &error))
-                }
+                Err(error) if error.kind() != io::ErrorKind::NotFound => Err(failure(&ctx, &error)),
                 _ => Ok(()),
             }
         })?,
@@ -226,30 +222,7 @@ fn add_listeners<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<
     Ok(())
 }
 
-/// The record of a failed operation.
-#[derive(IntoJs)]
-struct NetError {
-    code: Option<&'static str>,
-    message: String,
-}
-
-/// Throw the record of `error` in the operation `operation`, with the POSIX name of the failures that a caller acts on.
-fn failure(ctx: &Ctx<'_>, operation: &str, error: &io::Error) -> rquickjs::Error {
-    const CODES: &[(Errno, &str)] = &[
-        (Errno::NOENT, "ENOENT"),
-        (Errno::CONNREFUSED, "ECONNREFUSED"),
-        (Errno::ACCESS, "EACCES"),
-        (Errno::PIPE, "EPIPE"),
-        (Errno::CONNRESET, "ECONNRESET"),
-        (Errno::ADDRINUSE, "EADDRINUSE"),
-    ];
-    let errno = Errno::from_io_error(error);
-    let record = NetError {
-        code: CODES
-            .iter()
-            .find(|(known, _)| Some(*known) == errno)
-            .map(|(_, code)| *code),
-        message: format!("{operation}: {error}"),
-    };
-    reject(ctx, record)
+/// Throw the record of `error`, as Deno gives it: a network error names no operation.
+fn failure(ctx: &Ctx<'_>, error: &io::Error) -> rquickjs::Error {
+    reject(ctx, OsError::new(error))
 }
