@@ -109,6 +109,7 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
     add_drawing(ctx, object, &frames)?;
     add_loop(ctx, object, &frames)?;
     add_open(ctx, object, &frames)?;
+    tree::add(ctx, object, &frames)?;
     add_text(ctx, object)?;
     image::add(ctx, object, &frames)?;
     screen::add(ctx, object)
@@ -136,19 +137,6 @@ fn add_drawing<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -
                     display.frame().screen.fill(x, y, width, height, style);
                 }
                 Ok(())
-            },
-        )?,
-    )?;
-
-    let held = Rc::clone(frames);
-    object.set(
-        "termDrawTree",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, tree: Value<'js>| -> rquickjs::Result<()> {
-                let display = held.display(&ctx)?;
-                let mut frame = display.frame();
-                tree::draw(&ctx, &mut frame.screen, tree)
             },
         )?,
     )?;
@@ -724,7 +712,7 @@ fn whole(value: f64) -> Option<usize> {
 }
 
 /// A cell coordinate or a size: a finite number from 0 to `u16::MAX`, cut to an integer. Others draw nothing.
-fn cell(value: f64) -> Option<u16> {
+pub(crate) fn cell(value: f64) -> Option<u16> {
     whole(value).and_then(|value| u16::try_from(value).ok())
 }
 

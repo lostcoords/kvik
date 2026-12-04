@@ -1,69 +1,40 @@
 /**
- * A spike of an element tree, to measure it against the canvas helpers: each frame builds a tree of plain objects, and
- * `drawTree` gives it to Rust, which lays it out and draws it in one call. Only the benchmark imports it.
+ * The elements of `kvik:tui`: plain objects that describe a screen at each frame. `canvas.render` gives a tree of them
+ * to Rust, which lays it out and draws it in one call.
  */
 
-import { termDrawTree } from "kvik:internal/tui/native";
-import type { BorderType, Style } from "kvik:tui";
+import type {
+  BoxElement,
+  BoxOptions,
+  CanvasElement,
+  Element,
+  ElementSizing,
+  StackElement,
+  StackOptions,
+  TextElement,
+  TextOptions,
+} from "kvik:tui";
 
-export interface Sizing {
-  readonly width?: number;
-  readonly height?: number;
-  readonly grow?: number;
-}
-
-export interface TextElement extends Sizing {
-  readonly kind: "text";
-  readonly content: string;
-  readonly wrap?: boolean;
-  readonly scroll?: number;
-  readonly align?: "left" | "center" | "right";
-  readonly style?: Style;
-}
-
-export interface StackElement extends Sizing {
-  readonly kind: "column" | "row";
-  readonly children: readonly Element[];
-  readonly gap?: number;
-  readonly padding?: number;
-}
-
-export interface BoxElement extends Sizing {
-  readonly kind: "box";
-  readonly child?: Element;
-  readonly title?: string;
-  readonly borderStyle?: BorderType | "single" | "heavy";
-  readonly padding?: number;
-  readonly style?: Style;
-  readonly titleStyle?: Style;
-}
-
-export type Element = TextElement | StackElement | BoxElement;
-
-export function text(content: string, options: Omit<TextElement, "kind" | "content"> = {}): TextElement {
+export function text(content: string, options: TextOptions = {}): TextElement {
   return { kind: "text", content, ...options };
 }
 
-export function column(
-  children: readonly Element[],
-  options: Omit<StackElement, "kind" | "children"> = {},
-): StackElement {
+export function column(children: readonly Element[], options: StackOptions = {}): StackElement {
   return { kind: "column", children, ...options };
 }
 
-export function row(children: readonly Element[], options: Omit<StackElement, "kind" | "children"> = {}): StackElement {
+export function row(children: readonly Element[], options: StackOptions = {}): StackElement {
   return { kind: "row", children, ...options };
 }
 
-export function box(child: Element | undefined, options: Omit<BoxElement, "kind" | "child"> = {}): BoxElement {
+export function box(child?: Element, options: BoxOptions = {}): BoxElement {
   return child === undefined ? { kind: "box", ...options } : { kind: "box", child, ...options };
 }
 
-/**
- * Lay out `tree` on the whole screen, and draw it. Call it in `onDraw`.
- *
- * @param tree The element tree of this frame.
- */
-export function drawTree(tree: Element): void {
-  termDrawTree(tree);
+export function spacer(options: ElementSizing = {}): Element {
+  return { kind: "spacer", grow: 1, ...options };
+}
+
+export function canvas(draw: CanvasElement["draw"], options: ElementSizing = {}): CanvasElement {
+  return { kind: "canvas", draw, ...options };
 }

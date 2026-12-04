@@ -1,10 +1,9 @@
 /** The code of the public module `kvik:tui`. Its declaration is `types/tui.d.ts`, and the check at the end compares the two. */
 
-import { Layout } from "kvik:internal/tui/areas";
-import { Block, Paragraph } from "kvik:internal/tui/block";
 import { startCore } from "kvik:internal/tui/boot";
 import { DEFAULT_THEME } from "kvik:internal/tui/default-theme";
 import { TextEditor } from "kvik:internal/tui/editor";
+import { box, canvas, column, row, spacer, text } from "kvik:internal/tui/elements";
 import { fuzzyMatch } from "kvik:internal/tui/fuzzy";
 import { parseKeys, strokeOf } from "kvik:internal/tui/keys";
 import { stack } from "kvik:internal/tui/layout";
@@ -19,24 +18,27 @@ import { TextView } from "kvik:internal/tui/text-view";
 import type { Tui, WrappedRow } from "kvik:tui";
 
 export {
-  Block,
+  box,
+  canvas,
+  column,
   fit,
   fuzzyMatch,
   graphemes,
-  Layout,
   Markdown,
   measure,
-  Paragraph,
   Picker,
   parseKeys,
+  row,
   ScrollList,
   SPINNER_INTERVAL,
+  spacer,
   spinner,
   stack,
   strokeOf,
   Terminal,
   TextEditor,
   TextView,
+  text,
   truncate,
 };
 

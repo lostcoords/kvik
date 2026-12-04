@@ -26,8 +26,24 @@ declare module "kvik:internal/tui/native" {
   /** Ask for a frame in `delay` milliseconds. The earliest ask wins. */
   export function termRequestFrame(delay: number): void;
 
-  /** Spike: lay out the element tree `tree` of `kvik:internal/tui/elements` on the whole grid, and draw it. */
-  export function termDrawTree(tree: object): void;
+  /**
+   * Lay out the element tree `tree` in the rect from (`column`, `row`) of `width` × `height` cells, and draw it. Each
+   * text and box has its resolved styles as `cell` and `titleCell`. Gives the draw function and the rect of each canvas
+   * element, in the order of the tree.
+   */
+  export function termDrawTree(
+    tree: object,
+    column: number,
+    row: number,
+    width: number,
+    height: number,
+  ): {
+    draw: (canvas: import("kvik:tui").Canvas) => void;
+    column: number;
+    row: number;
+    width: number;
+    height: number;
+  }[];
 
   /**
    * Open the terminal of the process for an automatic terminal, on a blocking thread, so the probe does not stop the

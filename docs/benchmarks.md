@@ -38,8 +38,12 @@ The scenarios are in `crates/kvik-tui/examples/frames/`:
   Each key scrolls one row.
 - `editor.ts`: a multiline `TextEditor` that fills the screen. Run it with `--input type`.
 - `resize.ts`: the list of `list.ts`. Run it with `--input resize`, so each frame lays out every item at a new width.
-- `widgets.ts`: the first helpers on a `Terminal`: a `Layout` of three `Block`s and a `Paragraph` of 200 lines that
-  wraps at each frame. Each key scrolls one row. `kvik run` runs it as a demo, and `q` quits.
+- `widgets.ts`: the element tree on a `Terminal`: a column with a box, a row of two boxes, one of them with 200 lines
+  that wrap at each frame, and a footer. Each key scrolls one row. `kvik run` runs it as a demo, and `q` quits. (Until
+  the element tree, it drew the same screen with `Layout`, `Block`, and `Paragraph`; its numbers in the baseline
+  table are of that version.)
+- `items-canvas.ts` and `items-tree.ts`: 1,000 items, the shown rows drawn with `canvas.text`, against all 1,000 items
+  as text elements of a column.
 
 yuke-rs `notes/tui-performance-handoff.md` has two lessons of an earlier session: macOS `sample` does not find the
 cost, which sits in many short JavaScript calls, so timers in the code do; and timers in a busy process tree coalesce.
@@ -112,6 +116,24 @@ Reading:
   about 1 ms. So a long list needs a widget that gives the tree only the shown rows, as a virtual list does.
 - Memory: at most 0.6 MB more peak RSS, in the 1,000-element case.
 - Every case stays far below a frame of 60 fps (16.7 ms).
+
+### The public element tree (2026-12-04)
+
+`canvas.render(tree)` resolves the style of each text and box in the theme, as `canvas.text` does, before Rust reads
+the tree. Load average 6.6 to 8 (other sessions built), so the numbers are noisy; `canvas` measured 2.378 ms of draw at
+p50 in the same runs, against 1.811 ms in the baseline. 5 runs, alternating, no errors.
+
+| Scenario | draw p50 ms | draw p95 ms | latency p95 ms |
+| --- | --- | --- | --- |
+| widgets (element tree) | 0.300 (0.276–0.334) | 0.856 (0.407–0.962) | 1.030 (0.520–1.206) |
+| items-canvas | 0.145 (0.136–0.344) | 0.575 (0.164–0.747) | 0.678 (0.209–0.973) |
+| items-tree (1,000 elements) | 2.786 (2.671–4.572) | 6.607 (5.702–9.747) | 6.673 (5.965–10.976) |
+
+`items-tree` costs more than in the spike (1.098 ms), and more than the noise explains. The limiter, 5 runs of 200
+frames at load 8: the scenario writes a new style object for each row, and the cache of the theme keys a style object by
+its identity, so each one misses. The same tree with one shared style object draws in 2.094 ms against 3.865 ms. The rest
+is the pass in JavaScript that resolves and writes a `cell` on each of the 1,000 elements. A screen of shown content
+(`widgets`) stays near the spike (0.300 ms against 0.265 ms).
 
 ## The start of `kvik run`
 

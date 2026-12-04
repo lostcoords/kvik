@@ -144,7 +144,7 @@ once: it takes the view tree and the plugin model from the history of kvik into 
 3. Done, and replaced by step 5: `Layout`, `Block`, `Paragraph`.
 4. Done: Rust gives the key events of `Terminal` in the web shape (`termRun` with `web`), and the converter in
    TypeScript is gone. The view tree keeps its own key shape until step 8.
-5. The element tree is the helper layer (decided 2026-12-04 after the spike in `docs/benchmarks.md`): `column`, `row`,
+5. Done: the element tree is the helper layer (decided 2026-12-04 after the spike in `docs/benchmarks.md`): `column`, `row`,
    `text`, `box`, `spacer`, and `canvas(draw)` for custom drawing, given to `canvas.render(tree)` in `onDraw`. Sizes
    are `width` and `height` (cells or `"50%"`), `grow`, `gap`, `padding`, `align`; a box has `title` and
    `borderStyle` (`single`, `double`, `rounded`, `heavy`). The names are the words of CSS flexbox and of OpenTUI, not

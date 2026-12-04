@@ -1,16 +1,26 @@
-//! A spike of an element tree: the JavaScript gives a tree of `column`, `row`, `text`, and `box` at each frame, and Rust
-//! lays it out and draws it in one call. It measures the cost of the shape before the API settles.
+//! The element tree of `kvik:tui`: at each frame the JavaScript gives a tree of `column`, `row`, `text`, `box`,
+//! `spacer`, and `canvas`, and Rust lays it out and draws it in one call. A `canvas` element draws itself: Rust gives
+//! back its rect, and the JavaScript calls its draw function after the call.
+
+use std::rc::Rc;
 
 use kvik_term::{Screen, Style, graphemes};
-use rquickjs::{Ctx, Object, Value};
+use rquickjs::{Ctx, Function, Object, Value};
 
-use super::style_of;
+use super::{Frames, style_of};
 
-/// The size of an element on one axis: fixed cells, a share of the cells that are left, or its content.
+/// A size on one axis: cells, or a percent of the length of the parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dimension {
+    Cells(u16),
+    Percent(u16),
+}
+
+/// The size of an element: its width and height, else its content, and its share of the cells that are left.
 #[derive(Debug, Clone, Copy, Default)]
 struct Sizing {
-    width: Option<u16>,
-    height: Option<u16>,
+    width: Option<Dimension>,
+    height: Option<Dimension>,
     grow: u16,
 }
 
@@ -26,6 +36,9 @@ enum Axis {
     Vertical,
     Horizontal,
 }
+
+/// The characters of a border: the corners top left, top right, bottom left, bottom right, then the lines.
+type Border = [&'static str; 6];
 
 #[derive(Debug)]
 enum Node {
@@ -47,29 +60,37 @@ enum Node {
     Frame {
         child: Option<Box<Node>>,
         title: Option<String>,
-        corners: [&'static str; 6],
+        border: Option<Border>,
         padding: u16,
         style: Style,
         title_style: Style,
         sizing: Sizing,
     },
+    Spacer {
+        sizing: Sizing,
+    },
+    /// A canvas element: `index` is its place in the list of the draw functions.
+    Canvas {
+        index: usize,
+        sizing: Sizing,
+    },
 }
 
 /// A rect of cells on the screen.
-#[derive(Debug, Clone, Copy)]
-struct Area {
-    column: u16,
-    row: u16,
-    width: u16,
-    height: u16,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) struct Area {
+    pub(super) column: u16,
+    pub(super) row: u16,
+    pub(super) width: u16,
+    pub(super) height: u16,
 }
 
-/// Read the element `value` of the JavaScript.
-fn node<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Node> {
+/// Read the element `value` of the JavaScript. Each `canvas` element adds its draw function to `draws`.
+fn node<'js>(ctx: &Ctx<'js>, value: Value<'js>, draws: &mut Vec<Value<'js>>) -> rquickjs::Result<Node> {
     let object: Object<'js> = Object::from_value(value)?;
     let sizing = Sizing {
-        width: cells(object.get("width")?),
-        height: cells(object.get("height")?),
+        width: dimension(object.get("width")?),
+        height: dimension(object.get("height")?),
         grow: cells(object.get("grow")?).unwrap_or(0),
     };
     let kind: String = object.get("kind")?;
@@ -83,7 +104,7 @@ fn node<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Node> {
                 Some("right") => Align::Right,
                 _ => Align::Left,
             },
-            style: style_of(ctx, object.get("style")?)?,
+            style: style_of(ctx, object.get("cell")?)?,
             sizing,
         },
         "column" | "row" => {
@@ -96,31 +117,58 @@ fn node<'js>(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Node> {
                 },
                 children: children
                     .into_iter()
-                    .map(|child| node(ctx, child))
+                    .map(|child| node(ctx, child, draws))
                     .collect::<rquickjs::Result<_>>()?,
                 gap: cells(object.get("gap")?).unwrap_or(0),
                 padding: cells(object.get("padding")?).unwrap_or(0),
                 sizing,
             }
         }
+        "spacer" => Node::Spacer { sizing },
+        "canvas" => {
+            draws.push(object.get("draw")?);
+            Node::Canvas {
+                index: draws.len() - 1,
+                sizing,
+            }
+        }
         _ => Node::Frame {
             child: match object.get::<_, Option<Value<'js>>>("child")? {
-                Some(child) => Some(Box::new(node(ctx, child)?)),
+                Some(child) => Some(Box::new(node(ctx, child, draws)?)),
                 None => None,
             },
             title: object.get("title")?,
-            corners: match object.get::<_, Option<String>>("borderStyle")?.as_deref() {
-                Some("rounded") => ["╭", "╮", "╰", "╯", "─", "│"],
-                Some("double") => ["╔", "╗", "╚", "╝", "═", "║"],
-                Some("heavy") => ["┏", "┓", "┗", "┛", "━", "┃"],
-                _ => ["┌", "┐", "└", "┘", "─", "│"],
+            border: if object.get::<_, Option<bool>>("border")?.unwrap_or(true) {
+                Some(border(object.get::<_, Option<String>>("borderStyle")?.as_deref()))
+            } else {
+                None
             },
             padding: cells(object.get("padding")?).unwrap_or(0),
-            style: style_of(ctx, object.get("style")?)?,
-            title_style: style_of(ctx, object.get("titleStyle")?)?,
+            style: style_of(ctx, object.get("cell")?)?,
+            title_style: style_of(ctx, object.get("titleCell")?)?,
             sizing,
         },
     })
+}
+
+fn border(style: Option<&str>) -> Border {
+    match style {
+        Some("rounded") => ["╭", "╮", "╰", "╯", "─", "│"],
+        Some("double") => ["╔", "╗", "╚", "╝", "═", "║"],
+        Some("heavy") => ["┏", "┓", "┗", "┛", "━", "┃"],
+        _ => ["┌", "┐", "└", "┘", "─", "│"],
+    }
+}
+
+/// A size from a JavaScript number of cells, or a text such as `"50%"`.
+fn dimension(value: Option<Value<'_>>) -> Option<Dimension> {
+    let value = value?;
+    if let Some(number) = value.as_number() {
+        return cells(Some(number)).map(Dimension::Cells);
+    }
+    let text = value.as_string()?.to_string().ok()?;
+    let percent: f64 = text.strip_suffix('%')?.trim().parse().ok()?;
+    cells(Some(percent)).map(Dimension::Percent)
 }
 
 /// A count of cells from a JavaScript number.
@@ -195,10 +243,18 @@ fn truncate(text: &str, width: u16) -> String {
     cut
 }
 
+fn count(length: usize) -> u16 {
+    u16::try_from(length).unwrap_or(u16::MAX)
+}
+
 impl Node {
     fn sizing(&self) -> Sizing {
         match self {
-            Self::Text { sizing, .. } | Self::Stack { sizing, .. } | Self::Frame { sizing, .. } => *sizing,
+            Self::Text { sizing, .. }
+            | Self::Stack { sizing, .. }
+            | Self::Frame { sizing, .. }
+            | Self::Spacer { sizing }
+            | Self::Canvas { sizing, .. } => *sizing,
         }
     }
 
@@ -206,8 +262,8 @@ impl Node {
     fn content(&self, axis: Axis, cross: u16) -> u16 {
         match self {
             Self::Text { content, wrap, .. } => match axis {
-                Axis::Vertical if *wrap => u16::try_from(wrap_rows(content, cross).len()).unwrap_or(u16::MAX),
-                Axis::Vertical => u16::try_from(content.split('\n').count()).unwrap_or(u16::MAX),
+                Axis::Vertical if *wrap => count(wrap_rows(content, cross).len()),
+                Axis::Vertical => count(content.split('\n').count()),
                 Axis::Horizontal => content.split('\n').map(measure).max().unwrap_or(0),
             },
             Self::Stack {
@@ -218,37 +274,46 @@ impl Node {
                 ..
             } => {
                 let inner = cross.saturating_sub(2 * padding);
-                let sizes = children.iter().map(|child| child.size(axis, inner));
+                let sizes = children.iter().map(|child| child.size(axis, inner, 0));
                 let content = if *own == axis {
-                    let gaps = gap.saturating_mul(u16::try_from(children.len().saturating_sub(1)).unwrap_or(0));
+                    let gaps = gap.saturating_mul(count(children.len().saturating_sub(1)));
                     sizes.fold(gaps, u16::saturating_add)
                 } else {
                     sizes.max().unwrap_or(0)
                 };
                 content.saturating_add(2 * padding)
             }
-            Self::Frame { child, padding, .. } => {
-                let edge = 2 * (1 + padding);
+            Self::Frame {
+                child, border, padding, ..
+            } => {
+                let edge = 2 * (u16::from(border.is_some()) + padding);
                 child
                     .as_ref()
-                    .map_or(0, |child| child.size(axis, cross.saturating_sub(edge)))
+                    .map_or(0, |child| child.size(axis, cross.saturating_sub(edge), 0))
                     .saturating_add(edge)
             }
+            Self::Spacer { .. } | Self::Canvas { .. } => 0,
         }
     }
 
-    /// The cells on `axis`: the fixed size, else the content.
-    fn size(&self, axis: Axis, cross: u16) -> u16 {
+    /// The cells on `axis`: the width or the height, else the content. A percent is of `length`, the cells of the
+    /// parent on `axis`.
+    fn size(&self, axis: Axis, cross: u16, length: u16) -> u16 {
         let sizing = self.sizing();
         let fixed = if axis == Axis::Vertical {
             sizing.height
         } else {
             sizing.width
         };
-        fixed.unwrap_or_else(|| self.content(axis, cross))
+        match fixed {
+            Some(Dimension::Cells(cells)) => cells,
+            Some(Dimension::Percent(percent)) => count(usize::from(length) * usize::from(percent) / 100),
+            None => self.content(axis, cross),
+        }
     }
 
-    fn draw(&self, screen: &mut Screen, area: Area) {
+    /// Draw the element in `area` of `screen`. A canvas element keeps its area in `canvases`.
+    fn draw(&self, screen: &mut Screen, canvases: &mut [Area], area: Area) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -267,25 +332,34 @@ impl Node {
                 gap,
                 padding,
                 ..
-            } => draw_stack(screen, area, *axis, children, *gap, *padding),
+            } => draw_stack(screen, canvases, area, *axis, children, *gap, *padding),
             Self::Frame {
                 child,
                 title,
-                corners,
+                border,
                 padding,
                 style,
                 title_style,
                 ..
-            } => draw_frame(
-                screen,
-                area,
-                child.as_deref(),
-                title.as_deref(),
-                corners,
-                *padding,
-                *style,
-                *title_style,
-            ),
+            } => {
+                draw_frame(screen, area, title.as_deref(), border.as_ref(), *style, *title_style);
+                if let Some(child) = child {
+                    let edge = u16::from(border.is_some()) + padding;
+                    let inner = Area {
+                        column: area.column + edge,
+                        row: area.row + edge,
+                        width: area.width.saturating_sub(2 * edge),
+                        height: area.height.saturating_sub(2 * edge),
+                    };
+                    child.draw(screen, canvases, inner);
+                }
+            }
+            Self::Spacer { .. } => {}
+            Self::Canvas { index, .. } => {
+                if let Some(slot) = canvases.get_mut(*index) {
+                    *slot = area;
+                }
+            }
         }
     }
 }
@@ -304,12 +378,20 @@ fn draw_text(screen: &mut Screen, area: Area, content: &str, wrap: bool, scroll:
             Align::Center => room / 2,
             Align::Right => room,
         };
-        let row = i32::from(area.row) + i32::try_from(row).unwrap_or(i32::MAX);
+        let row = i32::from(area.row) + i32::from(count(row));
         screen.text(i32::from(area.column + indent), row, text, style, clip.clone());
     }
 }
 
-fn draw_stack(screen: &mut Screen, area: Area, axis: Axis, children: &[Node], gap: u16, padding: u16) {
+fn draw_stack(
+    screen: &mut Screen,
+    canvases: &mut [Area],
+    area: Area,
+    axis: Axis,
+    children: &[Node],
+    gap: u16,
+    padding: u16,
+) {
     let inner = Area {
         column: area.column + padding,
         row: area.row + padding,
@@ -320,14 +402,14 @@ fn draw_stack(screen: &mut Screen, area: Area, axis: Axis, children: &[Node], ga
         Axis::Vertical => (inner.height, inner.width),
         Axis::Horizontal => (inner.width, inner.height),
     };
-    let gaps = gap.saturating_mul(u16::try_from(children.len().saturating_sub(1)).unwrap_or(0));
+    let gaps = gap.saturating_mul(count(children.len().saturating_sub(1)));
     let mut sizes: Vec<u16> = children
         .iter()
         .map(|child| {
             if child.sizing().grow > 0 {
                 0
             } else {
-                child.size(axis, cross)
+                child.size(axis, cross, length)
             }
         })
         .collect();
@@ -344,21 +426,17 @@ fn draw_stack(screen: &mut Screen, area: Area, axis: Axis, children: &[Node], ga
                 rest -= share;
             }
         }
-        if let Some(size) = sizes
+        if let Some((size, _)) = sizes
             .iter_mut()
             .zip(children)
             .find(|(_, child)| child.sizing().grow > 0)
         {
-            *size.0 += u16::try_from(rest).unwrap_or(0);
+            *size += u16::try_from(rest).unwrap_or(0);
         }
     }
-    let end = match axis {
-        Axis::Vertical => inner.row.saturating_add(inner.height),
-        Axis::Horizontal => inner.column.saturating_add(inner.width),
-    };
-    let mut at = match axis {
-        Axis::Vertical => inner.row,
-        Axis::Horizontal => inner.column,
+    let (mut at, end) = match axis {
+        Axis::Vertical => (inner.row, inner.row.saturating_add(inner.height)),
+        Axis::Horizontal => (inner.column, inner.column.saturating_add(inner.width)),
     };
     for (child, size) in children.iter().zip(sizes) {
         let size = size.min(end.saturating_sub(at));
@@ -374,7 +452,7 @@ fn draw_stack(screen: &mut Screen, area: Area, axis: Axis, children: &[Node], ga
                 ..inner
             },
         };
-        child.draw(screen, part);
+        child.draw(screen, canvases, part);
         at = at.saturating_add(size).saturating_add(gap);
         if at >= end {
             break;
@@ -382,23 +460,23 @@ fn draw_stack(screen: &mut Screen, area: Area, axis: Axis, children: &[Node], ga
     }
 }
 
-#[expect(clippy::too_many_arguments, reason = "one parameter for each field of the element")]
+/// Draw the fill, the border, and the title of a box.
 fn draw_frame(
     screen: &mut Screen,
     area: Area,
-    child: Option<&Node>,
     title: Option<&str>,
-    corners: &[&'static str; 6],
-    padding: u16,
+    border: Option<&Border>,
     style: Style,
     title_style: Style,
 ) {
-    let [top_left, top_right, bottom_left, bottom_right, line, side] = corners;
     let clip = area.column..area.column.saturating_add(area.width);
     if style != Style::default() {
         screen.fill(area.column, area.row, area.width, area.height, style);
     }
-    if area.width >= 2 && area.height >= 2 {
+    if let Some([top_left, top_right, bottom_left, bottom_right, line, side]) = border
+        && area.width >= 2
+        && area.height >= 2
+    {
         let across = line.repeat(usize::from(area.width - 2));
         let (top, bottom) = (i32::from(area.row), i32::from(area.row + area.height - 1));
         let column = i32::from(area.column);
@@ -428,41 +506,239 @@ fn draw_frame(
         }
     }
     if let Some(title) = title {
-        let text = truncate(title, area.width.saturating_sub(2));
+        let edge = u16::from(border.is_some());
+        let text = truncate(title, area.width.saturating_sub(2 * edge));
         screen.text(
-            i32::from(area.column) + 1,
+            i32::from(area.column + edge),
             i32::from(area.row),
             &text,
             title_style,
             clip,
         );
     }
-    if let Some(child) = child {
-        let edge = 1 + padding;
-        child.draw(
-            screen,
-            Area {
-                column: area.column + edge,
-                row: area.row + edge,
-                width: area.width.saturating_sub(2 * edge),
-                height: area.height.saturating_sub(2 * edge),
-            },
-        );
-    }
 }
 
-/// Lay out the element `tree` on the whole of `screen`, and draw it.
-pub(super) fn draw<'js>(ctx: &Ctx<'js>, screen: &mut Screen, tree: Value<'js>) -> rquickjs::Result<()> {
-    let tree = node(ctx, tree)?;
-    let size = screen.size();
-    tree.draw(
-        screen,
-        Area {
+/// Lay out the element `tree` in `area` of `screen`, and draw it. Gives the draw function and the area of each canvas
+/// element, in the order of the tree.
+pub(super) fn draw<'js>(
+    ctx: &Ctx<'js>,
+    screen: &mut Screen,
+    tree: Value<'js>,
+    area: Area,
+) -> rquickjs::Result<Vec<(Value<'js>, Area)>> {
+    let mut draws = Vec::new();
+    let tree = node(ctx, tree, &mut draws)?;
+    let mut canvases = vec![Area::default(); draws.len()];
+    tree.draw(screen, &mut canvases, area);
+    Ok(draws.into_iter().zip(canvases).collect())
+}
+
+/// Add `termDrawTree` to `object`, the export object of the native module.
+pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> rquickjs::Result<()> {
+    let held = Rc::clone(frames);
+    object.set(
+        "termDrawTree",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>,
+                  tree: Value<'js>,
+                  column: f64,
+                  row: f64,
+                  width: f64,
+                  height: f64|
+                  -> rquickjs::Result<_> {
+                let display = held.display(&ctx)?;
+                let area = Area {
+                    column: super::cell(column).unwrap_or(0),
+                    row: super::cell(row).unwrap_or(0),
+                    width: super::cell(width).unwrap_or(0),
+                    height: super::cell(height).unwrap_or(0),
+                };
+                let canvases = {
+                    let mut frame = display.frame();
+                    draw(&ctx, &mut frame.screen, tree, area)?
+                };
+                let list = rquickjs::Array::new(ctx.clone())?;
+                for (index, (draw, area)) in canvases.into_iter().enumerate() {
+                    let entry = Object::new(ctx.clone())?;
+                    entry.set("draw", draw)?;
+                    entry.set("column", area.column)?;
+                    entry.set("row", area.row)?;
+                    entry.set("width", area.width)?;
+                    entry.set("height", area.height)?;
+                    list.set(index, entry)?;
+                }
+                Ok(list)
+            },
+        )?,
+    )?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use kvik_term::Size;
+
+    use super::*;
+
+    fn text(content: &str, sizing: Sizing) -> Node {
+        Node::Text {
+            content: content.to_owned(),
+            wrap: true,
+            scroll: 0,
+            align: Align::Left,
+            style: Style::default(),
+            sizing,
+        }
+    }
+
+    fn stack(axis: Axis, children: Vec<Node>, gap: u16) -> Node {
+        Node::Stack {
+            axis,
+            children,
+            gap,
+            padding: 0,
+            sizing: Sizing::default(),
+        }
+    }
+
+    fn grow(grow: u16) -> Sizing {
+        Sizing {
+            grow,
+            ..Sizing::default()
+        }
+    }
+
+    /// The rows of the screen after `tree` draws on a screen of `columns` × `rows` cells, and the canvas areas.
+    fn drawn(tree: &Node, columns: u16, rows: u16, canvases: usize) -> (Vec<String>, Vec<Area>) {
+        let mut screen = Screen::new(Size { columns, rows });
+        let mut areas = vec![Area::default(); canvases];
+        let area = Area {
             column: 0,
             row: 0,
-            width: size.columns,
-            height: size.rows,
-        },
-    );
-    Ok(())
+            width: columns,
+            height: rows,
+        };
+        tree.draw(&mut screen, &mut areas, area);
+        let lines = (0..rows)
+            .map(|row| {
+                (0..columns)
+                    .filter_map(|column| {
+                        screen
+                            .cell(column, row)
+                            .map(|(text, ..)| if text.is_empty() { " " } else { text })
+                    })
+                    .collect::<String>()
+            })
+            .collect();
+        (lines, areas)
+    }
+
+    #[test]
+    fn a_column_gives_its_content_rows_first_and_the_rest_to_grow_by_weight() {
+        let tree = stack(
+            Axis::Vertical,
+            vec![
+                text("head", Sizing::default()),
+                Node::Canvas {
+                    index: 0,
+                    sizing: grow(1),
+                },
+                Node::Canvas {
+                    index: 1,
+                    sizing: grow(2),
+                },
+                text("foot", Sizing::default()),
+            ],
+            0,
+        );
+
+        let (lines, areas) = drawn(&tree, 6, 8, 2);
+
+        assert_eq!(lines[0], "head  ");
+        assert_eq!(lines[7], "foot  ");
+        assert_eq!((areas[0].row, areas[0].height), (1, 2));
+        assert_eq!((areas[1].row, areas[1].height), (3, 4));
+    }
+
+    #[test]
+    fn a_row_takes_cells_and_percents_and_keeps_its_gap() {
+        let fixed = Sizing {
+            width: Some(Dimension::Cells(3)),
+            ..Sizing::default()
+        };
+        let half = Sizing {
+            width: Some(Dimension::Percent(50)),
+            ..Sizing::default()
+        };
+        let tree = stack(
+            Axis::Horizontal,
+            vec![
+                Node::Canvas {
+                    index: 0,
+                    sizing: fixed,
+                },
+                Node::Canvas { index: 1, sizing: half },
+                Node::Spacer { sizing: grow(1) },
+                Node::Canvas {
+                    index: 2,
+                    sizing: grow(1),
+                },
+            ],
+            1,
+        );
+
+        let (_, areas) = drawn(&tree, 20, 2, 3);
+
+        let columns: Vec<_> = areas.iter().map(|area| (area.column, area.width)).collect();
+        assert_eq!(columns, [(0, 3), (4, 10), (18, 2)]);
+    }
+
+    #[test]
+    fn a_box_draws_its_border_and_title_around_its_wrapped_text() {
+        let tree = Node::Frame {
+            child: Some(Box::new(text("one two three four", Sizing::default()))),
+            title: Some("A long title".to_owned()),
+            border: Some(border(Some("rounded"))),
+            padding: 0,
+            style: Style::default(),
+            title_style: Style::default(),
+            sizing: Sizing::default(),
+        };
+
+        let (lines, _) = drawn(&tree, 12, 4, 0);
+
+        assert_eq!(lines, ["╭A long ti…╮", "│one two   │", "│three four│", "╰──────────╯"]);
+    }
+
+    #[test]
+    fn children_past_the_end_get_no_cells() {
+        let fixed = |height| Sizing {
+            height: Some(Dimension::Cells(height)),
+            ..Sizing::default()
+        };
+        let tree = stack(
+            Axis::Vertical,
+            vec![
+                Node::Canvas {
+                    index: 0,
+                    sizing: fixed(3),
+                },
+                Node::Canvas {
+                    index: 1,
+                    sizing: fixed(3),
+                },
+                Node::Canvas {
+                    index: 2,
+                    sizing: fixed(3),
+                },
+            ],
+            0,
+        );
+
+        let (_, areas) = drawn(&tree, 4, 5, 3);
+
+        let rows: Vec<_> = areas.iter().map(|area| (area.row, area.height)).collect();
+        assert_eq!(rows, [(0, 3), (3, 2), (0, 0)]);
+    }
 }
