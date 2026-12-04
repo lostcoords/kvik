@@ -139,17 +139,22 @@ once: it takes the view tree and the plugin model from the history of kvik into 
 
 1. Done: `Terminal::{Auto, Host, None}`, `kvik_tui::restore`, the restore at each way out and at the ending signals,
    and no fixed quit or suspend key.
-2. Done: the public `Terminal`: `await Terminal.open({ onKey, …, onDraw })`, an open on a blocking thread, so the
-   probe does not stop the engine (a 10 ms interval ticked 24 to 28 times during a probe of 300 ms), and the web key
-   names, which `Terminal` makes from the key events of the frame loop until the widgets of step 4 read them.
-3. Done: `Layout` and its constraints, `Block`, `Paragraph`, the `Widget` shape (`draw(canvas, area)`), `canvas.area`,
-   and the demo and benchmark scenario `examples/frames/widgets.ts`. `split` gives one `Rect` for each constraint as a
-   tuple type, as `areas::<N>()` of ratatui, so a destructure needs no check.
-4. Rust gives the key events in the web shape, and the converter of `Terminal` goes. Then layer 2, the general widgets
-   from today's code, one at a time: `List`, `TextInput` and `TextArea`, `Viewport` and
-   `TextView`, `Markdown`, `Picker`, `Dialog`, `Toast`, `StatusBar`, `KeyMap` and `Help`. Then `Table` and `Tabs`.
-5. kvik drops the view tree and the plugin model.
-6. yuke: one change to the new kvik.
+2. Done: the public `Terminal`: `await Terminal.open({ onKey, …, onDraw })`, an open on a blocking thread, and the web
+   key names.
+3. Done, and replaced by step 5: `Layout`, `Block`, `Paragraph`.
+4. Rust gives the key events of `Terminal` in the web shape, and the converter in TypeScript goes.
+5. The element tree is the helper layer (decided 2026-12-04 after the spike in `docs/benchmarks.md`): `column`, `row`,
+   `text`, `box`, `spacer`, and `canvas(draw)` for custom drawing, given to `canvas.render(tree)` in `onDraw`. Sizes
+   are `width` and `height` (cells or `"50%"`), `grow`, `gap`, `padding`, `align`; a box has `title` and
+   `borderStyle` (`single`, `double`, `rounded`, `heavy`). The names are the words of CSS flexbox and of OpenTUI, not
+   of Swift. `Layout`, `Block`, and `Paragraph` leave the public API.
+6. `list(items, { state })` with `ListState`, as ratatui: the program owns the state, and Rust reads only the rows that
+   fit, so a list of 100,000 items costs what its shown rows cost.
+7. `input` and `textarea` with their state, then `table`, `tabs`, `progress`, `spinner`, `markdown`, `layers` for
+   dialogs, the toast, the status bar, and the key bindings with their help. Later: an `id` on an element, and
+   `render` gives the rect of each id, for the mouse.
+8. kvik drops the view tree and the plugin model.
+9. yuke: one change to the new kvik.
 
 Each step keeps the benchmark numbers or explains a change.
 
