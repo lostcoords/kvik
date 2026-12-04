@@ -134,11 +134,18 @@ alternate, the median and the range. Budget: p95 latency below 8 ms at 200×60 f
 
 ## Order of work
 
-1. `Terminal::{Auto, Host, None}`, `kvik_tui::restore`, and the restore on each way out. `kvik run` then runs a TUI
-   program.
-2. The public `Terminal` on today's frame loop, with the web key names.
-3. `Tui.open` on `Terminal`: `quitKeys`, `tui.quit`, focus before the layout.
-4. The owners and the widget registry move to `yuke:tui`, with the change in yuke.
+yuke does not change until kvik is complete (the user, 2026-12-04). Then all the breaking changes land in yuke at
+once: it takes the view tree and the plugin model from the history of kvik into `yuke:tui`.
+
+1. Done: `Terminal::{Auto, Host, None}`, `kvik_tui::restore`, the restore at each way out and at the ending signals,
+   and no fixed quit or suspend key.
+2. The public `Terminal`: `await Terminal.open({ onKey, …, onDraw })`, an open that does not block the engine during
+   the probe, and the web key names.
+3. Layer 2, new parts first: `Layout` and its constraints, `Block`, `Paragraph`, with a demo and a benchmark scenario.
+4. Layer 2, the general widgets from today's code, one at a time: `List`, `TextInput` and `TextArea`, `Viewport` and
+   `TextView`, `Markdown`, `Picker`, `Dialog`, `Toast`, `StatusBar`, `KeyMap` and `Help`. Then `Table` and `Tabs`.
+5. kvik drops the view tree and the plugin model.
+6. yuke: one change to the new kvik.
 
 Each step keeps the benchmark numbers or explains a change.
 
