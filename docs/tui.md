@@ -40,6 +40,8 @@ changes. The numbers come from `docs/benchmarks.md`.
   `boot.ts` go: they are the keys of yuke, and yuke binds them itself.
 - ctrl+c is a key like the others, as in Bubble Tea and ratatui (the user, 2026-12-04). In raw mode the terminal sends
   no SIGINT, so an app gives its user a way out itself, such as `q` or ctrl+c in `onKey`. kvik binds no quit key.
+  The framework keeps the commands `quit` and `suspend` and the key sequences, so a consumer binds the keys it wants:
+  yuke and vostro add `tui.keys.add("ctrl+c ctrl+c", "quit")` and `tui.keys.add("ctrl+z", "suspend")`.
 
 ## Layers
 
