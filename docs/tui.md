@@ -141,3 +141,72 @@ alternate, the median and the range. Budget: p95 latency below 8 ms at 200×60 f
 4. The owners and the widget registry move to `yuke:tui`, with the change in yuke.
 
 Each step keeps the benchmark numbers or explains a change.
+
+## Proposal: the two layers (for review)
+
+The user's plan: a terminal layer that anyone builds on, as ratatui's `Terminal`, `Frame`, and `Buffer`; and helpers
+that make TUIs easy to build and alike, as ratatui's widgets and layout, and Bubbles and Lip Gloss of Bubble Tea.
+Sources: `/tmp/tui-layers-research/report.md` (ratatui 0.29, Bubble Tea 1.3.10, Bubbles 0.21, Lip Gloss 1.1, with
+links) and `/tmp/tui-audit/report.md` (each part of today's `kvik:tui`, and its uses in yuke).
+
+### Layer 1: `Terminal`
+
+| Part | Today | Proposal |
+| --- | --- | --- |
+| Open, events, close, size, colors, suspend | `run()`, `kvik:internal/term` | `Terminal.open({ onKey, onMouse, onPaste, onResize, onFocus, onBackground, onDraw })`, as decided. |
+| Drawing | `Canvas`: `text`, `fill`, `drawImage`, `region`, `cursor` | Keep. A `Rect` (`{ column, row, width, height }`) for each area, as ratatui's `Rect`. |
+| Styles | `Style`, `Color`, palette names | Keep `Style` and `Color` here. Themes go to layer 2. |
+| Images | `createImageBitmap`, `createLiveImage`, `imageRows` | Keep: the terminal draws them. |
+| Clipboard, title | `clipboard`, `setTitle` | Keep, on the terminal. |
+| Test frames | `Frame`, `ScreenCell` | Keep, for tests of a program. |
+| Host paths | `askHost`, `host` events, `snapshot` | Move to the host API of yuke. A program has no host. |
+
+### Layer 2: helpers
+
+Widgets in the shape of ratatui: a widget draws into an area from its state, and the program gives it the keys of the
+focused part, as a Bubbles parent gives a message to its focused child.
+
+```ts
+const [header, body, footer] = Layout.vertical([Length(1), Fill(1), Length(1)]).split(canvas.area);
+list.draw(canvas, body);
+help.draw(canvas, footer, keys);
+// in onKey: if (!keys.handle(event)) list.onKey(event);
+```
+
+| Helper | Today | Proposal | Model |
+| --- | --- | --- | --- |
+| Layout | `stack(direction, children)`, `Placement` | `Layout.vertical` / `horizontal` with `Length`, `Fill`, `Min`, `Max`, `Percentage` | ratatui `Layout`, `Constraint` |
+| Block, border, title | none | `Block` | ratatui `Block` |
+| Text, paragraph | `TextView` (transcript), `wrap`, `truncate` | `Paragraph` for wrapped text; `TextView` stays for long documents | ratatui `Paragraph` |
+| List | `ScrollList` | `List` with a selection, on `ScrollList` | ratatui `List`, Bubbles `list` |
+| Table | none | `Table` | ratatui `Table`, Bubbles `table` |
+| Tabs | none | `Tabs` | ratatui `Tabs` |
+| Text input | `TextEditor` | `TextInput` (one line) and `TextArea` (many lines), both on `TextEditor` | Bubbles `textinput`, `textarea` |
+| Viewport | `ScrollList`, `TextView` | `Viewport`: scroll any content | Bubbles `viewport` |
+| Markdown | `Markdown` | Keep | |
+| Fuzzy picker | `Picker`, `fuzzyMatch` | Keep | Bubbles `list` with a filter |
+| Spinner, progress | `spinner` | `Spinner`, and a new `Progress` | Bubbles `spinner`, `progress` |
+| Dialogs | `dialog`, `select`, `prompt`, `confirm` | Keep | |
+| Toast, status bar | `notices`, `status` | `Toast`, `StatusBar` | |
+| Key bindings and help | `commands`, `keys` with owners | `KeyMap`: bindings with help text, sequences, and `handle(event)`; `Help` draws them | Bubbles `key`, `help` |
+| Themes | `styles`, themes, palette groups | Named styles that each widget reads, light and dark | Lip Gloss adaptive colors |
+
+### Move to yuke
+
+Owners and the `<owner>:` names, the widget registry (no use in yuke modules), the quit guards, the snapshot of a
+reload, `askHost` and host values, and the cross-owner run of a command.
+
+### Remove
+
+`addInputHandler`, `addFocusListener`, and `setTitle` of `Tui` have no use in yuke modules: the program has `onKey`,
+and the title is on `Terminal`. In a dialog, ctrl+c acts as esc (`core.ts`): a key that kvik chooses, so it goes.
+
+### The open question: who routes the keys
+
+Today `Tui` keeps a tree of views: `setMain`, `overlay`, `dialog`, focus. It routes each key along the focus path, and
+it draws each view. yuke's plugins need that: each one mounts views and dialogs with no knowledge of the others.
+ratatui and Bubble Tea have no such tree: the program draws each widget into its area and routes the keys itself.
+
+1. ratatui and Bubbles only: the program draws and routes. `Tui` and its tree move to yuke.
+2. Both: the widgets work alone, as in 1; a `Tui` on top keeps the view tree, focus, overlays, and dialogs for a
+   program with many parts, such as yuke.
