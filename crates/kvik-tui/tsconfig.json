@@ -10,6 +10,7 @@
     "../kvik-web/types/**/*.d.ts",
     "modules/**/*.ts",
     "types/**/*.d.ts",
-    "type-tests/**/*.ts"
+    "type-tests/**/*.ts",
+    "examples/**/*.ts"
   ]
 }

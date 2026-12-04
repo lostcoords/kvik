@@ -20,7 +20,7 @@ use kvik_core::{Error, Extension, Runtime};
 use rquickjs::Ctx;
 use tokio::sync::oneshot;
 
-pub use display::{Display, DisplayInput, DisplayRequest};
+pub use display::{Display, DisplayInput, DisplayRequest, FrameTiming};
 
 /// The name of the native module of the terminal interface.
 const NATIVE: &str = "kvik:internal/tui/native";

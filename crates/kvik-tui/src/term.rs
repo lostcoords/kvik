@@ -16,7 +16,7 @@ use rquickjs::{Coerced, Ctx, Function, Object, Persistent, TypedArray, Value};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
-use crate::display::{Display, DisplayInput, DisplayRequest, Scheme, scheme_of};
+use crate::display::{Display, DisplayInput, DisplayRequest, FrameTiming, Scheme, scheme_of};
 use kvik_core::error::{ErrorClass, Reporter, caught, throw};
 use kvik_core::json::Json;
 
@@ -337,6 +337,8 @@ pub(crate) async fn drive(
         return;
     };
     let mut started = false;
+    // The time of the event handlers since the last frame.
+    let mut input_time = Duration::ZERO;
     loop {
         // An asked frame waits for `term.run`, so a deadline that is due cannot wake the loop again and again.
         let running = kvik_core::native::state::<Handler>(&ctx).is_ok_and(|handler| handler.is_set());
@@ -368,11 +370,13 @@ pub(crate) async fn drive(
             .iter()
             .any(|input| !matches!(input, DisplayInput::Event(Event::Mouse(mouse)) if mouse.kind == MouseKind::Motion));
         // Each input changes the display state when its event comes, so a handler reads the state of its own event.
+        let handled = std::time::Instant::now();
         for input in inputs {
             if let Some(value) = event_object(&ctx, &display, input) {
                 dispatch(&ctx, &event, value, &reporter);
             }
         }
+        input_time += handled.elapsed();
         let now = Instant::now();
         redraw |= frames.due().is_some_and(|due| due <= now);
         if redraw {
@@ -381,7 +385,9 @@ pub(crate) async fn drive(
                 frames.deadline.set(None);
             }
             frames.last.set(Some(now));
-            paint(&ctx, &display, &draw, &reporter);
+            if paint(&ctx, &display, &draw, &reporter, input_time) {
+                input_time = Duration::ZERO;
+            }
         }
     }
 }
@@ -411,13 +417,23 @@ fn dispatch<'js>(ctx: &Ctx<'js>, event: &Function<'js>, value: rquickjs::Result<
 
 /// Clear the grid, call `draw`, and give the changed cells to the writer. While the output writes, the frame waits for
 /// the redraw at the end of the write.
-fn paint<'js>(ctx: &Ctx<'js>, display: &Display, draw: &Function<'js>, reporter: &Reporter) {
+/// Draw a frame, unless the writer still writes the frame before. Gives whether it drew.
+fn paint<'js>(ctx: &Ctx<'js>, display: &Display, draw: &Function<'js>, reporter: &Reporter, input: Duration) -> bool {
     if !display.start_frame() {
-        return;
+        return false;
     }
+    let drawn = std::time::Instant::now();
     display.frame().screen.clear();
     reporter.finish_callback(ctx, caught(ctx, draw.call::<_, ()>(())));
-    display.render(&mut display.frame());
+    let rendered = std::time::Instant::now();
+    let bytes = display.render(&mut display.frame());
+    display.report_frame(FrameTiming {
+        input,
+        draw: rendered - drawn,
+        render: rendered.elapsed(),
+        bytes,
+    });
+    true
 }
 
 /// The JavaScript event of `input`, or `None` for an input that gives none, such as an unchanged background.

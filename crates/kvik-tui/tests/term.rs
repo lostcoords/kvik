@@ -369,6 +369,26 @@ async fn a_batch_of_inputs_draws_one_frame() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn the_frame_function_gets_each_frame_with_the_bytes_that_reach_the_output() {
+    let (_runtime, _reports, display, output, _requests) =
+        started("the_frame_function_gets_each_frame_with_the_bytes_that_reach_the_output").await;
+    let timings = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&timings);
+    display.set_frame_function(move |timing| kept.lock().unwrap().push(timing));
+    output.clear(&display);
+
+    display.send(key('a'));
+    kvik_core::wait_for_settled().await;
+    display.send(key('b'));
+    kvik_core::wait_for_settled().await;
+
+    let timings = timings.lock().unwrap().clone();
+    assert_eq!(timings.len(), 2, "{timings:?}");
+    let reported: usize = timings.iter().map(|timing| timing.bytes).sum();
+    assert_eq!(reported, display.hold(|| output.bytes.lock().unwrap().len()));
+}
+
+#[tokio::test(flavor = "local")]
 async fn a_redraw_draws_a_frame_at_once_and_gives_the_handler_no_event() {
     let (runtime, _reports, display, _output, _requests) = started("a_redraw_draws_a_frame_at_once").await;
     // The start frame was just drawn, so an asked frame would wait for the frame limit.

@@ -6,6 +6,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
+use std::time::Duration;
 
 use image::RgbaImage;
 use kvik_term::{Capabilities, Event, Pixels, Rgb, Screen, Size};
@@ -53,6 +54,22 @@ pub struct Display {
     /// A new input wakes the frame loop of the runtime.
     pub(crate) arrived: Notify,
     requests: mpsc::UnboundedSender<DisplayRequest>,
+    frame_function: Mutex<Option<FrameFunction>>,
+}
+
+type FrameFunction = Arc<dyn Fn(FrameTiming) + Send + Sync>;
+
+/// The cost of one drawn frame, for a measure of the frame path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FrameTiming {
+    /// The time of the JavaScript event handlers since the frame before.
+    pub input: Duration,
+    /// The time of the JavaScript draw, its layout included.
+    pub draw: Duration,
+    /// The time of the render of the cell grid to the bytes of the terminal.
+    pub render: Duration,
+    /// The bytes that the frame gives the writer.
+    pub bytes: usize,
 }
 
 /// The light or dark class of a terminal background.
@@ -217,6 +234,7 @@ impl Display {
             inputs: Mutex::default(),
             arrived: Notify::new(),
             requests,
+            frame_function: Mutex::default(),
         });
         let weak = Arc::downgrade(&display);
         thread::Builder::new()
@@ -276,12 +294,28 @@ impl Display {
         false
     }
 
-    /// Render the next frame of `frame` for the writer, then the bytes that go after its cells.
-    pub(crate) fn render(&self, frame: &mut Frame) {
+    /// Render the next frame of `frame` for the writer, then the bytes that go after its cells. Gives the count of the
+    /// bytes.
+    pub(crate) fn render(&self, frame: &mut Frame) -> usize {
         let mut state = lock(&self.output.state);
+        let before = state.waiting.len();
         frame.screen.render(&mut state.waiting);
         state.waiting.append(&mut frame.after);
         self.output.changed.notify_all();
+        state.waiting.len() - before
+    }
+
+    /// Call `observe` with the cost of each later frame. It runs on the thread of the engine, so it must be quick.
+    pub fn set_frame_function(&self, observe: impl Fn(FrameTiming) + Send + Sync + 'static) {
+        *lock(&self.frame_function) = Some(Arc::new(observe));
+    }
+
+    pub(crate) fn report_frame(&self, timing: FrameTiming) {
+        // The clone ends the lock, so the function can set another one.
+        let observe = lock(&self.frame_function).clone();
+        if let Some(observe) = observe {
+            observe(timing);
+        }
     }
 
     /// Forget the kitty images of the terminal, as after a suspend: the entry of the alternate screen clears them. The
