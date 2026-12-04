@@ -10,6 +10,7 @@
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }
+mod auto;
 mod display;
 mod term;
 
@@ -20,6 +21,7 @@ use kvik_core::{Error, Extension, Runtime};
 use rquickjs::Ctx;
 use tokio::sync::oneshot;
 
+pub use auto::restore;
 pub use display::{Display, DisplayInput, DisplayRequest, FrameTiming};
 
 /// The name of the native module of the terminal interface.
@@ -53,8 +55,21 @@ impl Tui {
     }
 }
 
-/// Add the terminal interface to `runtime`, before the first import of one of its modules. Without `display`, only the
-/// text helpers of `kvik:tui` work: the drawing functions and `term.run` throw, and [`Tui::show`] does nothing.
+/// Where the terminal interface of a runtime draws.
+#[derive(Debug)]
+pub enum Terminal {
+    /// No terminal: only the text helpers of `kvik:tui` work, and the drawing functions and `term.run` throw.
+    None,
+    /// The terminal of the process. The first `term.run` opens it, and kvik answers quit and suspend. A quit, the end
+    /// of the input, and a panic restore it. A host that ends the process with `std::process::exit` calls [`restore`]
+    /// first.
+    Auto,
+    /// The display of the host. The host answers the requests of the display, and [`Tui::show`] starts the frame loop.
+    Host(Arc<Display>),
+}
+
+/// Add the terminal interface to `runtime`, before the first import of one of its modules. `terminal` says where it
+/// draws.
 ///
 /// # Errors
 ///
@@ -63,8 +78,13 @@ impl Tui {
 /// # Panics
 ///
 /// Panics when `runtime` has the terminal interface already.
-pub async fn install(runtime: &Runtime, display: Option<Arc<Display>>) -> Result<Tui, Error> {
-    let frames = Rc::new(term::Frames::new(display.clone()));
+pub async fn install(runtime: &Runtime, terminal: Terminal) -> Result<Tui, Error> {
+    let (display, auto) = match terminal {
+        Terminal::None => (None, false),
+        Terminal::Auto => (None, true),
+        Terminal::Host(display) => (Some(display), false),
+    };
+    let frames = Rc::new(term::Frames::new(display.clone(), auto));
     runtime.set_app_data(Rc::clone(&frames));
     runtime.set_app_data(term::Handler::default());
     runtime.install(&EXTENSION).await?;

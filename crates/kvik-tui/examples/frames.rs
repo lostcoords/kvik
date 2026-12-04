@@ -175,7 +175,7 @@ async fn measure(settings: &Settings) -> Result<Report, String> {
         }
     });
     kvik_web::install(&runtime).await.map_err(|error| error.to_string())?;
-    let mut tui = kvik_tui::install(&runtime, Some(Arc::clone(&display)))
+    let mut tui = kvik_tui::install(&runtime, kvik_tui::Terminal::Host(Arc::clone(&display)))
         .await
         .map_err(|error| error.to_string())?;
     let path = path.to_str().ok_or("the scenario path is not UTF-8")?;

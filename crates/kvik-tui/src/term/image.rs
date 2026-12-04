@@ -122,7 +122,7 @@ pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>
                 let (Some(id), Some(area)) = (image_id(id), Area::of(x, y, columns, rows, &clip)) else {
                     return Ok(());
                 };
-                draw(display, id, &area);
+                draw(&display, id, &area);
                 Ok(())
             },
         )?,
@@ -153,6 +153,7 @@ impl Frames {
     /// The display when its terminal draws images.
     fn image_display(&self) -> Option<Arc<Display>> {
         self.display
+            .borrow()
             .clone()
             .filter(|display| display.image_mode != ImageMode::None)
     }

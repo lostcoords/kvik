@@ -186,7 +186,7 @@ async fn global_term(runtime: &Runtime) {
 async fn run_without_display(name: &str, body: &str) -> String {
     let (faults, _received) = mpsc::unbounded_channel();
     let runtime = runtime(&folder(name), faults).await;
-    kvik_tui::install(&runtime, None).await.unwrap();
+    kvik_tui::install(&runtime, kvik_tui::Terminal::None).await.unwrap();
     global_term(&runtime).await;
     evaluate::<String>(&runtime, body).await.unwrap()
 }
@@ -231,7 +231,9 @@ async fn on_display(
     faults: mpsc::UnboundedSender<ScriptError>,
 ) -> (Runtime, Tui) {
     let runtime = runtime(folder, faults).await;
-    let tui = kvik_tui::install(&runtime, Some(display)).await.unwrap();
+    let tui = kvik_tui::install(&runtime, kvik_tui::Terminal::Host(display))
+        .await
+        .unwrap();
     (runtime, tui)
 }
 
@@ -1318,7 +1320,7 @@ async fn the_native_module_declares_the_names_that_it_exports() {
     const NATIVE: &str = "kvik:internal/tui/native";
     let (faults, _received) = mpsc::unbounded_channel();
     let runtime = runtime(&folder("the_native_module_declares_the_names_that_it_exports"), faults).await;
-    kvik_tui::install(&runtime, None).await.unwrap();
+    kvik_tui::install(&runtime, kvik_tui::Terminal::None).await.unwrap();
 
     let exported = runtime
         .with(async |ctx: Ctx<'_>| {

@@ -80,8 +80,10 @@ fn warn(text: &str) {
     _ = writeln!(io::stderr(), "{text}");
 }
 
-/// End the process with `code`. It ends with no unwind, so it writes the buffered output first.
+/// End the process with `code`. It ends with no unwind and runs no drop, so it restores the terminal of `kvik:tui` and
+/// writes the buffered output first.
 fn end(code: i32) -> ! {
+    kvik::tui::restore();
     _ = io::stdout().flush();
     _ = io::stderr().flush();
     std::process::exit(code);
@@ -173,9 +175,11 @@ async fn run(file: &str, args: Vec<String>) -> i32 {
     };
     // As in Deno, the first uncaught throw or unhandled rejection ends the program.
     runtime.set_fault_function(|fault| {
+        kvik::tui::restore();
         warn(&fault.to_string());
         end(1);
     });
+    kvik::process::set_exit_function(&runtime, |code| end(code));
 
     // An idle engine before the end of the import means a top-level `await` that never settles.
     let imported = tokio::select! {
@@ -190,6 +194,7 @@ async fn run(file: &str, args: Vec<String>) -> i32 {
         },
     };
     if let Err(error) = imported.and(runtime.wait_for_idle().await) {
+        kvik::tui::restore();
         warn(&error.to_string());
         return 1;
     }
@@ -236,8 +241,7 @@ async fn test(paths: Vec<PathBuf>, options: kvik_test::Options) -> i32 {
 async fn start(args: Vec<String>) -> Result<Runtime, kvik::Error> {
     let runtime = Runtime::new().await?;
     kvik::install(&runtime).await?;
-    // Without a display, `kvik:tui` gives its text helpers, and `term.run` throws.
-    kvik::tui::install(&runtime, None).await?;
+    kvik::tui::install(&runtime, kvik::tui::Terminal::Auto).await?;
     kvik::process::set_args(&runtime, args);
     Ok(runtime)
 }

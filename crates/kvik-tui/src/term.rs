@@ -26,7 +26,12 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 /// The frame loop state of one runtime. It holds no JavaScript value, so the natives and the loop can keep a copy.
 #[derive(Debug)]
 pub(crate) struct Frames {
-    display: Option<Arc<Display>>,
+    /// The display. With an automatic terminal, the first `term.run` gives it, and a close takes it.
+    display: RefCell<Option<Arc<Display>>>,
+    /// The first `term.run` opens the terminal of the process.
+    auto: bool,
+    /// The automatic terminal closed, so the frame loop ends.
+    closed: Cell<bool>,
     /// The time of the earliest asked frame.
     deadline: Cell<Option<Instant>>,
     last: Cell<Option<Instant>>,
@@ -53,19 +58,33 @@ struct Functions {
 }
 
 impl Frames {
-    pub(crate) fn new(display: Option<Arc<Display>>) -> Self {
+    pub(crate) fn new(display: Option<Arc<Display>>, auto: bool) -> Self {
         Self {
-            display,
+            display: RefCell::new(display),
+            auto,
+            closed: Cell::new(false),
             deadline: Cell::new(None),
             last: Cell::new(None),
             changed: Notify::new(),
         }
     }
 
-    fn display(&self, ctx: &Ctx<'_>) -> rquickjs::Result<&Arc<Display>> {
+    fn display(&self, ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Display>> {
         self.display
-            .as_ref()
+            .borrow()
+            .clone()
             .ok_or_else(|| throw(ctx, ErrorClass::Error, "the runtime has no terminal display"))
+    }
+
+    pub(crate) fn set_display(&self, display: Arc<Display>) {
+        *self.display.borrow_mut() = Some(display);
+    }
+
+    /// Take the display and end the frame loop.
+    pub(crate) fn close(&self) {
+        self.display.borrow_mut().take();
+        self.closed.set(true);
+        self.changed.notify_one();
     }
 
     /// The time of the next asked frame, no earlier than one interval after the last frame.
@@ -182,8 +201,13 @@ fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
         Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>, event: Function<'js>, draw: Function<'js>| -> rquickjs::Result<_> {
-                held.display(&ctx)?;
                 let handler = kvik_core::native::state::<Handler>(&ctx)?;
+                if held.auto && !handler.is_set() && held.display.borrow().is_none() {
+                    crate::auto::open(&ctx, &held).map_err(|error| {
+                        throw(&ctx, ErrorClass::Error, &format!("the terminal did not open: {error}"))
+                    })?;
+                }
+                held.display(&ctx)?;
                 if handler.is_set() {
                     return Err(throw(&ctx, ErrorClass::TypeError, "term.run runs once in a runtime"));
                 }
@@ -201,7 +225,9 @@ fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
     set(
         "termRequestFrame",
         Function::new(ctx.clone(), move |ctx: Ctx<'js>, delay: f64| -> rquickjs::Result<_> {
-            held.display(&ctx)?;
+            if !held.auto {
+                held.display(&ctx)?;
+            }
             let delay = if delay.is_finite() && delay > 0.0 {
                 delay / 1000.0
             } else {
@@ -347,6 +373,9 @@ pub(crate) async fn drive(
             () = display.arrived.notified() => {}
             () = frames.changed.notified() => {}
             () = sleep_until(due) => {}
+        }
+        if frames.closed.get() {
+            return;
         }
         let Some((event, draw)) = restore(&ctx) else {
             // The inputs wait for `term.run`.
