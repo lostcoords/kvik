@@ -38,6 +38,8 @@ changes. The numbers come from `docs/benchmarks.md`.
 - The app decides its keys. kvik binds no key to suspend: `terminal.suspend()` and `tui.suspend()` exist, and an app
   that wants ctrl+z binds it, as an app returns `tea.Suspend` in Bubble Tea. The fixed `ctrl+c ctrl+c` and `ctrl+z` of
   `boot.ts` go: they are the keys of yuke, and yuke binds them itself.
+- ctrl+c is a key like the others, as in Bubble Tea and ratatui (the user, 2026-12-04). In raw mode the terminal sends
+  no SIGINT, so an app gives its user a way out itself, such as `q` or ctrl+c in `onKey`. kvik binds no quit key.
 
 ## Layers
 
@@ -95,7 +97,7 @@ Changes:
 
 | Change | Why |
 | --- | --- |
-| `Tui.open(options?)` binds no quit key and no suspend key of its own; see "Open decisions" for ctrl+c. | Today `ctrl+c ctrl+c` and `ctrl+z` are fixed. They are the keys of yuke. |
+| `Tui.open(options?)` binds no quit key and no suspend key of its own. | Today `ctrl+c ctrl+c` and `ctrl+z` are fixed. They are the keys of yuke. |
 | `tui.quit(text?)` | Today a program can quit only through the keys or `commands.run("core:quit")`. The quit guards still run. |
 | `tui.focus(view)` before the first layout gives the focus at that layout. | Today it returns `false`, and the keys go nowhere. The benchmark `editor.ts` measured nothing because of it. |
 | Owners and `widgets` (the registry of the widgets of other owners) move to `yuke:tui`. | They are the plugin model of yuke. A program has one owner, so the `<owner>:` prefix is noise. |
@@ -113,6 +115,8 @@ kvik_tui::install(&runtime, kvik_tui::Terminal::None).await?;          // the te
 
 - `Auto` opens the terminal at `Terminal.open()`, and answers quit and suspend itself. It is the loop of yuke's
   `tui.rs`, moved into kvik-tui.
+- SIGTERM and SIGHUP, from `kill` or a closed terminal window, restore the terminal and end the program. kvik-term
+  handles only SIGWINCH and SIGCONT today, so a `kill` leaves the terminal in raw mode.
 - The terminal comes back on each way out. `close` and the end of the program drop the terminal of kvik-term, whose
   `Drop` restores it. `std::process::exit` runs no `Drop`, so `exit` and a fault of `kvik run` call
   `kvik_tui::restore()` first. A panic hook calls it too.
@@ -135,11 +139,3 @@ alternate, the median and the range. Budget: p95 latency below 8 ms at 200×60 f
 4. The owners and the widget registry move to `yuke:tui`, with the change in yuke.
 
 Each step keeps the benchmark numbers or explains a change.
-
-## Open decisions
-
-1. ctrl+c. In raw mode it is a key, not a signal, so an app without a quit key traps the user. Ink and OpenTUI have
-   `exitOnCtrlC`, on by default; Bubble Tea and ratatui leave it to the app. The choice: `exitOnCtrlC` on by default
-   with `false` to take the key, or no default.
-2. With `exitOnCtrlC`: end at once with exit code 130, as a shell interrupt, or restore the terminal and let the
-   program end when its work is done.
