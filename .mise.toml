@@ -17,6 +17,7 @@ run = [
     | grep -v '(/' | awk 'NF { print $1 }' | sort -u | diff -u dependencies.txt - \
     || { echo "The direct dependencies changed. Ask the user to approve each new one, then update dependencies.txt." >&2; exit 1; }''',
   '''! git grep -nE '#\[deprecated|@deprecated' -- crates || { echo "Remove the deprecated item. Break the API instead." >&2; exit 1; }''',
+  "lints/plain-comments.sh",
   "cargo clippy --all-targets --all-features -- -D warnings",
   "RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features",
   { task = "check-crates" },
