@@ -35,6 +35,9 @@ changes. The numbers come from `docs/benchmarks.md`.
 - Web key names: `event.key` is `"ArrowUp"`, `"Escape"`, `"Enter"`, `"F1"`, or the character, with `ctrlKey`,
   `altKey`, `shiftKey`, and `metaKey`. The kitty keyboard protocol adds `superKey`, `hyperKey`, and `"F25"` to `"F35"`.
 - Owners and the widget registry move to `yuke:tui`. Notices and the status bar stay in kvik as shared widgets.
+- The app decides its keys. kvik binds no key to suspend: `terminal.suspend()` and `tui.suspend()` exist, and an app
+  that wants ctrl+z binds it, as an app returns `tea.Suspend` in Bubble Tea. The fixed `ctrl+c ctrl+c` and `ctrl+z` of
+  `boot.ts` go: they are the keys of yuke, and yuke binds them itself.
 
 ## Layers
 
@@ -92,7 +95,7 @@ Changes:
 
 | Change | Why |
 | --- | --- |
-| `Tui.open(options?)` takes `{ quitKeys }`, default `["ctrl+c ctrl+c"]`. | Today the quit keys and the command name `core:quit` are fixed. |
+| `Tui.open(options?)` binds no quit key and no suspend key of its own; see "Open decisions" for ctrl+c. | Today `ctrl+c ctrl+c` and `ctrl+z` are fixed. They are the keys of yuke. |
 | `tui.quit(text?)` | Today a program can quit only through the keys or `commands.run("core:quit")`. The quit guards still run. |
 | `tui.focus(view)` before the first layout gives the focus at that layout. | Today it returns `false`, and the keys go nowhere. The benchmark `editor.ts` measured nothing because of it. |
 | Owners and `widgets` (the registry of the widgets of other owners) move to `yuke:tui`. | They are the plugin model of yuke. A program has one owner, so the `<owner>:` prefix is noise. |
@@ -132,3 +135,11 @@ alternate, the median and the range. Budget: p95 latency below 8 ms at 200×60 f
 4. The owners and the widget registry move to `yuke:tui`, with the change in yuke.
 
 Each step keeps the benchmark numbers or explains a change.
+
+## Open decisions
+
+1. ctrl+c. In raw mode it is a key, not a signal, so an app without a quit key traps the user. Ink and OpenTUI have
+   `exitOnCtrlC`, on by default; Bubble Tea and ratatui leave it to the app. The choice: `exitOnCtrlC` on by default
+   with `false` to take the key, or no default.
+2. With `exitOnCtrlC`: end at once with exit code 130, as a shell interrupt, or restore the terminal and let the
+   program end when its work is done.
