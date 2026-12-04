@@ -180,3 +180,47 @@ code and the output.
 | --- | --- | --- |
 | `console.log("hello")` | 4.3 | 4.0–4.6 |
 | imports `kvik:tui` and `kvik:fs` | 5.6 | 5.0–6.9 |
+
+## kvik, Node, Bun, and Deno
+
+`mise run bench-runtimes` compares the four runtimes on the work of a CLI. It builds a release kvik, pins Node,
+Bun, and Deno with mise, and runs `benchmarks/runtimes/run.ts` on kvik. Each case checks that the four runtimes print
+the same output; hyperfine 2 gives the median of 20 runs (3 warmups) of the wall time, the CPU time, and the peak
+memory. The fetch cases call a local Node server, so the network adds no noise. Bun runs the Node scripts of `fs` and
+`spawn`. The runs work in `target/bench-runtimes`: in the temporary folder of macOS (10,000 entries) Bun reads the
+folders above it, and its start doubles.
+
+### 2026-12-04
+
+kvik 0.1.0-dev (release, `strip = "symbols"`), node v26.10.0, bun 1.4.4, deno 2.9.8, macOS arm64. Wall ms / CPU ms /
+peak MB.
+
+| Case | kvik | Bun | Deno | Node |
+| --- | --- | --- | --- | --- |
+| hello (JS) | 3.2 / 2.7 / 4.5 | 5.0 / 4.2 / 9.3 | 8.4 / 9.8 / 19.1 | 26.9 / 26.5 / 50.1 |
+| hello (TS) | 3.2 / 2.7 / 4.5 | 5.0 / 4.2 / 9.4 | 8.5 / 10.0 / 19.2 | 48.1 / 54.6 / 75.0 |
+| read a 1 MB file x50 | 14.3 / 13.3 / 8.9 | 16.9 / 17.5 / 37.9 | 33.5 / 35.7 / 27.7 | 42.4 / 47.2 / 71.2 |
+| spawn a process x20 | 31.7 / 27.8 / 5.0 | 33.1 / 35.5 / 22.2 | 30.9 / 31.8 / 24.0 | 52.6 / 54.6 / 55.8 |
+| fetch x100 (local HTTP) | 12.5 / 10.2 / 5.5 | 10.4 / 8.1 / 14.1 | 20.3 / 22.7 / 27.9 | 73.1 / 105.1 / 89.3 |
+| JSON 10k objects x20 | 303.1 / 302.2 / 16.5 | 44.8 / 48.2 / 34.5 | 72.8 / 76.2 / 47.9 | 91.8 / 94.0 / 77.1 |
+| CPU mix (fib, strings, Map, sort) | 155.3 / 154.3 / 44.7 | 53.7 / 67.0 / 73.9 | 80.6 / 85.4 / 74.2 | 99.2 / 102.0 / 104.9 |
+
+| Size MB | kvik | Bun | Deno | Node |
+| --- | --- | --- | --- | --- |
+| Runtime binary | 7.1 | 84.6 | 77.8 | 140.1 |
+| Compiled hello | 7.1 | 85.0 | 65.1 | - |
+
+- kvik starts first and with the least memory: 3.2 ms and 4.5 MB for a hello, TypeScript included (warm strip cache).
+- Files, processes, and fetch run in Rust: kvik is on par with Bun, and ahead of Deno and Node. Bun fetches faster.
+- Pure computation is the cost of an interpreter: QuickJS runs JSON and the CPU mix 2 to 7 times slower than the JITs of
+  V8 and JavaScriptCore, with the least memory.
+- A compiled program is 10 times smaller than one of Bun or Deno. A Node single executable copies the 140 MB binary
+  (not measured).
+
+### Release profile (2026-12-04)
+
+`opt-level = "s"` gives a 5.3 MB binary, but QuickJS then runs JavaScript 11% slower (CPU mix 163 ms against 147 ms).
+With QuickJS (`rquickjs-sys`, C) kept at `opt-level = 3`, the binary is 5.6 MB at the full JavaScript speed, but the
+Rust layout of `kvik:tui` is 20 to 35% slower (canvas draw 1.73 to 2.12 ms, render 0.16 to 0.22 ms, at 200x60). Fat
+LTO optimizes all Rust code at one level, so an `opt-level` for the dependencies alone does not hold (7.7 MB). Speed
+comes first, so the profile only strips the symbols: 8.4 MB to 7.4 MB, at no cost.

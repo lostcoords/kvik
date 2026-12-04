@@ -37,3 +37,10 @@ run = [
 [tasks.test-defaults]
 description = "Test the umbrella crate kvik with only its default features"
 run = "cargo test --package kvik"
+
+[tasks.bench-runtimes]
+description = "Compare kvik with Node, Bun, and Deno: start, files, processes, fetch, computation, and size (needs hyperfine 2)"
+run = [
+  "cargo build --release -p kvik-cli",
+  "KVIK=$PWD/target/release/kvik mise exec node@26.10.0 bun@1.4.4 deno@2.9.8 -- target/release/kvik run benchmarks/runtimes/run.ts",
+]
