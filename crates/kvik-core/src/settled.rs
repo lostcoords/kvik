@@ -1,5 +1,4 @@
-//! The wait until the runtime of the thread is settled, for tests. The native `testWaitForSettled` gives it to
-//! JavaScript.
+//! The wait until the runtime of the thread is settled, for tests.
 
 use std::cell::Cell;
 use std::time::Duration;
@@ -37,18 +36,4 @@ pub async fn wait_for_settled() {
     WAITS.set(WAITS.get() + 1);
     let _wait = Wait;
     tokio::time::sleep(Duration::from_millis(1)).await;
-}
-
-/// Add `testWaitForSettled` to `object`, the export object of the general native module.
-pub(crate) fn add<'js>(ctx: &rquickjs::Ctx<'js>, object: &rquickjs::Object<'js>) -> rquickjs::Result<()> {
-    object.set(
-        "testWaitForSettled",
-        rquickjs::Function::new(
-            ctx.clone(),
-            rquickjs::prelude::Async(|| async {
-                wait_for_settled().await;
-                rquickjs::Result::Ok(())
-            }),
-        )?,
-    )
 }

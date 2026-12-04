@@ -14,6 +14,6 @@ export function failureOf(error: unknown): string {
 }
 
 /** The stack of the thrown `error`, or `undefined` for a value with no stack. */
-export function stackOf(error: unknown): string | undefined {
+function stackOf(error: unknown): string | undefined {
   return error instanceof Error ? error.stack : undefined;
 }

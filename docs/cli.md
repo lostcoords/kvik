@@ -74,11 +74,12 @@ it reads `env` and `Command` now, and from `import.meta`.
 | Name | Shape | As in |
 | --- | --- | --- |
 | `args` | `readonly string[]`: the arguments after `<file>`, or all the arguments of a compiled program | `Deno.args` |
-| `exit(code?)` | `(code?: number) => never`: end the process now. The default code is `exitCode`. | `Deno.exit` |
-| `exitCode` | the exit code at the normal end, 0 by default. A set of a value that is not a number throws a `TypeError`. | `Deno.exitCode` |
+| `exit(code?)` | `(code?: number) => never`: end the process now. The default code is `exitCode`. A code that `exitCode` refuses throws too. | `Deno.exit` |
+| `exitCode` | the exit code at the normal end, 0 by default. A set of a value that is not a number throws a `TypeError`, and a set of NaN, a fraction, or a number outside an `i32` throws a `RangeError`. | `Deno.exitCode` |
 | `import.meta.main` | `true` in the module that `kvik run` or a compiled program starts | `import.meta.main` |
 
-`import.meta.url`, `import.meta.filename`, and `import.meta.dirname` exist for a file module.
+`import.meta.url`, `import.meta.filename`, and `import.meta.dirname` exist for a file module. A built-in module has only
+`import.meta.url` (its `kvik:` name) and `import.meta.main`, which is `false`.
 
 `exit` does not send the `unload` event that `Deno.exit` sends, because kvik has no `unload` event yet.
 

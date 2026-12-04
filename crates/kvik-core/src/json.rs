@@ -4,16 +4,6 @@ use rquickjs::{Ctx, FromJs, IntoJs, Value};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-/// The JSON text of a value, which crosses to JavaScript as the parsed value.
-#[derive(Debug)]
-pub struct JsonText(pub String);
-
-impl<'js> IntoJs<'js> for JsonText {
-    fn into_js(self, ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
-        ctx.json_parse(self.0)
-    }
-}
-
 /// A value that crosses to JavaScript and back as its serde JSON.
 #[derive(Debug)]
 pub struct Json<T>(pub T);

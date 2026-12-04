@@ -72,7 +72,7 @@ impl<'js> Operation<'js> {
 pub const GENERAL: &str = "kvik:internal/native";
 
 /// The general native groups.
-pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[console::add, crate::settled::add];
+pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[console::add];
 
 /// The export object of each native module, by the name of the module.
 pub(crate) type NativeExports<'js> = RefCell<HashMap<String, Object<'js>>>;

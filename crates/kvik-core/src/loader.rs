@@ -187,8 +187,8 @@ fn normal(path: &Path) -> PathBuf {
 }
 
 /// Load a native module, the bytecode of a built-in module, a `.ts` file through the strip cache, or a `.js` file as
-/// it is. A bytecode module gets its built-in name as `import.meta.url`. A file module gets its `file:` URL, its
-/// `filename`, its `dirname`, and `main`.
+/// it is. A bytecode module gets its built-in name as `import.meta.url`, and `main` is `false`. A file module gets its
+/// `file:` URL, its `filename`, its `dirname`, and `main`.
 #[derive(Debug)]
 pub(crate) struct ModuleLoader {
     modules: Rc<RefCell<Modules>>,
@@ -213,7 +213,9 @@ impl Loader for ModuleLoader {
             Some(Source::Native) => return Module::declare_def::<native::Native, _>(ctx.clone(), name),
             Some(Source::Bytecode(bytes)) => {
                 let module = load_bytecode(ctx, bytes)?;
-                module.meta()?.set("url", name)?;
+                let meta = module.meta()?;
+                meta.set("url", name)?;
+                meta.set("main", false)?;
                 return Ok(module);
             }
             None => {}

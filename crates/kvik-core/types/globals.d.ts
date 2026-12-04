@@ -2,12 +2,12 @@
 interface ImportMeta {
   /** The `file:` URL of the module, or its built-in name, such as `kvik:fs`. */
   readonly url: string;
-  /** The absolute path of the module file. A built-in module has none. */
-  readonly filename: string | undefined;
-  /** The absolute folder of the module file. A built-in module has none. */
-  readonly dirname: string | undefined;
-  /** `true` in the main module of the program, as in Deno: the file of `kvik run`. A built-in module has none. */
-  readonly main: boolean | undefined;
+  /** The absolute path of the module file. A built-in module has none, as a remote module has none in Deno. */
+  readonly filename?: string;
+  /** The absolute folder of the module file. A built-in module has none, as a remote module has none in Deno. */
+  readonly dirname?: string;
+  /** `true` in the main module of the program, as in Deno: the file of `kvik run`. */
+  readonly main: boolean;
 }
 
 /** Run `callback` once after `delay` milliseconds with `args`. A missing, negative, or not finite delay is 0. */
