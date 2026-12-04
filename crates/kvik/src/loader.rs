@@ -54,8 +54,6 @@ const LEFT_OUT: &[&str] = &[
     "kvik:internal/headers",
     #[cfg(not(feature = "fetch"))]
     "kvik:internal/web-fetch",
-    #[cfg(not(feature = "fs"))]
-    "kvik:fs",
     #[cfg(not(feature = "net"))]
     "kvik:net",
     #[cfg(not(feature = "net"))]

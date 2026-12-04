@@ -7,13 +7,11 @@ import type * as Fetch from "../modules/internal/fetch.ts";
 import type * as HeadersModule from "../modules/internal/headers.ts";
 import type * as Streams from "../modules/internal/streams.ts";
 import type * as Url from "../modules/internal/url.ts";
-import type * as Fs from "../modules/runtime/fs.ts";
 import type * as Net from "../modules/runtime/net.ts";
 import type * as Process from "../modules/runtime/process.ts";
 import type { Conforms } from "./conforms.ts";
 import { check } from "./equal.ts";
 
-check<Conforms<typeof Fs, typeof import("kvik:fs")>>();
 check<Conforms<typeof Net, typeof import("kvik:net")>>();
 check<Conforms<typeof Process, typeof import("kvik:process")>>();
 

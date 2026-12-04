@@ -13,7 +13,6 @@ async fn each_feature_gives_its_modules_and_its_globals_only_in_a_build_with_it(
     .unwrap();
 
     for (name, built) in [
-        ("kvik:fs", cfg!(feature = "fs")),
         ("kvik:net", cfg!(feature = "net")),
         ("kvik:process", cfg!(feature = "process")),
     ] {

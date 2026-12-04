@@ -1,11 +1,18 @@
-//! The test folders of the unit tests.
+//! The test helpers of kvik and of the crates that extend it: a test folder, a runtime with its own cache, and the
+//! check of a native module against its declaration.
+
+#![expect(clippy::panic, clippy::unwrap_used, reason = "a test helper fails by panicking")]
+
+use std::path::PathBuf;
+
+use crate::{Options, Runtime};
 
 /// A new empty folder for the test `name`, below the temporary folder. A second call removes the old contents.
 ///
 /// # Panics
 ///
 /// Panics when the folder cannot be removed, made, or canonicalized.
-pub(crate) fn folder(name: &str) -> std::path::PathBuf {
+pub fn folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir()
         .join(format!("kvik-tests-{}", std::process::id()))
         .join(name);
@@ -19,4 +26,38 @@ pub(crate) fn folder(name: &str) -> std::path::PathBuf {
     folder
         .canonicalize()
         .unwrap_or_else(|error| panic!("cannot canonicalize test folder {}: {error}", folder.display()))
+}
+
+/// A runtime whose strip cache is in the test folder of `name`.
+///
+/// # Panics
+///
+/// Panics when the folder or the runtime cannot start.
+pub async fn runtime(name: &str) -> Runtime {
+    Runtime::new_with(Options {
+        cache: Some(folder(name)),
+        ..Options::default()
+    })
+    .await
+    .unwrap()
+}
+
+/// Check that the native module `module` of `runtime` exports the functions and the classes that its block in
+/// `declarations` declares, and no others.
+///
+/// # Panics
+///
+/// Panics when the declaration has no names, or when the two lists differ.
+pub async fn assert_native_declaration(runtime: &Runtime, module: &'static str, declarations: &str) {
+    let exported = runtime
+        .with(async move |ctx: rquickjs::Ctx<'_>| {
+            let mut names = crate::native::names(&ctx, module).unwrap();
+            names.sort_unstable();
+            Ok(names)
+        })
+        .await
+        .unwrap();
+    let declared = kvik_build::declared_names(declarations, module);
+    assert_ne!(declared, Vec::<String>::new(), "{module} declares no names");
+    assert_eq!(exported, declared, "{module}");
 }

@@ -1,4 +1,4 @@
-//! The file operations of the native module for `kvik:fs`. Each one runs on a blocking thread of tokio and answers
+//! The file operations of `kvik:internal/fs/native`, the native module of `kvik:fs`. Each one runs on a blocking thread of tokio and answers
 //! `{ promise, cancel }`. `cancel` asks the operation to stop at its next check: before the work, between chunks of
 //! 1 MiB, and before the rename of an atomic write. A failure rejects with a record `{ code, message, path,
 //! destination }`, and a stop with `{ cancelled: true }`. `kvik:fs` turns each record into its public value.
@@ -14,16 +14,17 @@ use rquickjs::{Ctx, Function, IntoJs, Object, TypedArray, Value};
 use rustix::io::Errno;
 use tokio_util::sync::CancellationToken;
 
-use super::{Operation, cancelled, reject};
-use crate::bytes::Bytes;
-use crate::error::{ErrorClass, throw};
+use kvik::bytes::Bytes;
+use kvik::error::{ErrorClass, throw};
+use kvik::native::{Operation, cancelled, reject};
+
 use crate::file::{check_kind, describe};
 
 /// The bytes of one chunk of a read or a write. A stop takes effect between two chunks.
 const CHUNK: usize = 1 << 20;
 
 /// Add the file operations to `object`, the export object of the native module.
-pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
+pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
     // Each closure owns the arguments that rquickjs gives, and each operation borrows them.
     let functions: [(&str, Function<'js>); 8] = [
         (
@@ -187,7 +188,7 @@ fn write_file<'js>(
     // A copy at the call, so a later change of the bytes does not reach the file.
     let bytes = match data.as_string() {
         Some(text) => text.to_string()?.into_bytes(),
-        None => crate::bytes::copy(&TypedArray::<u8>::from_value(data.clone())?)?,
+        None => kvik::bytes::copy(&TypedArray::<u8>::from_value(data.clone())?)?,
     };
     operation(ctx, move |stop| write(&path, &bytes, placement, creation, mode, stop))
 }
@@ -569,7 +570,7 @@ mod tests {
 
     #[test]
     fn a_read_across_chunks_gives_its_range_and_a_stop_ends_it() {
-        let folder = crate::testing::folder("a_read_across_chunks_gives_its_range_and_a_stop_ends_it");
+        let folder = kvik::testing::folder("a_read_across_chunks_gives_its_range_and_a_stop_ends_it");
         let path = folder.join("big.bin");
         let content: Vec<u8> = (0..=250).cycle().take(2 * CHUNK + 3).collect();
         fs::write(&path, &content).unwrap();
@@ -587,7 +588,7 @@ mod tests {
 
     #[test]
     fn a_stop_during_an_atomic_write_leaves_the_old_file_and_no_temporary_file() {
-        let folder = crate::testing::folder("a_stop_during_an_atomic_write_leaves_the_old_file_and_no_temporary_file");
+        let folder = kvik::testing::folder("a_stop_during_an_atomic_write_leaves_the_old_file_and_no_temporary_file");
         let path = folder.join("big.bin");
         fs::write(&path, "old").unwrap();
         let bytes = vec![0; 64 * CHUNK];

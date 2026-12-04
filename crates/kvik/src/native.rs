@@ -4,8 +4,6 @@
 
 mod console;
 mod encoding;
-#[cfg(feature = "fs")]
-mod fs;
 #[cfg(feature = "fetch")]
 mod http;
 #[cfg(feature = "net")]
@@ -83,8 +81,6 @@ pub const GENERAL: &str = "kvik:internal/native";
 
 /// The general native groups of the features of this build.
 pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[
-    #[cfg(feature = "fs")]
-    fs::add,
     #[cfg(feature = "fetch")]
     http::add,
     #[cfg(feature = "process")]

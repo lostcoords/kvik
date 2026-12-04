@@ -694,6 +694,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kvik-fs"
+version = "0.1.0-dev"
+dependencies = [
+ "kvik",
+ "kvik-build",
+ "rquickjs",
+ "rustix",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "kvik-http"
 version = "0.1.0-dev"
 dependencies = [

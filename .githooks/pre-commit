@@ -4,5 +4,6 @@ set -e
 cd "$(git rev-parse --show-toplevel)"
 mise exec -- cargo fmt --all -- --check
 mise exec -- biome ci --error-on-warnings
-mise exec -- tsc -p crates/kvik/tsconfig.json
-mise exec -- tsc -p crates/kvik-tui/tsconfig.json
+for config in crates/*/tsconfig.json; do
+  mise exec -- tsc -p "$config"
+done

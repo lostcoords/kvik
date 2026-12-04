@@ -13,7 +13,6 @@
 //! The Cargo features select the optional parts. A build without a part does not serve its modules, so an import of
 //! one fails with its name.
 //! - `fetch` (default): the globals `fetch`, `Headers`, `Request`, and `Response`.
-//! - `fs`: the module `kvik:fs`.
 //! - `net`: the module `kvik:net`, Unix sockets.
 //! - `process`: the module `kvik:process` and `kvik::programs`.
 
@@ -26,7 +25,6 @@ mod baked {
 extern crate self as kvik;
 pub mod bytes;
 pub mod error;
-pub mod file;
 pub mod json;
 mod loader;
 pub mod native;
@@ -35,8 +33,8 @@ pub mod programs;
 mod runtime;
 mod settled;
 mod strip;
-#[cfg(test)]
-mod testing;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod timers;
 
 pub use error::{Error, Level, ScriptError};

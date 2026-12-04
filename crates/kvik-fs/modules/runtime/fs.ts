@@ -19,8 +19,8 @@ import {
   fsRename,
   fsStat,
   fsWriteFile,
-  type Operation,
-} from "kvik:internal/native";
+} from "kvik:internal/fs/native";
+import type { Operation } from "kvik:internal/native";
 import { usvString } from "kvik:internal/webidl";
 
 export class FileSystemError extends Error {
