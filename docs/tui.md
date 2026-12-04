@@ -142,7 +142,7 @@ alternate, the median and the range. Budget: p95 latency below 8 ms at 200×60 f
 
 Each step keeps the benchmark numbers or explains a change.
 
-## Proposal: the two layers (for review)
+## The two layers
 
 The user's plan: a terminal layer that anyone builds on, as ratatui's `Terminal`, `Frame`, and `Buffer`; and helpers
 that make TUIs easy to build and alike, as ratatui's widgets and layout, and Bubbles and Lip Gloss of Bubble Tea.
@@ -186,27 +186,35 @@ help.draw(canvas, footer, keys);
 | Markdown | `Markdown` | Keep | |
 | Fuzzy picker | `Picker`, `fuzzyMatch` | Keep | Bubbles `list` with a filter |
 | Spinner, progress | `spinner` | `Spinner`, and a new `Progress` | Bubbles `spinner`, `progress` |
-| Dialogs | `dialog`, `select`, `prompt`, `confirm` | Keep | |
+| Dialogs | `dialog`, `select`, `prompt`, `confirm` | `Dialog`, a widget that draws over the screen. The promise helpers stay in yuke. | ratatui popup: `Clear`, `Block` |
 | Toast, status bar | `notices`, `status` | `Toast`, `StatusBar` | |
 | Key bindings and help | `commands`, `keys` with owners | `KeyMap`: bindings with help text, sequences, and `handle(event)`; `Help` draws them | Bubbles `key`, `help` |
 | Themes | `styles`, themes, palette groups | Named styles that each widget reads, light and dark | Lip Gloss adaptive colors |
 
 ### Move to yuke
 
-Owners and the `<owner>:` names, the widget registry (no use in yuke modules), the quit guards, the snapshot of a
-reload, `askHost` and host values, and the cross-owner run of a command.
+The view tree and focus path, mounts, owners and the `<owner>:` names, the widget registry (no use in yuke modules),
+the quit guards, the snapshot of a reload, `askHost` and host values, the cross-owner run of a command, and the
+promise dialogs `select`, `prompt`, and `confirm`.
 
 ### Remove
 
 `addInputHandler`, `addFocusListener`, and `setTitle` of `Tui` have no use in yuke modules: the program has `onKey`,
 and the title is on `Terminal`. In a dialog, ctrl+c acts as esc (`core.ts`): a key that kvik chooses, so it goes.
 
-### The open question: who routes the keys
+### Who routes the keys
 
-Today `Tui` keeps a tree of views: `setMain`, `overlay`, `dialog`, focus. It routes each key along the focus path, and
-it draws each view. yuke's plugins need that: each one mounts views and dialogs with no knowledge of the others.
-ratatui and Bubble Tea have no such tree: the program draws each widget into its area and routes the keys itself.
+Decided (the user, 2026-12-04): kvik gives a general API for TUIs, and yuke stays the specific one. yuke is a coding
+agent that its users hack, so its plugin model is not what a TUI usually needs. The rule: code of yuke that stays
+general moves to kvik; the rest stays in yuke.
 
-1. ratatui and Bubbles only: the program draws and routes. `Tui` and its tree move to yuke.
-2. Both: the widgets work alone, as in 1; a `Tui` on top keeps the view tree, focus, overlays, and dialogs for a
-   program with many parts, such as yuke.
+- The program draws each widget into its area and routes the keys to the part that has the focus, as in ratatui and
+  Bubble Tea. kvik has no tree of views, no mounts, and no owners.
+- The view tree of today's `Tui` (`setMain`, `wrapRoot`, `overlay`, the focus path, mounts, owners, the cross-owner
+  commands and widgets, quit guards, snapshots) stays in yuke as `yuke:tui`.
+- General widgets of yuke come to kvik as layer 2: the editor (`TextInput`, `TextArea`), `TextView`, `Markdown`,
+  `Picker`, `Spinner`, and the toast and the status bar. Each one draws into an area from its state and takes the
+  keys that the program gives it.
+- A dialog is a widget that draws over the screen, as a ratatui popup (`Clear` and `Block`); while it shows, the
+  program gives it the keys. The promise helpers `select`, `prompt`, and `confirm` need the view tree, so they stay in
+  yuke until a general shape shows up.
