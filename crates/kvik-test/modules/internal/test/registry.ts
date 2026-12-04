@@ -1,72 +1,133 @@
 /**
- * The tests of one test file. `test` of `kvik:test` adds each test here, and the runner of `kvik test` lists them and
- * runs them one by one, as the runner of `deno test` does.
+ * The tests of one test file. `test` of `kvik:test` adds each test here, and the runner of `kvik test` plans them and
+ * runs them one by one, as the runner of `deno test` does. It sees each step of a test through the functions of `bind`.
  */
 
 import type { TestContext, TestDefinition, TestStepDefinition } from "kvik:test";
 
-/** A function of a test, a step, or a hook. */
+/** A function of a test or a step. */
 type Body = (t: TestContext) => void | Promise<void>;
 
-/** A registered test, with the place of its registration. */
-interface Entry {
-  readonly name: string;
-  readonly fn: Body;
-  readonly ignore: boolean;
-  readonly only: boolean;
-  readonly timeout: number;
-  readonly location: string | undefined;
-}
+/** A function of a hook. */
+export type Hook = () => void | Promise<void>;
 
-/** What the runner needs to know of a test before its run. */
-export interface Description {
+/** A registered test, with its index and the place of its registration. */
+interface Entry extends TestDefinition {
   readonly index: number;
-  readonly name: string;
-  readonly ignore: boolean;
-  readonly only: boolean;
-  readonly timeout: number;
-  readonly location: string | undefined;
+  readonly location: string;
 }
 
-/** The result of a step, in the order of its start. A step of a step follows it, with a greater depth. */
-export interface StepOutcome {
-  readonly depth: number;
-  readonly name: string;
-  result: "ok" | "failed" | "ignored";
-  milliseconds: number;
-  error: unknown;
-  readonly location: string | undefined;
+/** The throw of a test, a step, or a hook. `error` is the thrown value, and it can be `undefined`. */
+interface Failure {
+  readonly error: unknown;
 }
 
-/** The result of a test: its failure, or `undefined`, and its steps. */
+/** How the run of a test or a hook ended: its failure, and the count of its failed steps. */
 export interface Outcome {
-  readonly failed: { readonly error: unknown } | undefined;
+  readonly failure: Failure | undefined;
   readonly failedSteps: number;
-  readonly steps: StepOutcome[];
+}
+
+/** The tests that the filter and `only` leave. */
+export interface Plan {
+  /** The count of the registered tests. */
+  readonly total: number;
+  /** Whether a test has `only`. */
+  readonly usedOnly: boolean;
+  readonly tests: readonly Entry[];
+}
+
+/** What the runner gave: the origin of the file, and the functions that tell the start and the end of a step. */
+interface Host {
+  readonly origin: string;
+  readonly started: (name: string, location: string) => void;
+  readonly finished: (
+    result: "ok" | "failed" | "ignored",
+    milliseconds: number,
+    failedSteps: number,
+    failure: Failure | undefined,
+  ) => void;
 }
 
 const entries: Entry[] = [];
-const hooks = {
-  beforeAll: [] as (() => void | Promise<void>)[],
-  beforeEach: [] as (() => void | Promise<void>)[],
-  afterEach: [] as (() => void | Promise<void>)[],
-  afterAll: [] as (() => void | Promise<void>)[],
-};
-/** The run of the `beforeAll` hooks, which the first test starts. */
-let started: Promise<{ readonly error: unknown } | undefined> | undefined;
+const hooks = { beforeAll: [] as Hook[], beforeEach: [] as Hook[], afterEach: [] as Hook[], afterAll: [] as Hook[] };
+let host: Host = { origin: "", started: () => {}, finished: () => {} };
 
 /**
- * The place of the caller of `test`: the first frame of the stack in a file, as `path:line:column`.
+ * The place of the caller of `test` or `step`: the first frame of the stack in a file, as `path:line:column`.
  *
- * @returns The place, or `undefined` when the stack names no file.
+ * @returns The place, or `unknown` when the stack names no file.
  */
-function callerLocation(): string | undefined {
-  const stack = new Error().stack ?? "";
-  for (const line of stack.split("\n")) {
+function callerLocation(): string {
+  for (const line of (new Error().stack ?? "").split("\n")) {
     const match = /\((\/[^)]+:\d+:\d+)\)$/.exec(line) ?? /at (\/\S+:\d+:\d+)$/.exec(line);
-    if (match !== null) return match[1];
+    if (match?.[1] !== undefined) return match[1];
   }
-  return undefined;
+  return "unknown";
+}
+
+/**
+ * The step of the arguments of `step`, as `t.step` of Deno reads them.
+ *
+ * @param first A definition, a name, or a function.
+ * @param second The function, after a name.
+ * @returns The definition.
+ */
+function stepOf(first: TestStepDefinition | string | Body, second: Body | undefined): TestStepDefinition {
+  if (typeof first === "string") {
+    if (typeof second !== "function") throw new TypeError("Expected function for second argument");
+    return { name: first, fn: second };
+  }
+  if (typeof first !== "function") return first;
+  if (first.name === "") throw new TypeError("The step function must have a name");
+  return { name: first.name, fn: first };
+}
+
+/** The context of a test or a step. */
+class Context implements TestContext {
+  readonly name: string;
+  readonly origin = host.origin;
+  readonly parent?: Context;
+  /** The count of the steps of this context that failed. */
+  failedSteps = 0;
+
+  constructor(name: string, parent?: Context) {
+    this.name = name;
+    if (parent !== undefined) this.parent = parent;
+  }
+
+  async step(first: TestStepDefinition | string | Body, second?: Body): Promise<boolean> {
+    const definition = stepOf(first, second);
+    host.started(definition.name, callerLocation());
+    if (definition.ignore === true) {
+      host.finished("ignored", 0, 0, undefined);
+      return false;
+    }
+    const context = new Context(definition.name, this);
+    const start = Date.now();
+    let failure: Failure | undefined;
+    try {
+      await definition.fn(context);
+    } catch (error) {
+      failure = { error };
+    }
+    // A step fails when its function throws, and when one of its steps failed.
+    const failed = failure !== undefined || context.failedSteps > 0;
+    host.finished(failed ? "failed" : "ok", Date.now() - start, context.failedSteps, failure);
+    if (failed) this.failedSteps += 1;
+    return !failed;
+  }
+}
+
+/**
+ * Give the runner the origin of the file and the functions that tell the steps, before the first run of a test.
+ *
+ * @param origin The URL of the file.
+ * @param started Called when a step starts.
+ * @param finished Called when a step ends.
+ */
+export function bind(origin: string, started: Host["started"], finished: Host["finished"]): void {
+  host = { origin, started, finished };
 }
 
 /**
@@ -75,14 +136,7 @@ function callerLocation(): string | undefined {
  * @param definition The test, as `kvik:test` normalized it.
  */
 export function register(definition: TestDefinition): void {
-  entries.push({
-    name: definition.name,
-    fn: definition.fn,
-    ignore: definition.ignore ?? false,
-    only: definition.only ?? false,
-    timeout: definition.timeout ?? 0,
-    location: callerLocation(),
-  });
+  entries.push({ ...definition, index: entries.length, location: callerLocation() });
 }
 
 /**
@@ -91,52 +145,52 @@ export function register(definition: TestDefinition): void {
  * @param kind When the hook runs.
  * @param fn The hook.
  */
-export function addHook(kind: keyof typeof hooks, fn: () => void | Promise<void>): void {
+export function addHook(kind: keyof typeof hooks, fn: Hook): void {
   hooks[kind].push(fn);
 }
 
 /**
- * The tests whose name matches `filter`: a text that the name contains, or a regular expression in slashes.
+ * The test of `filter`, as `--filter` of Deno reads it: a text that the name contains, or a regular expression in
+ * slashes. An expression that does not compile matches no name.
  *
- * @param filter The filter of `--filter`, or `undefined` for each test.
- * @returns The description of each test that matches.
+ * @param filter The filter, or `undefined` for each name.
+ * @returns Whether a name matches.
  */
-export function descriptions(filter: string | undefined): Description[] {
-  let matches = (_name: string): boolean => true;
-  if (filter !== undefined) {
-    const pattern = /^\/(.*)\/$/.exec(filter);
-    if (pattern?.[1] !== undefined) {
-      const expression = new RegExp(pattern[1]);
-      matches = (name) => expression.test(name);
-    } else {
-      matches = (name) => name.includes(filter);
-    }
+function matcher(filter: string | undefined): (name: string) => boolean {
+  if (filter === undefined) return () => true;
+  if (!filter.startsWith("/") || !filter.endsWith("/")) return (name) => name.includes(filter);
+  try {
+    const expression = new RegExp(filter.replace(/^\/+|\/+$/g, ""));
+    return (name) => expression.test(name);
+  } catch {
+    return () => false;
   }
-  return entries.flatMap((entry, index): Description[] =>
-    matches(entry.name)
-      ? [
-          {
-            index,
-            name: entry.name,
-            ignore: entry.ignore,
-            only: entry.only,
-            timeout: entry.timeout,
-            location: entry.location,
-          },
-        ]
-      : [],
-  );
 }
 
 /**
- * Run the hooks `list`, and give the error of the first one that throws.
+ * The tests to run: the tests that `filter` keeps, and then, when one of them has `only`, the tests with `only`.
  *
- * @param list The hooks, in their order.
- * @returns The error, or `undefined`.
+ * @param filter The filter of `--filter`, or `undefined` for each test.
+ * @returns The plan.
  */
-async function runHooks(
-  list: readonly (() => void | Promise<void>)[],
-): Promise<{ readonly error: unknown } | undefined> {
+export function plan(filter: string | undefined): Plan {
+  const matches = matcher(filter);
+  const selected = entries.filter((entry) => matches(entry.name));
+  const usedOnly = selected.some((entry) => entry.only === true);
+  return {
+    total: entries.length,
+    usedOnly,
+    tests: usedOnly ? selected.filter((entry) => entry.only === true) : selected,
+  };
+}
+
+/**
+ * Run the hooks `list` in order, until one throws.
+ *
+ * @param list The hooks.
+ * @returns The failure of the first hook that throws, or `undefined`.
+ */
+async function runHooks(list: readonly Hook[]): Promise<Failure | undefined> {
   for (const hook of list) {
     try {
       await hook();
@@ -147,104 +201,46 @@ async function runHooks(
   return undefined;
 }
 
-/** The steps of the running test, and the count of the failed steps at its top. */
-interface StepRecord {
-  readonly steps: StepOutcome[];
-  failedSteps: number;
-}
-
 /**
- * The context of a test or a step.
+ * Run the `beforeAll` hooks, after the plan.
  *
- * @param name The name of the test or the step.
- * @param origin The URL of the file.
- * @param parent The context of the parent, or `undefined` for a test.
- * @param depth The depth of the steps of this context.
- * @param record Where the steps go.
- * @returns The context.
+ * @returns The outcome of the hooks.
  */
-function context(
-  name: string,
-  origin: string,
-  parent: TestContext | undefined,
-  depth: number,
-  record: StepRecord,
-): TestContext {
-  const self: TestContext = {
-    name,
-    origin,
-    ...(parent === undefined ? {} : { parent }),
-    async step(first: TestStepDefinition | string | Body, second?: Body): Promise<boolean> {
-      const definition: TestStepDefinition =
-        typeof first === "string"
-          ? { name: first, fn: second as Body }
-          : typeof first === "function"
-            ? { name: first.name, fn: first }
-            : first;
-      const step: StepOutcome = {
-        depth,
-        name: definition.name,
-        result: "ignored",
-        milliseconds: 0,
-        error: undefined,
-        location: callerLocation(),
-      };
-      record.steps.push(step);
-      if (definition.ignore === true) return false;
-      const start = Date.now();
-      const before = record.steps.length;
-      try {
-        await definition.fn(context(definition.name, origin, self, depth + 1, record));
-        step.result = "ok";
-      } catch (error) {
-        step.result = "failed";
-        step.error = error;
-      }
-      // A failed step of this step fails this step too.
-      if (record.steps.slice(before).some((child) => child.depth === depth + 1 && child.result === "failed")) {
-        step.result = "failed";
-      }
-      step.milliseconds = Date.now() - start;
-      if (step.result === "failed" && depth === 1) record.failedSteps += 1;
-      return step.result === "ok";
-    },
-  } as TestContext;
-  return self;
-}
-
-/**
- * Run the test at `index`: the `beforeAll` hooks before the first test, the `beforeEach` hooks, the test, and the
- * `afterEach` hooks in reverse order. The promise never rejects, so a failure is no fault of the runtime.
- *
- * @param index The index of the test.
- * @param origin The URL of the file.
- * @returns The outcome of the test.
- */
-export async function run(index: number, origin: string): Promise<Outcome> {
-  const entry = entries[index];
-  const record: StepRecord = { steps: [], failedSteps: 0 };
-  if (entry === undefined) {
-    return { failed: { error: new Error(`no test has the index ${index}`) }, failedSteps: 0, steps: [] };
-  }
-  started ??= runHooks(hooks.beforeAll);
-  let failed = (await started) ?? (await runHooks(hooks.beforeEach));
-  if (failed === undefined) {
-    try {
-      await entry.fn(context(entry.name, origin, undefined, 1, record));
-    } catch (error) {
-      failed = { error };
-    }
-  }
-  const after = await runHooks(hooks.afterEach.toReversed());
-  failed ??= after;
-  return { failed, failedSteps: record.failedSteps, steps: record.steps };
+export async function beforeAll(): Promise<Outcome> {
+  return { failure: await runHooks(hooks.beforeAll), failedSteps: 0 };
 }
 
 /**
  * Run the `afterAll` hooks in reverse order, after the last test.
  *
- * @returns The error of the first hook that throws, or `undefined`.
+ * @returns The outcome of the hooks.
  */
-export async function finish(): Promise<{ readonly error: unknown } | undefined> {
-  return started === undefined ? undefined : await runHooks(hooks.afterAll.toReversed());
+export async function afterAll(): Promise<Outcome> {
+  return { failure: await runHooks(hooks.afterAll.toReversed()), failedSteps: 0 };
+}
+
+/**
+ * Run the test at `index`: the `beforeEach` hooks, the test, and the `afterEach` hooks in reverse order. A `beforeEach`
+ * hook that throws fails the test, and the `afterEach` hooks run still. An `afterEach` hook that throws fails a test
+ * that passed. The promise never rejects for a throw of the test, so a failure is no fault of the runtime.
+ *
+ * @param index The index of the test.
+ * @returns The outcome of the test.
+ */
+export async function run(index: number): Promise<Outcome> {
+  const entry = entries[index];
+  if (entry === undefined) throw new RangeError(`no test has the index ${index}`);
+  const context = new Context(entry.name);
+  const before = await runHooks(hooks.beforeEach);
+  let failure = before;
+  if (failure === undefined) {
+    try {
+      await entry.fn(context);
+    } catch (error) {
+      failure = { error };
+    }
+  }
+  const after = await runHooks(hooks.afterEach.toReversed());
+  if (before === undefined && failure === undefined && context.failedSteps === 0) failure = after;
+  return { failure, failedSteps: context.failedSteps };
 }

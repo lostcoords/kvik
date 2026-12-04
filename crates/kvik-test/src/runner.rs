@@ -9,8 +9,8 @@ use std::time::{Duration, Instant};
 
 use kvik_core::error::caught;
 use kvik_core::{Error, Runtime, ScriptError};
-use rquickjs::function::This;
-use rquickjs::{Ctx, Function, Module, Object, Promise, Value};
+use rquickjs::function::{IntoArgs, This};
+use rquickjs::{Ctx, FromJs, Function, Module, Object, Promise, Value};
 use tokio::sync::oneshot;
 
 /// The internal module that holds the tests of a file.
@@ -24,7 +24,7 @@ const EXTENSIONS: [&str; 4] = ["ts", "mts", "js", "mjs"];
 pub struct Options {
     /// Run only the tests whose name contains this text, or matches it as a regular expression in slashes.
     pub filter: Option<String>,
-    /// Stop after the first failure.
+    /// Stop after the first failed test.
     pub fail_fast: bool,
 }
 
@@ -43,13 +43,16 @@ pub struct Summary {
     pub passed_steps: usize,
     /// The steps that failed.
     pub failed_steps: usize,
+    /// The steps with `ignore`.
+    pub ignored_steps: usize,
     /// A test had `only`. Such a run fails, as in Deno.
     pub used_only: bool,
 }
 
 /// The test files of `paths`, as `deno test` finds them, in name order. A path to a file is a test file. Below a
 /// folder, a test file has the name `test`, or a name that ends with `_test` or `.test`, and the extension `.ts`,
-/// `.mts`, `.js`, or `.mjs`. A folder whose name starts with `.`, and `node_modules`, stay out.
+/// `.mts`, `.js`, or `.mjs`. A folder whose name starts with `.`, and `node_modules`, stay out. Each path of the
+/// result is absolute.
 ///
 /// # Errors
 ///
@@ -58,23 +61,22 @@ pub fn find_files(paths: &[PathBuf]) -> io::Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut folders = Vec::new();
     for path in paths {
-        if std::fs::metadata(path)?.is_dir() {
-            folders.push(path.clone());
+        let path = path.canonicalize()?;
+        if path.is_dir() {
+            folders.push(path);
         } else {
-            files.push(path.clone());
+            files.push(path);
         }
     }
     while let Some(folder) = folders.pop() {
         for entry in std::fs::read_dir(folder)? {
             let path = entry?.path();
-            let name = path
-                .file_name()
-                .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+            let name = path.file_name().map(|name| name.to_string_lossy());
             if path.is_dir() {
-                if !name.starts_with('.') && name != "node_modules" {
+                if name.is_some_and(|name| !name.starts_with('.') && name != "node_modules") {
                     folders.push(path);
                 }
-            } else if is_test_name(&name) {
+            } else if name.is_some_and(|name| is_test_name(&name)) {
                 files.push(path);
             }
         }
@@ -96,6 +98,36 @@ fn is_test_name(name: &str) -> bool {
             .is_some_and(|rest| rest.is_empty() || rest.ends_with(['_', '.']))
 }
 
+/// What a runtime reports during a call into the registry, in the order of its happening.
+enum Event {
+    /// A line of `console`.
+    Output(String),
+    /// A step starts.
+    Started { name: String, location: String },
+    /// A step ends.
+    Finished {
+        status: Status,
+        elapsed: Duration,
+        failed_steps: usize,
+        error: Option<String>,
+    },
+}
+
+/// How a test or a step ended.
+#[derive(Clone, Copy)]
+enum Status {
+    Ok,
+    Failed,
+    Ignored,
+}
+
+/// The test or the step that runs.
+struct Frame {
+    name: String,
+    /// `path:line:column` of its registration.
+    location: String,
+}
+
 /// A failure of the run, for the sections `ERRORS` and `FAILURES` of the end.
 struct Failure {
     /// The name of the test and its place, or the file of an error outside of a test.
@@ -104,20 +136,100 @@ struct Failure {
     text: String,
 }
 
-/// The state of a run.
+/// A value that a test or a hook threw. It can be `undefined`.
+#[derive(FromJs)]
+struct Thrown<'js> {
+    error: Value<'js>,
+}
+
+/// The text of the error of `thrown`.
+fn text(thrown: Option<Thrown<'_>>) -> Option<String> {
+    thrown.map(|thrown| ScriptError::from_value(thrown.error.ctx(), &thrown.error).to_string())
+}
+
+/// What `run`, `beforeAll`, and `afterAll` of the registry fulfill with.
+#[derive(FromJs)]
+#[qjs(rename_all = "camelCase")]
+struct Settled<'js> {
+    failure: Option<Thrown<'js>>,
+    failed_steps: usize,
+}
+
+/// How the call of a function of the registry ended.
+struct Outcome {
+    error: Option<String>,
+    failed_steps: usize,
+}
+
+impl Outcome {
+    /// An outcome with `error`, for a call that the registry did not end.
+    fn error(error: String) -> Self {
+        Self {
+            error: Some(error),
+            failed_steps: 0,
+        }
+    }
+}
+
+/// The tests of a file after the filter and `only`, as `plan` of the registry gives them.
+#[derive(FromJs)]
+#[qjs(rename_all = "camelCase")]
+struct Plan {
+    total: usize,
+    used_only: bool,
+    tests: Vec<Planned>,
+}
+
+/// A test to run.
+#[derive(FromJs)]
+struct Planned {
+    index: usize,
+    name: String,
+    ignore: Option<bool>,
+    timeout: Option<u32>,
+    location: String,
+}
+
+/// What the run did, as the reporter of Deno names the output. A flag never goes back, also from a file to the next
+/// one: the output of the second file of a run is `post-test`, as in Deno.
+#[derive(Default)]
+struct Progress {
+    /// A test started.
+    started: bool,
+    /// The tests of a file ended.
+    ended: bool,
+}
+
+/// The state of a run: the counts, the failures for the end, and the state of the reporter of Deno, which knows if the
+/// cursor starts a line and if a block of output is open.
 struct Run<'out, W: Write> {
     out: &'out mut W,
     options: &'out Options,
+    /// The working folder, as the paths of the output are relative to it.
+    folder: PathBuf,
     summary: Summary,
     failures: Vec<Failure>,
+    /// The lines of `console` and the steps that the runtimes send, since the last write.
+    events: Rc<RefCell<Vec<Event>>>,
+    /// The faults that the runtimes send, since the last check.
+    faults: Rc<RefCell<Vec<ScriptError>>>,
+    /// The test and its steps that run, from the test to the innermost step.
+    frames: Vec<Frame>,
+    in_new_line: bool,
+    /// The kind of the open block of output, such as `pre-test `, when one is open.
+    open_output: Option<&'static str>,
+    progress: Progress,
+    /// A test failed with `--fail-fast`: no later test runs.
+    stop: bool,
 }
 
 /// Run the tests of each file of `files`, each file in a new runtime from `start`, and write the output of the
-/// `pretty` reporter of Deno to `out`. The runner adds `kvik:test` and `kvik:assert` to each runtime.
+/// `pretty` reporter of Deno to `out`. The runner adds `kvik:test` and `kvik:assert` to each runtime. The paths of
+/// `files` are absolute, as [`find_files`] gives them.
 ///
 /// # Errors
 ///
-/// Returns the error of a write to `out`.
+/// Returns the error of a write to `out`, and the error of the current folder.
 pub async fn run<W: Write>(
     files: &[PathBuf],
     options: &Options,
@@ -128,73 +240,40 @@ pub async fn run<W: Write>(
     let mut run = Run {
         out,
         options,
+        folder: std::env::current_dir()?.canonicalize()?,
         summary: Summary::default(),
         failures: Vec::new(),
+        events: Rc::default(),
+        faults: Rc::default(),
+        frames: Vec::new(),
+        in_new_line: true,
+        open_output: None,
+        progress: Progress::default(),
+        stop: false,
     };
     for file in files {
-        run.file(file, &start).await?;
-        if options.fail_fast && run.summary.failed > 0 {
+        if run.stop {
             break;
         }
+        run.file(file, &start).await?;
     }
     run.end(began.elapsed())?;
     Ok(run.summary)
 }
 
-/// How the call of a test ended.
-enum Ended {
-    /// The test ran to its end.
-    Ran(Outcome),
-    /// The test ran past its timeout.
-    TimedOut(u64),
-    /// The engine became idle with the promise of the test still pending.
-    Pending,
-}
-
-/// The outcome of a test, as `run` of the registry gives it.
-struct Outcome {
-    error: Option<ScriptError>,
-    failed_steps: usize,
-    steps: Vec<Step>,
-}
-
-/// A step of a test, in the order of its start.
-struct Step {
-    depth: usize,
-    name: String,
-    result: String,
-    milliseconds: u64,
-    error: Option<ScriptError>,
-    location: Option<String>,
-}
-
-/// A registered test, as `descriptions` of the registry gives it.
-struct Description {
-    index: usize,
-    name: String,
-    ignore: bool,
-    only: bool,
-    timeout: u64,
-    location: Option<String>,
-}
-
 impl<W: Write> Run<'_, W> {
     /// Run the tests of `file` in a new runtime from `start`.
     async fn file(&mut self, file: &Path, start: &impl AsyncFn() -> Result<Runtime, Error>) -> io::Result<()> {
-        let shown = shown(&file.display().to_string());
+        let shown = self.shown(file);
         let runtime = match start().await {
             Ok(runtime) => runtime,
             Err(error) => return self.uncaught(&shown, &error.to_string()),
         };
-        let console = Rc::new(RefCell::new(Vec::new()));
-        let faults = Rc::new(RefCell::new(Vec::new()));
-        {
-            let console = Rc::clone(&console);
-            runtime.set_console_function(move |_level, text| console.borrow_mut().push(text));
-            let faults = Rc::clone(&faults);
-            runtime.set_fault_function(move |fault| faults.borrow_mut().push(fault));
-        }
-        let ran = self.tests(&runtime, file, &shown, &console, &faults).await;
+        let events = Rc::clone(&self.events);
+        runtime.set_console_function(move |_level, text| events.borrow_mut().push(Event::Output(text)));
+        let faults = Rc::clone(&self.faults);
+        runtime.set_fault_function(move |fault| faults.borrow_mut().push(fault));
+        let ran = self.tests(&runtime, file, &shown).await;
         // The first fault of the end is the error of the file.
         let shutdown = runtime.shutdown().await;
         ran?;
@@ -204,24 +283,12 @@ impl<W: Write> Run<'_, W> {
         Ok(())
     }
 
-    /// Import `file` into `runtime`, and run its tests.
-    async fn tests(
-        &mut self,
-        runtime: &Runtime,
-        file: &Path,
-        shown: &str,
-        console: &Rc<RefCell<Vec<String>>>,
-        faults: &Rc<RefCell<Vec<ScriptError>>>,
-    ) -> io::Result<()> {
+    /// Import `file` into `runtime`, and run its tests and its hooks, as `deno test` does.
+    async fn tests(&mut self, runtime: &Runtime, file: &Path, shown: &str) -> io::Result<()> {
         if let Err(error) = crate::install(runtime).await {
             return self.uncaught(shown, &error.to_string());
         }
-        let path = match std::fs::canonicalize(file) {
-            Ok(path) => path,
-            Err(error) => return self.uncaught(shown, &format!("cannot read {shown}: {error}")),
-        };
-        let path = path.to_string_lossy().into_owned();
-        let origin = format!("file://{path}");
+        let path = file.to_string_lossy();
         let imported = tokio::select! {
             biased;
             imported = runtime.import(&path) => imported.map_err(|error| error.to_string()),
@@ -230,196 +297,223 @@ impl<W: Write> Run<'_, W> {
                 Err(error) => error.to_string(),
             }),
         };
-        self.flush_console(console)?;
-        let fault = faults.borrow_mut().drain(..).next();
-        if let Some(error) = imported.err().or_else(|| fault.map(|fault| fault.to_string())) {
+        self.replay()?;
+        if let Some(error) = imported.err().or_else(|| self.fault()) {
             return self.uncaught(shown, &error);
         }
 
-        let all = match descriptions(runtime, None).await {
-            Ok(all) => all,
+        let origin = format!("file://{path}");
+        let plan = match plan(runtime, self.options.filter.clone(), origin, Rc::clone(&self.events)).await {
+            Ok(plan) => plan,
             Err(error) => return self.uncaught(shown, &error.to_string()),
         };
-        let matched = match &self.options.filter {
-            Some(filter) => match descriptions(runtime, Some(filter.clone())).await {
-                Ok(matched) => matched,
-                Err(error) => return self.uncaught(shown, &error.to_string()),
-            },
-            None => all.iter().map(Description::copy).collect(),
-        };
-        let used_only = matched.iter().any(|test| test.only);
-        self.summary.used_only |= used_only;
-        let chosen: Vec<Description> = matched.into_iter().filter(|test| !used_only || test.only).collect();
-        self.summary.filtered_out += all.len() - chosen.len();
-        if chosen.is_empty() {
-            return Ok(());
-        }
-        let plural = if chosen.len() == 1 { "" } else { "s" };
-        writeln!(self.out, "running {} test{plural} from {shown}", chosen.len())?;
-        for test in chosen {
-            let failed = self.test(runtime, &test, &origin, console, faults).await?;
-            if failed && self.options.fail_fast {
-                return Ok(());
-            }
+        self.summary.used_only |= plan.used_only;
+        self.summary.filtered_out += plan.total - plan.tests.len();
+        self.end_output()?;
+        // As in Deno, a filter that leaves no test of a file hides its line.
+        if self.options.filter.is_none() || !plan.tests.is_empty() {
+            let plural = if plan.tests.len() == 1 { "" } else { "s" };
+            writeln!(self.out, "running {} test{plural} from {shown}", plan.tests.len())?;
         }
 
-        let finished = finish(runtime).await;
-        self.flush_console(console)?;
-        let fault = faults.borrow_mut().drain(..).next();
-        match finished {
-            Err(error) => self.uncaught(shown, &error.to_string()),
-            Ok(Some(error)) => self.uncaught(shown, &error.to_string()),
-            Ok(None) => match fault {
-                Some(fault) => self.uncaught(shown, &fault.to_string()),
-                None => Ok(()),
-            },
-        }
-    }
-
-    /// Run one test, write its lines, and give whether it failed.
-    async fn test(
-        &mut self,
-        runtime: &Runtime,
-        test: &Description,
-        origin: &str,
-        console: &Rc<RefCell<Vec<String>>>,
-        faults: &Rc<RefCell<Vec<ScriptError>>>,
-    ) -> io::Result<bool> {
-        if test.ignore {
-            writeln!(self.out, "{} ... ignored (0ms)", test.name)?;
-            self.summary.ignored += 1;
-            return Ok(false);
-        }
-        console.borrow_mut().clear();
-        faults.borrow_mut().clear();
-        let began = Instant::now();
-        let ended = call_test(runtime, test, origin).await;
-        let elapsed = began.elapsed();
-        let output: Vec<String> = console.borrow_mut().drain(..).collect();
-        let fault = faults.borrow_mut().drain(..).next();
-        let (error, steps, failed_steps) = match ended {
-            Ok(Ended::Ran(outcome)) => (
-                outcome.error.map(|error| error.to_string()),
-                outcome.steps,
-                outcome.failed_steps,
-            ),
-            Ok(Ended::TimedOut(limit)) => (Some(format!("Test timed out after {limit}ms.")), Vec::new(), 0),
-            Ok(Ended::Pending) => (
-                Some("Promise resolution is still pending but the event loop has already resolved.".to_owned()),
-                Vec::new(),
-                0,
-            ),
-            Err(error) => (Some(error.to_string()), Vec::new(), 0),
-        };
-        // A fault during the test, such as a rejection that no code handles, fails it.
-        let error = error.or_else(|| fault.map(|fault| fault.to_string()));
-        let failed = error.is_some() || failed_steps > 0;
-
-        if !output.is_empty() || !steps.is_empty() {
-            writeln!(self.out, "{} ...", test.name)?;
-        }
-        if !output.is_empty() {
-            writeln!(self.out, "------- output -------")?;
-            for line in &output {
-                writeln!(self.out, "{line}")?;
-            }
-            writeln!(self.out, "----- output end -----")?;
-        }
-        self.steps(&mut vec![test.name.clone()], &steps)?;
-        let result = match (&error, failed_steps) {
-            (None, 0) => "ok".to_owned(),
-            (None, count) => format!(
-                "FAILED (due to {count} failed step{})",
-                if count == 1 { "" } else { "s" }
-            ),
-            (Some(_), _) => "FAILED".to_owned(),
-        };
-        writeln!(self.out, "{} ... {result} ({})", test.name, duration(elapsed))?;
-
-        if let Some(error) = error {
-            self.failures.push(Failure {
-                title: format!("{} => {}", test.name, place(test.location.as_deref())),
-                text: error,
-            });
-        }
-        if failed {
-            self.summary.failed += 1;
-        } else {
-            self.summary.passed += 1;
-        }
-        Ok(failed)
-    }
-
-    /// Write the lines of `steps`, and count them: a step with steps writes a line at its start too, as in Deno.
-    /// `path` holds the names of the test and of the parent steps.
-    fn steps(&mut self, path: &mut Vec<String>, steps: &[Step]) -> io::Result<()> {
-        let mut index = 0;
-        while let Some(step) = steps.get(index) {
-            // The steps of this step follow it, with a greater depth.
-            let end = steps[index + 1..]
-                .iter()
-                .position(|later| later.depth <= step.depth)
-                .map_or(steps.len(), |offset| index + 1 + offset);
-            let indent = "  ".repeat(step.depth);
-            path.push(step.name.clone());
-            if end > index + 1 {
-                writeln!(self.out, "{indent}{} ...", step.name)?;
-                self.steps(path, &steps[index + 1..end])?;
-            }
-            self.step_line(step, &indent)?;
-            match (step.result.as_str(), &step.error) {
-                ("ok", _) => self.summary.passed_steps += 1,
-                ("failed", error) => {
-                    self.summary.failed_steps += 1;
-                    if let Some(error) = error {
-                        self.failures.push(Failure {
-                            title: format!("{} => {}", path.join(" ... "), place(step.location.as_deref())),
-                            text: error.to_string(),
-                        });
+        let before = call(runtime, "beforeAll", (), 0).await;
+        self.replay()?;
+        // A failed `beforeAll` hook runs no test, and the `afterAll` hooks run still.
+        match before.error.or_else(|| self.fault()) {
+            Some(error) => self.uncaught(shown, &error)?,
+            None => {
+                for test in &plan.tests {
+                    if self.stop {
+                        break;
                     }
+                    self.test(runtime, test).await?;
                 }
-                _ => {}
             }
-            path.pop();
-            index = end;
+        }
+
+        self.progress.ended = true;
+        self.end_output()?;
+        let after = call(runtime, "afterAll", (), 0).await;
+        self.replay()?;
+        match after.error.or_else(|| self.fault()) {
+            Some(error) => self.uncaught(shown, &error),
+            None => Ok(()),
+        }
+    }
+
+    /// Run one test, and write its lines.
+    async fn test(&mut self, runtime: &Runtime, test: &Planned) -> io::Result<()> {
+        let ignored = test.ignore == Some(true);
+        self.progress.started |= !ignored;
+        self.begin(test.name.clone(), test.location.clone())?;
+        if ignored {
+            return self.finish(Status::Ignored, Duration::ZERO, 0, None);
+        }
+        let began = Instant::now();
+        let outcome = call(runtime, "run", (test.index,), test.timeout.unwrap_or(0)).await;
+        let elapsed = began.elapsed();
+        self.replay()?;
+        // A test that ends in a step, such as after a timeout, leaves the line of the step open.
+        if self.frames.len() > 1 {
+            self.frames.truncate(1);
+            writeln!(self.out)?;
+            self.in_new_line = true;
+        }
+        // A fault during the test, such as a rejection that no code handles, fails it.
+        let error = outcome.error.clone().or_else(|| self.fault());
+        let status = if error.is_some() || outcome.failed_steps > 0 {
+            Status::Failed
+        } else {
+            Status::Ok
+        };
+        self.stop |= matches!(status, Status::Failed) && self.options.fail_fast;
+        self.finish(status, elapsed, outcome.failed_steps, error)
+    }
+
+    /// Write what the runtime reported since the last write.
+    fn replay(&mut self) -> io::Result<()> {
+        for event in self.events.take() {
+            match event {
+                Event::Output(text) => self.output(&text)?,
+                Event::Started { name, location } => self.begin(name, location)?,
+                Event::Finished {
+                    status,
+                    elapsed,
+                    failed_steps,
+                    error,
+                } => self.finish(status, elapsed, failed_steps, error)?,
+            }
         }
         Ok(())
     }
 
-    /// Write the result line of `step`.
-    fn step_line(&mut self, step: &Step, indent: &str) -> io::Result<()> {
-        let result = match step.result.as_str() {
-            "ok" => "ok",
-            "ignored" => "ignored",
-            _ => "FAILED",
+    /// The first fault since the last check, as text.
+    fn fault(&self) -> Option<String> {
+        self.faults.take().into_iter().next().map(|fault| fault.to_string())
+    }
+
+    /// Write the line of the start of a test or a step, and make it the innermost one.
+    fn begin(&mut self, name: String, location: String) -> io::Result<()> {
+        self.end_output()?;
+        if !self.in_new_line {
+            writeln!(self.out)?;
+        }
+        write!(self.out, "{}{name} ...", "  ".repeat(self.frames.len()))?;
+        self.in_new_line = false;
+        self.frames.push(Frame { name, location });
+        Ok(())
+    }
+
+    /// Write the result of the innermost test or step, count it, and keep its error for the end. The line starts again
+    /// with the name when something came after the start, as in Deno.
+    fn finish(
+        &mut self,
+        status: Status,
+        elapsed: Duration,
+        failed_steps: usize,
+        error: Option<String>,
+    ) -> io::Result<()> {
+        self.end_output()?;
+        let path = self
+            .frames
+            .iter()
+            .map(|frame| frame.name.as_str())
+            .collect::<Vec<_>>()
+            .join(" ... ");
+        let Some(frame) = self.frames.pop() else {
+            return Ok(());
         };
-        writeln!(self.out, "{indent}{} ... {result} ({}ms)", step.name, step.milliseconds)
+        if self.in_new_line {
+            write!(self.out, "{}{} ...", "  ".repeat(self.frames.len()), frame.name)?;
+        }
+        let label = match status {
+            Status::Ok => "ok".to_owned(),
+            Status::Ignored => "ignored".to_owned(),
+            // A failure that its steps caused has no error of its own, and the steps have theirs.
+            Status::Failed if error.is_none() && failed_steps > 0 => {
+                let plural = if failed_steps == 1 { "" } else { "s" };
+                format!("FAILED (due to {failed_steps} failed step{plural})")
+            }
+            Status::Failed => "FAILED".to_owned(),
+        };
+        writeln!(self.out, " {label} ({})", precise(elapsed))?;
+        self.in_new_line = true;
+
+        let summary = &mut self.summary;
+        let (passed, failed, ignored) = if self.frames.is_empty() {
+            (&mut summary.passed, &mut summary.failed, &mut summary.ignored)
+        } else {
+            (
+                &mut summary.passed_steps,
+                &mut summary.failed_steps,
+                &mut summary.ignored_steps,
+            )
+        };
+        *match status {
+            Status::Ok => passed,
+            Status::Failed => failed,
+            Status::Ignored => ignored,
+        } += 1;
+        if let Some(text) = error {
+            let title = format!("{path} => {}", self.place(&frame.location));
+            self.failures.push(Failure { title, text });
+        }
+        Ok(())
+    }
+
+    /// Write a line of `console`, in a block of output.
+    fn output(&mut self, text: &str) -> io::Result<()> {
+        if self.open_output.is_none() {
+            if !self.in_new_line {
+                writeln!(self.out)?;
+            }
+            let kind = match (self.progress.started, self.progress.ended) {
+                (false, _) => "pre-test ",
+                (true, true) => "post-test ",
+                (true, false) => "",
+            };
+            writeln!(self.out, "------- {kind}output -------")?;
+            self.open_output = Some(kind);
+            self.in_new_line = true;
+        }
+        writeln!(self.out, "{text}")
+    }
+
+    /// Close the block of output, when one is open.
+    fn end_output(&mut self) -> io::Result<()> {
+        if let Some(kind) = self.open_output.take() {
+            writeln!(self.out, "----- {kind}output end -----")?;
+            self.in_new_line = true;
+        }
+        Ok(())
     }
 
     /// Record an error of `shown` outside of a test, as Deno does.
     fn uncaught(&mut self, shown: &str, error: &str) -> io::Result<()> {
+        if !self.in_new_line {
+            writeln!(self.out)?;
+        }
         writeln!(self.out, "Uncaught error from {shown} FAILED")?;
+        self.in_new_line = true;
+        // As in Deno, an open block of output stays without its end line.
+        self.open_output = None;
         self.summary.failed += 1;
-        self.failures.push(Failure {
-            title: format!("{shown} (uncaught error)"),
-            text: format!(
-                "{error}\nThis error was not caught from a test and caused the test runner to fail on the referenced \
-                 module.\nIt most likely originated from a dangling promise, event/timeout handler or top-level code."
-            ),
-        });
-        Ok(())
-    }
-
-    /// Write the `console` entries that wait.
-    fn flush_console(&mut self, console: &Rc<RefCell<Vec<String>>>) -> io::Result<()> {
-        for line in console.borrow_mut().drain(..) {
-            writeln!(self.out, "{line}")?;
+        let title = format!("{shown} (uncaught error)");
+        let text = format!(
+            "{error}\nThis error was not caught from a test and caused the test runner to fail on the referenced \
+             module.\nIt most likely originated from a dangling promise, event/timeout handler or top-level code."
+        );
+        // As in Deno, the last uncaught error of a file is the one that the sections show.
+        match self.failures.iter_mut().find(|failure| failure.title == title) {
+            Some(failure) => failure.text = text,
+            None => self.failures.push(Failure { title, text }),
         }
         Ok(())
     }
 
     /// Write the sections `ERRORS` and `FAILURES`, and the line of the counts.
     fn end(&mut self, elapsed: Duration) -> io::Result<()> {
+        self.end_output()?;
         if !self.failures.is_empty() {
             writeln!(self.out, "\n ERRORS \n")?;
             for failure in &self.failures {
@@ -436,151 +530,165 @@ impl<W: Write> Run<'_, W> {
             1 => " (1 step)".to_owned(),
             count => format!(" ({count} steps)"),
         };
-        let count = |count: usize, label: &str| {
-            if count == 0 {
-                String::new()
-            } else {
-                format!(" | {count} {label}")
-            }
+        let ignored = if summary.ignored > 0 || summary.ignored_steps > 0 {
+            format!(" | {} ignored{}", summary.ignored, steps(summary.ignored_steps))
+        } else {
+            String::new()
+        };
+        let filtered = if summary.filtered_out > 0 {
+            format!(" | {} filtered out", summary.filtered_out)
+        } else {
+            String::new()
         };
         writeln!(
             self.out,
-            "\n{} | {} passed{} | {} failed{}{}{} ({})\n",
+            "\n{} | {} passed{} | {} failed{}{ignored}{filtered} ({})\n",
             // As in Deno, a run with `only` fails, and its line still says `ok`.
             if summary.failed == 0 { "ok" } else { "FAILED" },
             summary.passed,
             steps(summary.passed_steps),
             summary.failed,
             steps(summary.failed_steps),
-            count(summary.ignored, "ignored"),
-            count(summary.filtered_out, "filtered out"),
-            duration(elapsed),
+            coarse(elapsed),
         )
     }
-}
 
-impl Description {
-    /// A copy of the description.
-    fn copy(&self) -> Self {
-        Self {
-            index: self.index,
-            name: self.name.clone(),
-            ignore: self.ignore,
-            only: self.only,
-            timeout: self.timeout,
-            location: self.location.clone(),
+    /// The path `path` as Deno shows it, relative to the working folder: `./a/b`, or `../a` outside of it.
+    fn shown(&self, path: &Path) -> String {
+        let mut folder = self.folder.components().peekable();
+        let mut path = path.components().peekable();
+        while folder.peek().is_some() && folder.peek() == path.peek() {
+            folder.next();
+            path.next();
+        }
+        let mut shown = match folder.count() {
+            0 => ".".to_owned(),
+            parents => vec![".."; parents].join("/"),
+        };
+        for component in path {
+            shown.push('/');
+            shown.push_str(&component.as_os_str().to_string_lossy());
+        }
+        shown
+    }
+
+    /// The place of a registration, `path:line:column`, as Deno shows it.
+    fn place(&self, location: &str) -> String {
+        // The line and the column follow the path.
+        let mut parts = location.rsplitn(3, ':');
+        match (parts.next(), parts.next(), parts.next()) {
+            (Some(column), Some(line), Some(path)) => format!("{}:{line}:{column}", self.shown(Path::new(path))),
+            _ => location.to_owned(),
         }
     }
 }
 
-/// The path `path` as Deno shows it: `./` and the path below the working folder, else the whole path.
-fn shown(path: &str) -> String {
-    let folder = std::env::current_dir()
-        .ok()
-        .and_then(|folder| folder.canonicalize().ok());
-    let absolute = Path::new(path).canonicalize().unwrap_or_else(|_| PathBuf::from(path));
-    match folder.as_deref().and_then(|folder| absolute.strip_prefix(folder).ok()) {
-        Some(relative) => format!("./{}", relative.display()),
-        None => path.to_owned(),
+/// The time of a test or a step, as Deno shows it: from `ns`.
+fn precise(elapsed: Duration) -> String {
+    match elapsed.as_nanos() {
+        0 => "0ms".to_owned(),
+        nanoseconds @ 1..1_000 => format!("{nanoseconds}ns"),
+        nanoseconds @ 1_000..1_000_000 => format!("{}µs", nanoseconds / 1_000),
+        _ => coarse(elapsed),
     }
 }
 
-/// The place of a registration, `path:line:column`, as Deno shows it.
-fn place(location: Option<&str>) -> String {
-    let Some(location) = location else {
-        return "unknown".to_owned();
-    };
-    // The line and the column follow the path.
-    let mut parts = location.rsplitn(3, ':');
-    let (Some(column), Some(line), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
-        return location.to_owned();
-    };
-    format!("{}:{line}:{column}", shown(path))
-}
-
-/// The time of a test, as Deno shows it.
-fn duration(elapsed: Duration) -> String {
-    let milliseconds = elapsed.as_millis();
-    if milliseconds == 0 {
-        format!("{}µs", elapsed.as_micros())
-    } else if milliseconds < 1000 {
-        format!("{milliseconds}ms")
-    } else {
-        format!("{}s", elapsed.as_secs())
+/// The time of a run, as Deno shows it: from `ms`, then in seconds, then in minutes.
+fn coarse(elapsed: Duration) -> String {
+    match elapsed.as_millis() {
+        milliseconds @ 0..1_000 => format!("{milliseconds}ms"),
+        milliseconds @ 1_000..60_000 => format!("{}s", milliseconds / 1_000),
+        milliseconds => format!("{}m{}s", milliseconds / 60_000, milliseconds / 1_000 % 60),
     }
 }
 
-/// The namespace of the registry.
-async fn registry<'js>(ctx: &Ctx<'js>) -> Result<Object<'js>, Error> {
+/// The function `name` of the registry.
+async fn function<'js>(ctx: &Ctx<'js>, name: &str) -> Result<Function<'js>, Error> {
     let promise = caught(ctx, Module::import(ctx, REGISTRY))?;
-    caught(ctx, promise.into_future().await)
+    let registry: Object<'js> = caught(ctx, promise.into_future().await)?;
+    caught(ctx, registry.get(name))
 }
 
-/// Run the `afterAll` hooks of the file, and give the error of the first one that throws.
-async fn finish(runtime: &Runtime) -> Result<Option<ScriptError>, Error> {
+/// Give the registry the origin of the file and the functions for the steps, and ask it for the tests that run.
+async fn plan(
+    runtime: &Runtime,
+    filter: Option<String>,
+    origin: String,
+    events: Rc<RefCell<Vec<Event>>>,
+) -> Result<Plan, Error> {
     runtime
         .with(async move |ctx: Ctx<'_>| {
-            let function: Function<'_> = caught(&ctx, registry(&ctx).await?.get("finish"))?;
-            let promise: Promise<'_> = caught(&ctx, function.call(()))?;
-            let failed: Option<Object<'_>> = caught(&ctx, promise.into_future().await)?;
-            match failed {
-                Some(failed) => Ok(Some(ScriptError::from_value(&ctx, &caught(&ctx, failed.get("error"))?))),
-                None => Ok(None),
-            }
-        })
-        .await
-}
-
-/// The tests of the file whose name matches `filter`.
-async fn descriptions(runtime: &Runtime, filter: Option<String>) -> Result<Vec<Description>, Error> {
-    runtime
-        .with(async move |ctx: Ctx<'_>| {
-            let function: Function<'_> = caught(&ctx, registry(&ctx).await?.get("descriptions"))?;
-            let list: Vec<Object<'_>> = caught(&ctx, function.call((filter,)))?;
-            list.into_iter()
-                .map(|test| {
-                    Ok(Description {
-                        index: caught(&ctx, test.get("index"))?,
-                        name: caught(&ctx, test.get("name"))?,
-                        ignore: caught(&ctx, test.get("ignore"))?,
-                        only: caught(&ctx, test.get("only"))?,
-                        timeout: caught(&ctx, test.get("timeout"))?,
-                        location: caught(&ctx, test.get("location"))?,
-                    })
+            let started = {
+                let events = Rc::clone(&events);
+                Function::new(ctx.clone(), move |name: String, location: String| {
+                    events.borrow_mut().push(Event::Started { name, location });
                 })
-                .collect()
+            };
+            let finished = Function::new(
+                ctx.clone(),
+                move |result: String, milliseconds: u32, failed_steps: usize, thrown: Option<Thrown<'_>>| {
+                    let status = match result.as_str() {
+                        "ok" => Status::Ok,
+                        "ignored" => Status::Ignored,
+                        _ => Status::Failed,
+                    };
+                    events.borrow_mut().push(Event::Finished {
+                        status,
+                        elapsed: Duration::from_millis(milliseconds.into()),
+                        failed_steps,
+                        error: text(thrown),
+                    });
+                },
+            );
+            let bind: Function<'_> = function(&ctx, "bind").await?;
+            caught(
+                &ctx,
+                bind.call::<_, ()>((origin, caught(&ctx, started)?, caught(&ctx, finished)?)),
+            )?;
+            caught(&ctx, function(&ctx, "plan").await?.call((filter,)))
         })
         .await
 }
 
-/// Run `test` with its timeout. The engine stops a busy loop at the timeout too.
-async fn call_test(runtime: &Runtime, test: &Description, origin: &str) -> Result<Ended, Error> {
-    let index = test.index;
-    let origin = origin.to_owned();
+/// Call the function `name` of the registry with `args`, and wait for its outcome. A `timeout` in milliseconds, when it
+/// is not `0`, stops a busy loop too. The call ends without an outcome of the registry when it times out, when the
+/// engine becomes idle with its promise pending, and when the engine fails: its outcome has the error.
+async fn call(
+    runtime: &Runtime,
+    name: &'static str,
+    args: impl for<'js> IntoArgs<'js> + 'static,
+    timeout: u32,
+) -> Outcome {
     let (settle, settled) = oneshot::channel();
     // A synchronous test runs inside the start, so the deadline comes first.
-    let limit = (test.timeout > 0).then(|| Duration::from_millis(test.timeout));
-    let deadline = limit.map(|limit| Instant::now() + limit);
+    let deadline = (timeout > 0).then(|| Instant::now() + Duration::from_millis(timeout.into()));
     runtime.set_deadline(deadline);
-    let timed_out = || deadline.is_some_and(|deadline| Instant::now() >= deadline);
-    // The test waits outside the engine, so a promise that never settles leaves the engine idle.
+    let timed_out = || {
+        deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+            .then(|| Outcome::error(format!("Test timed out after {timeout}ms.")))
+    };
+    // The call waits outside the engine, so a promise that never settles leaves the engine idle.
     let started = runtime
         .with(async move |ctx: Ctx<'_>| {
-            let function: Function<'_> = caught(&ctx, registry(&ctx).await?.get("run"))?;
-            let promise: Promise<'_> = caught(&ctx, function.call((index, origin)))?;
+            let promise: Promise<'_> = caught(&ctx, function(&ctx, name).await?.call(args))?;
             let settle = Rc::new(Cell::new(Some(settle)));
             let rejected_settle = Rc::clone(&settle);
-            let fulfilled = Function::new(ctx.clone(), move |outcome: Object<'_>| {
+            let fulfilled = Function::new(ctx.clone(), move |settled: Settled<'_>| {
                 if let Some(settle) = settle.take() {
                     // The runner has left.
-                    _ = settle.send(outcome_of(&outcome.ctx().clone(), &outcome));
+                    _ = settle.send(Outcome {
+                        error: text(settled.failure),
+                        failed_steps: settled.failed_steps,
+                    });
                 }
             });
-            // `run` catches each throw, so only an interrupt rejects it.
+            // The registry catches each throw, so only an interrupt rejects the promise.
             let rejected = Function::new(ctx.clone(), move |reason: Value<'_>| {
                 if let Some(settle) = rejected_settle.take() {
-                    let error = ScriptError::from_value(&reason.ctx().clone(), &reason);
-                    _ = settle.send(Err(Error::Script(error)));
+                    _ = settle.send(Outcome::error(
+                        ScriptError::from_value(reason.ctx(), &reason).to_string(),
+                    ));
                 }
             });
             let then: Function<'_> = caught(&ctx, promise.get("then"))?;
@@ -591,28 +699,28 @@ async fn call_test(runtime: &Runtime, test: &Description, origin: &str) -> Resul
             Ok(())
         })
         .await;
-    if let Err(error) = started {
-        runtime.set_deadline(None);
-        return if timed_out() {
-            Ok(Ended::TimedOut(test.timeout))
-        } else {
-            Err(error)
-        };
-    }
-    let ended = tokio::select! {
-        biased;
-        // The engine drops the callbacks with a promise that can never settle, so a lost sender means `Pending`.
-        outcome = settled => outcome.map_or(Ok(Ended::Pending), |outcome| outcome.map(Ended::Ran)),
-        idle = runtime.wait_for_idle() => idle.map(|()| Ended::Pending),
-        () = sleep_until(deadline) => Ok(Ended::TimedOut(test.timeout)),
+    let outcome = if let Err(error) = started {
+        Outcome::error(error.to_string())
+    } else {
+        tokio::select! {
+            biased;
+            // The engine drops the callbacks with a promise that can never settle, so a lost sender means pending.
+            outcome = settled => outcome.unwrap_or_else(|_| Outcome::error(PENDING.to_owned())),
+            idle = runtime.wait_for_idle() => Outcome::error(match idle {
+                Ok(()) => PENDING.to_owned(),
+                Err(error) => error.to_string(),
+            }),
+            // The check after the wait turns the end at the deadline into a timeout.
+            () = sleep_until(deadline) => Outcome::error(PENDING.to_owned()),
+        }
     };
     runtime.set_deadline(None);
-    // An interrupt of a busy loop ends the test with an error past the deadline.
-    if timed_out() {
-        return Ok(Ended::TimedOut(test.timeout));
-    }
-    ended
+    // An interrupt of a busy loop ends the call with an error past the deadline.
+    timed_out().unwrap_or(outcome)
 }
+
+/// The error of a test that the engine left pending.
+const PENDING: &str = "Promise resolution is still pending but the event loop has already resolved.";
 
 /// Wait until `deadline`, or forever without one.
 async fn sleep_until(deadline: Option<Instant>) {
@@ -622,48 +730,11 @@ async fn sleep_until(deadline: Option<Instant>) {
     }
 }
 
-/// The outcome of the object that `run` of the registry fulfills with.
-fn outcome_of<'js>(ctx: &Ctx<'js>, outcome: &Object<'js>) -> Result<Outcome, Error> {
-    let failed: Option<Object<'_>> = caught(ctx, outcome.get("failed"))?;
-    let error = match failed {
-        Some(failed) => Some(ScriptError::from_value(
-            ctx,
-            &caught(ctx, failed.get::<_, Value<'_>>("error"))?,
-        )),
-        None => None,
-    };
-    let steps: Vec<Object<'_>> = caught(ctx, outcome.get("steps"))?;
-    let steps = steps
-        .into_iter()
-        .map(|step| {
-            let result: String = caught(ctx, step.get("result"))?;
-            let error: Value<'_> = caught(ctx, step.get("error"))?;
-            let milliseconds: f64 = caught(ctx, step.get("milliseconds"))?;
-            Ok(Step {
-                depth: caught(ctx, step.get("depth"))?,
-                name: caught(ctx, step.get("name"))?,
-                error: (result == "failed" && !error.is_undefined()).then(|| ScriptError::from_value(ctx, &error)),
-                result,
-                #[expect(
-                    clippy::cast_possible_truncation,
-                    clippy::cast_sign_loss,
-                    reason = "a step takes less than 2^64 ms"
-                )]
-                milliseconds: milliseconds.max(0.0) as u64,
-                location: caught(ctx, step.get("location"))?,
-            })
-        })
-        .collect::<Result<_, Error>>()?;
-    Ok(Outcome {
-        error,
-        failed_steps: caught(ctx, outcome.get("failedSteps"))?,
-        steps,
-    })
-}
-
 #[cfg(test)]
 mod tests {
-    use super::is_test_name;
+    use std::time::Duration;
+
+    use super::{coarse, is_test_name, precise};
 
     #[test]
     fn a_test_file_has_the_names_of_deno() {
@@ -685,6 +756,21 @@ mod tests {
             "math.test.json",
         ] {
             assert!(!is_test_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_time_has_the_units_of_deno() {
+        let shown = [
+            (Duration::ZERO, "0ms", "0ms"),
+            (Duration::from_nanos(900), "900ns", "0ms"),
+            (Duration::from_micros(89), "89µs", "0ms"),
+            (Duration::from_millis(12), "12ms", "12ms"),
+            (Duration::from_millis(1_500), "1s", "1s"),
+            (Duration::from_secs(63), "1m3s", "1m3s"),
+        ];
+        for (elapsed, test, run) in shown {
+            assert_eq!((precise(elapsed), coarse(elapsed)), (test.to_owned(), run.to_owned()));
         }
     }
 }

@@ -175,7 +175,7 @@ fn help_and_version_write_to_stdout() {
     assert_eq!((help.code, version.code), (Some(0), Some(0)));
 }
 
-/// `text` without its durations, such as `(12ms)` or `(80µs)`, without the lines of a stack, and without the empty
+/// `text` without its durations, such as `(12ms)`, `(80µs)`, or `(900ns)`, without the lines of a stack, and without the empty
 /// lines at its end.
 fn steady(text: &str) -> String {
     let mut lines = Vec::new();
@@ -187,7 +187,7 @@ fn steady(text: &str) -> String {
             kept.push_str(before);
             let inside = &after[2..];
             let digits = inside.find(|character: char| !character.is_ascii_digit()).unwrap_or(0);
-            let unit = ["ms)", "µs)", "s)"]
+            let unit = ["ms)", "µs)", "ns)", "s)"]
                 .into_iter()
                 .find(|unit| inside[digits..].starts_with(unit));
             match unit {
@@ -300,6 +300,129 @@ loops => ./math.test.ts:12:1
 FAILED | 4 passed (3 steps) | 5 failed (1 step) | 1 ignored (…)"
     );
     assert_eq!(run.stderr, "error: Test failed\n");
+    assert_eq!(run.code, Some(1));
+}
+
+#[test]
+fn kvik_test_writes_the_output_of_hooks_and_steps_where_it_comes_as_deno_test() {
+    let run = kvik(
+        "test-hooks",
+        &[
+            (
+                "a.test.ts",
+                r#"import { test } from "kvik:test";
+console.log("top");
+test.beforeEach(() => console.log("each"));
+test.afterAll(() => console.log("all"));
+test("steps", async (t) => {
+  console.log("before");
+  await t.step("one", () => console.log("in one"));
+  await t.step({ name: "skipped", ignore: true, fn() {} });
+  await t.step("failing", async (t) => { await t.step("inner", () => { throw new Error("inner broke"); }); });
+});
+test("second", () => {});
+"#,
+            ),
+            (
+                "b.test.ts",
+                r#"import { test } from "kvik:test";
+test.beforeAll(() => { throw new Error("setup broke"); });
+test("never", () => {});
+"#,
+            ),
+        ],
+        &["test"],
+    );
+
+    assert_eq!(
+        steady(&run.stdout),
+        r"------- pre-test output -------
+top
+----- pre-test output end -----
+running 2 tests from ./a.test.ts
+steps ...
+------- output -------
+each
+before
+----- output end -----
+  one ...
+------- output -------
+in one
+----- output end -----
+  one ... ok (…)
+  skipped ... ignored (…)
+  failing ...
+    inner ... FAILED (…)
+  failing ... FAILED (due to 1 failed step) (…)
+steps ... FAILED (due to 1 failed step) (…)
+second ...
+------- output -------
+each
+----- output end -----
+second ... ok (…)
+------- post-test output -------
+all
+----- post-test output end -----
+running 1 test from ./b.test.ts
+Uncaught error from ./b.test.ts FAILED
+
+ ERRORS 
+
+steps ... failing ... inner => ./a.test.ts:9:50
+error: Error: inner broke
+
+./b.test.ts (uncaught error)
+error: Error: setup broke
+This error was not caught from a test and caused the test runner to fail on the referenced module.
+It most likely originated from a dangling promise, event/timeout handler or top-level code.
+
+ FAILURES 
+
+steps ... failing ... inner => ./a.test.ts:9:50
+./b.test.ts (uncaught error)
+
+FAILED | 1 passed (1 step) | 2 failed (2 steps) | 0 ignored (1 step) (…)"
+    );
+    assert_eq!(run.code, Some(1));
+}
+
+#[test]
+fn kvik_test_with_fail_fast_stops_after_the_first_failed_test_and_still_runs_the_after_all_hooks() {
+    let run = kvik(
+        "test-fail-fast",
+        &[
+            (
+                "a.test.ts",
+                r#"import { test } from "kvik:test";
+test.afterAll(() => console.log("cleanup"));
+test("fails", () => { throw new Error("first"); });
+test("not run", () => {});
+"#,
+            ),
+            ("b.test.ts", r#"console.log("not loaded");"#),
+        ],
+        &["test", "--fail-fast"],
+    );
+
+    assert_eq!(
+        steady(&run.stdout),
+        r"running 2 tests from ./a.test.ts
+fails ... FAILED (…)
+------- post-test output -------
+cleanup
+----- post-test output end -----
+
+ ERRORS 
+
+fails => ./a.test.ts:3:1
+error: Error: first
+
+ FAILURES 
+
+fails => ./a.test.ts:3:1
+
+FAILED | 0 passed | 1 failed (…)"
+    );
     assert_eq!(run.code, Some(1));
 }
 

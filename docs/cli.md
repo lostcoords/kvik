@@ -116,18 +116,31 @@ is the one of `node:process`, which Deno also gives.
   in place of the diff of std.
 - Each file runs in its own runtime, and its tests run one after another, in the order of their registration, as in
   Deno. The runtime has every module, as in `kvik run`.
-- The output copies the `pretty` reporter of Deno on stdout: `running N tests from ./file`, a line for each test and
-  step, the `console` output of a test between `------- output -------` and `----- output end -----`, the sections
-  `ERRORS` and `FAILURES`, and the line of the counts.
+- The output copies the `pretty` reporter of Deno on stdout: `running N tests from ./file` (a path relative to the
+  working folder, as Deno shows it), a line for each test and step, the sections `ERRORS` and `FAILURES`, and the line
+  of the counts, with the ignored steps. The `console` output goes between `------- output -------` and
+  `----- output end -----`, in the place where it came: before a step, after a step, and so on. The output of the
+  top-level code and of the `beforeAll` hooks is `pre-test`, and after the tests of a file it is `post-test`, as in
+  Deno. A step that fails because one of its steps failed says `FAILED (due to 1 failed step)`, as a test does.
 - A test fails when it throws, when its promise rejects, when a fault comes during it, when it runs past its `timeout`
   (`Test timed out after <n>ms.`), and when the engine is idle with its promise pending (`Promise resolution is still
   pending but the event loop has already resolved.`). A throw outside of a test fails its file (`Uncaught error from
   ./file FAILED`).
-- `--filter` runs the tests whose name has the text, or matches `/pattern/`. `--fail-fast` stops after the first
-  failure.
+- The hooks run as in Deno, also when the filter leaves no test. A `beforeAll` hook that throws fails its file, and no
+  test of the file runs. A `beforeEach` hook that throws fails its test, and the `afterEach` hooks run still. An
+  `afterEach` hook that throws fails a test that passed. An `afterAll` hook that throws fails its file. A hook that
+  throws stops the hooks of its kind.
+- `--filter` runs the tests whose name has the text, or matches `/pattern/`; a pattern that does not compile matches no
+  test. `only` leaves the tests with `only` of the tests that the filter kept, in each file. `--fail-fast` runs no test
+  after the first failed test, not even in a later file, and the `afterAll` hooks run still. A file error does not
+  count.
 - Exit codes, as in Deno: 0 when each test passed. 1 with `error: Test failed` on stderr after a failure, with
   `error: Test failed because the "only" option was used` when a test has `only`, and with
   `error: No test modules found` without a test file.
+- Different from Deno: an error shows its stack, and not the line of the source; a thrown value that is not an `Error`
+  shows as text (`str`, not `"str"`); a step that the test does not await has no `INCOMPLETE` line; a test name keeps
+  its control characters; the output of a `beforeAll` hook is `pre-test`, but Deno can put it in the block of the first
+  test.
 - Missing from Deno: `--parallel`, `--watch`, `--coverage`, `--doc`, `--shuffle`, `--shard`, the other reporters, the
   sanitizers, the permissions, `retry`, `repeats`, and `test.each`.
 
