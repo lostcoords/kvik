@@ -6,8 +6,8 @@
 
 import { TextDecoder, TextEncoder } from "kvik:internal/encoding";
 import { AbortController, AbortSignal, addAbortStep, underSignal } from "kvik:internal/events";
-import { Headers, headerList, headersOf, isHeaders, isToken } from "kvik:internal/headers";
-import { type HttpBody, type HttpHead, httpClose, httpRead, httpSend } from "kvik:internal/native";
+import { Headers, headerList, headersOf, isHeaders, isToken } from "kvik:internal/fetch/headers";
+import { type HttpBody, type HttpHead, httpClose, httpRead, httpSend } from "kvik:internal/fetch/native";
 import { isDisturbed, isReadableStream, ReadableStream, readAll } from "kvik:internal/streams";
 import { queryOf, URL } from "kvik:internal/url";
 import { byteString, bytesOf, dictionary, usvString, webClass } from "kvik:internal/webidl";

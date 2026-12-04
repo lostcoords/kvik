@@ -1,0 +1,26 @@
+[package]
+name = "kvik-fetch"
+version.workspace = true
+description = "The fetch of kvik: the globals fetch, Headers, Request, and Response."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+kvik = { path = "../kvik" }
+kvik-http = { path = "../kvik-http" }
+rquickjs = { version = "0.15.0", default-features = false, features = ["std", "classes", "futures", "macro"] }
+tokio = { version = "1.53", features = ["macros"] }
+
+[dev-dependencies]
+kvik = { path = "../kvik", features = ["testing"] }
+tokio = { version = "1.53", features = ["macros", "rt"] }
+
+[build-dependencies]
+# build.rs strips and compiles the built-in modules with the stripper of the runtime.
+kvik-build = { path = "../kvik-build" }
+
+[lints]
+workspace = true

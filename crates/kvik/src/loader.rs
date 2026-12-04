@@ -45,17 +45,6 @@ enum Source {
     Native,
 }
 
-/// The modules of kvik whose feature this build leaves out. The build bakes them, and the runtime does not serve them,
-/// so an import fails with the name of the module.
-const LEFT_OUT: &[&str] = &[
-    #[cfg(not(feature = "fetch"))]
-    "kvik:internal/fetch",
-    #[cfg(not(feature = "fetch"))]
-    "kvik:internal/headers",
-    #[cfg(not(feature = "fetch"))]
-    "kvik:internal/web-fetch",
-];
-
 /// The built-in modules by name, and their prefixes. Only a built-in module imports a module of
 /// `<prefix>:internal/`.
 #[derive(Debug)]
@@ -65,16 +54,14 @@ pub(crate) struct Modules {
 }
 
 impl Modules {
-    /// The modules of kvik in `baked` for the features of this build, and the general native module.
+    /// The modules of kvik in `baked`, and the general native module.
     pub(crate) fn new(baked: BakedModules) -> Self {
         let mut modules = Self {
             table: HashMap::new(),
             prefixes: HashSet::new(),
         };
         for (name, bytes) in baked.0 {
-            if !LEFT_OUT.contains(name) {
-                modules.insert(name, Source::Bytecode(bytes));
-            }
+            modules.insert(name, Source::Bytecode(bytes));
         }
         modules.insert_native(native::GENERAL);
         modules

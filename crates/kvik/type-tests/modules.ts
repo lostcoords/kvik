@@ -3,13 +3,11 @@
 
 import type * as Encoding from "../modules/internal/encoding.ts";
 import type * as Events from "../modules/internal/events.ts";
-import type * as Fetch from "../modules/internal/fetch.ts";
-import type * as HeadersModule from "../modules/internal/headers.ts";
 import type * as Streams from "../modules/internal/streams.ts";
 import type * as Url from "../modules/internal/url.ts";
 import { check } from "./equal.ts";
 
-// The classes that `kvik:internal/web` and `kvik:internal/web-fetch` install fit the global declarations of the authors, in this order.
+// The classes that `kvik:internal/web` installs fit the global declarations of the authors, in this order.
 check<
   [
     typeof Events.AbortController,
@@ -17,12 +15,9 @@ check<
     typeof Events.CustomEvent,
     typeof Events.Event,
     typeof Events.EventTarget,
-    typeof HeadersModule.Headers,
     typeof Streams.ReadableStream,
     typeof Streams.ReadableStreamDefaultController,
     typeof Streams.ReadableStreamDefaultReader,
-    typeof Fetch.Request,
-    typeof Fetch.Response,
     typeof Encoding.TextDecoder,
     typeof Encoding.TextEncoder,
     typeof Url.URL,
@@ -33,12 +28,9 @@ check<
     typeof CustomEvent,
     typeof Event,
     typeof EventTarget,
-    typeof Headers,
     typeof ReadableStream,
     typeof ReadableStreamDefaultController,
     typeof ReadableStreamDefaultReader,
-    typeof Request,
-    typeof Response,
     typeof TextDecoder,
     typeof TextEncoder,
     typeof URL,

@@ -670,7 +670,6 @@ name = "kvik"
 version = "0.1.0-dev"
 dependencies = [
  "kvik-build",
- "kvik-http",
  "rquickjs",
  "serde",
  "serde_json",
@@ -690,6 +689,17 @@ dependencies = [
  "oxc_parser",
  "oxc_span",
  "rquickjs",
+]
+
+[[package]]
+name = "kvik-fetch"
+version = "0.1.0-dev"
+dependencies = [
+ "kvik",
+ "kvik-build",
+ "kvik-http",
+ "rquickjs",
+ "tokio",
 ]
 
 [[package]]

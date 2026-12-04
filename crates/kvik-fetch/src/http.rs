@@ -1,4 +1,4 @@
-//! The HTTP functions of the native module for `fetch`, on the [`kvik_http::Client`] of the consumer. `httpSend` sends
+//! The HTTP functions of `kvik:internal/fetch/native`, the native module of `fetch`, on the [`kvik_http::Client`] of the consumer. `httpSend` sends
 //! one request and gives the head with an `HttpBody`. `httpRead` reads one chunk of a body, and `httpClose` closes it.
 //! A failure rejects with a record `{ code, message }`, and a stop with `{ cancelled: true }`. Header names and values
 //! cross as JavaScript strings with one character for each byte, as a Web IDL `ByteString` holds them.
@@ -11,7 +11,7 @@ use rquickjs::class::Trace;
 use rquickjs::convert::List;
 use rquickjs::{Class, Ctx, Function, IntoJs, JsLifetime, Object, TypedArray};
 
-use super::{Operation, cancelled, reject};
+use kvik::native::{Operation, cancelled, reject};
 
 /// The body of a response. When QuickJS frees the object, the body drops. Its connection closes, unless the whole body
 /// already arrived.
@@ -27,8 +27,8 @@ pub(crate) struct HttpBody {
 }
 
 /// Add `httpSend`, `httpRead`, and `httpClose` to `object`, the export object of the native module.
-pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
-    let client: Arc<kvik_http::Client> = super::state(ctx)?;
+pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
+    let client: Arc<kvik_http::Client> = kvik::native::state(ctx)?;
     object.set(
         "httpSend",
         Function::new(
@@ -135,7 +135,7 @@ fn request(
         map.append(name, value);
     }
     request.headers = map;
-    request.body = vec![crate::bytes::copy(body).map_err(|_| invalid())?.into()];
+    request.body = vec![kvik::bytes::copy(body).map_err(|_| invalid())?.into()];
     Ok(request)
 }
 

@@ -4,8 +4,6 @@
 
 mod console;
 mod encoding;
-#[cfg(feature = "fetch")]
-mod http;
 mod url;
 
 use std::any::{Any, TypeId};
@@ -75,15 +73,8 @@ impl<'js> Operation<'js> {
 /// The name of the native module of the general natives.
 pub const GENERAL: &str = "kvik:internal/native";
 
-/// The general native groups of the features of this build.
-pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[
-    #[cfg(feature = "fetch")]
-    http::add,
-    encoding::add,
-    url::add,
-    console::add,
-    crate::settled::add,
-];
+/// The general native groups.
+pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[encoding::add, url::add, console::add, crate::settled::add];
 
 /// The export object of each native module, by the name of the module.
 pub(crate) type NativeExports<'js> = RefCell<HashMap<String, Object<'js>>>;
