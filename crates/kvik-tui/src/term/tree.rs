@@ -1,13 +1,16 @@
 //! The element tree of `kvik:tui`: at each frame the JavaScript gives a tree of `column`, `row`, `text`, `box`,
-//! `spacer`, and `canvas`, and Rust lays it out and draws it in one call. A `canvas` element draws itself: Rust gives
-//! back its rect, and the JavaScript calls its draw function after the call.
+//! `spacer`, and `paint`, and Rust lays it out and draws it in one call. A `paint` element draws itself: Rust gives back
+//! its rect, and the JavaScript calls its draw function after the call. Rust resolves each style through a function of
+//! the JavaScript once for each different style in a call.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use kvik_term::{Screen, Style, graphemes};
 use rquickjs::{Ctx, Function, Object, Value};
 
 use super::{Frames, style_of};
+use crate::display::Display;
 
 /// A size on one axis: cells, or a percent of the length of the parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,8 +72,8 @@ enum Node {
     Spacer {
         sizing: Sizing,
     },
-    /// A canvas element: `index` is its place in the list of the draw functions.
-    Canvas {
+    /// A paint element: `index` is its place in the list of the draw functions.
+    Paint {
         index: usize,
         sizing: Sizing,
     },
@@ -85,70 +88,161 @@ pub(super) struct Area {
     pub(super) height: u16,
 }
 
-/// Read the element `value` of the JavaScript. Each `canvas` element adds its draw function to `draws`.
-fn node<'js>(ctx: &Ctx<'js>, value: Value<'js>, draws: &mut Vec<Value<'js>>) -> rquickjs::Result<Node> {
-    let object: Object<'js> = Object::from_value(value)?;
-    let sizing = Sizing {
-        width: dimension(object.get("width")?),
-        height: dimension(object.get("height")?),
-        grow: cells(object.get("grow")?).unwrap_or(0),
-    };
-    let kind: String = object.get("kind")?;
-    Ok(match kind.as_str() {
-        "text" => Node::Text {
-            content: object.get("content")?,
-            wrap: object.get::<_, Option<bool>>("wrap")?.unwrap_or(true),
-            scroll: usize::from(cells(object.get("scroll")?).unwrap_or(0)),
-            align: match object.get::<_, Option<String>>("align")?.as_deref() {
-                Some("center") => Align::Center,
-                Some("right") => Align::Right,
-                _ => Align::Left,
-            },
-            style: style_of(ctx, object.get("cell")?)?,
-            sizing,
-        },
-        "column" | "row" => {
-            let children: Vec<Value<'js>> = object.get("children")?;
-            Node::Stack {
-                axis: if kind == "column" {
-                    Axis::Vertical
-                } else {
-                    Axis::Horizontal
-                },
-                children: children
-                    .into_iter()
-                    .map(|child| node(ctx, child, draws))
-                    .collect::<rquickjs::Result<_>>()?,
-                gap: cells(object.get("gap")?).unwrap_or(0),
-                padding: cells(object.get("padding")?).unwrap_or(0),
-                sizing,
-            }
+/// A style of the JavaScript as a key of the cache of resolved styles. Two keys are equal when the two styles are equal.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum StyleKey {
+    None,
+    Name(String),
+    Fields(Vec<FieldKey>),
+}
+
+/// The value of one field of a style object.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum FieldKey {
+    Missing,
+    Number(u64),
+    Text(String),
+    Flag(bool),
+}
+
+/// The fields of a style that change its cell.
+const STYLE_FIELDS: [&str; 9] = [
+    "fg",
+    "bg",
+    "underlineColor",
+    "bold",
+    "dim",
+    "italic",
+    "reverse",
+    "underline",
+    "inherits",
+];
+
+/// Reads the element tree of one call, and resolves each different style once.
+struct Reader<'js> {
+    ctx: Ctx<'js>,
+    resolve: Function<'js>,
+    resolved: HashMap<(StyleKey, StyleKey), Style>,
+    draws: Vec<Value<'js>>,
+}
+
+impl<'js> Reader<'js> {
+    /// The key of `style`, or `None` for a style that the cache does not take, such as a list of styles.
+    fn key(style: &Value<'js>) -> rquickjs::Result<Option<StyleKey>> {
+        if style.is_undefined() || style.is_null() {
+            return Ok(Some(StyleKey::None));
         }
-        "spacer" => Node::Spacer { sizing },
-        "canvas" => {
-            draws.push(object.get("draw")?);
-            Node::Canvas {
-                index: draws.len() - 1,
-                sizing,
-            }
+        if let Some(name) = style.as_string() {
+            return Ok(Some(StyleKey::Name(name.to_string()?)));
         }
-        _ => Node::Frame {
-            child: match object.get::<_, Option<Value<'js>>>("child")? {
-                Some(child) => Some(Box::new(node(ctx, child, draws)?)),
-                None => None,
-            },
-            title: object.get("title")?,
-            border: if object.get::<_, Option<bool>>("border")?.unwrap_or(true) {
-                Some(border(object.get::<_, Option<String>>("borderStyle")?.as_deref()))
+        let Some(object) = style.as_object().filter(|object| !object.is_array()) else {
+            return Ok(None);
+        };
+        let mut fields = Vec::with_capacity(STYLE_FIELDS.len());
+        for name in STYLE_FIELDS {
+            let value: Value<'js> = object.get(name)?;
+            fields.push(if let Some(number) = value.as_number() {
+                FieldKey::Number(number.to_bits())
+            } else if let Some(text) = value.as_string() {
+                FieldKey::Text(text.to_string()?)
+            } else if let Some(flag) = value.as_bool() {
+                FieldKey::Flag(flag)
+            } else if value.is_undefined() {
+                FieldKey::Missing
             } else {
-                None
+                return Ok(None);
+            });
+        }
+        Ok(Some(StyleKey::Fields(fields)))
+    }
+
+    /// The cell style of `style`, with `over` on top, in the theme of the JavaScript.
+    fn style(&mut self, style: Value<'js>, over: Value<'js>) -> rquickjs::Result<Style> {
+        let key = match (Self::key(&style)?, Self::key(&over)?) {
+            (Some(style), Some(over)) => Some((style, over)),
+            _ => None,
+        };
+        if let Some(cell) = key.as_ref().and_then(|key| self.resolved.get(key)) {
+            return Ok(*cell);
+        }
+        let cell: Value<'js> = self.resolve.call((style, over))?;
+        let cell = style_of(&self.ctx, Some(cell))?;
+        if let Some(key) = key {
+            self.resolved.insert(key, cell);
+        }
+        Ok(cell)
+    }
+
+    /// Read the element `value`. Each `paint` element adds its draw function to `draws`.
+    fn node(&mut self, value: Value<'js>) -> rquickjs::Result<Node> {
+        let object: Object<'js> = Object::from_value(value)?;
+        let sizing = Sizing {
+            width: dimension(object.get("width")?),
+            height: dimension(object.get("height")?),
+            grow: cells(object.get("grow")?).unwrap_or(0),
+        };
+        let kind: String = object.get("kind")?;
+        let ctx = self.ctx.clone();
+        let none = || Value::new_undefined(ctx.clone());
+        Ok(match kind.as_str() {
+            "text" => Node::Text {
+                content: object.get("content")?,
+                wrap: object.get::<_, Option<bool>>("wrap")?.unwrap_or(true),
+                scroll: usize::from(cells(object.get("scroll")?).unwrap_or(0)),
+                align: match object.get::<_, Option<String>>("align")?.as_deref() {
+                    Some("center") => Align::Center,
+                    Some("right") => Align::Right,
+                    _ => Align::Left,
+                },
+                style: self.style(object.get("style")?, none())?,
+                sizing,
             },
-            padding: cells(object.get("padding")?).unwrap_or(0),
-            style: style_of(ctx, object.get("cell")?)?,
-            title_style: style_of(ctx, object.get("titleCell")?)?,
-            sizing,
-        },
-    })
+            "column" | "row" => {
+                let children: Vec<Value<'js>> = object.get("children")?;
+                Node::Stack {
+                    axis: if kind == "column" {
+                        Axis::Vertical
+                    } else {
+                        Axis::Horizontal
+                    },
+                    children: children
+                        .into_iter()
+                        .map(|child| self.node(child))
+                        .collect::<rquickjs::Result<_>>()?,
+                    gap: cells(object.get("gap")?).unwrap_or(0),
+                    padding: cells(object.get("padding")?).unwrap_or(0),
+                    sizing,
+                }
+            }
+            "spacer" => Node::Spacer { sizing },
+            "paint" => {
+                self.draws.push(object.get("draw")?);
+                Node::Paint {
+                    index: self.draws.len() - 1,
+                    sizing,
+                }
+            }
+            _ => {
+                let style: Value<'js> = object.get("style")?;
+                Node::Frame {
+                    child: match object.get::<_, Option<Value<'js>>>("child")? {
+                        Some(child) => Some(Box::new(self.node(child)?)),
+                        None => None,
+                    },
+                    title: object.get("title")?,
+                    border: if object.get::<_, Option<bool>>("border")?.unwrap_or(true) {
+                        Some(border(object.get::<_, Option<String>>("borderStyle")?.as_deref()))
+                    } else {
+                        None
+                    },
+                    padding: cells(object.get("padding")?).unwrap_or(0),
+                    title_style: self.style(style.clone(), object.get("titleStyle")?)?,
+                    style: self.style(style, none())?,
+                    sizing,
+                }
+            }
+        })
+    }
 }
 
 fn border(style: Option<&str>) -> Border {
@@ -254,7 +348,7 @@ impl Node {
             | Self::Stack { sizing, .. }
             | Self::Frame { sizing, .. }
             | Self::Spacer { sizing }
-            | Self::Canvas { sizing, .. } => *sizing,
+            | Self::Paint { sizing, .. } => *sizing,
         }
     }
 
@@ -292,7 +386,7 @@ impl Node {
                     .map_or(0, |child| child.size(axis, cross.saturating_sub(edge), 0))
                     .saturating_add(edge)
             }
-            Self::Spacer { .. } | Self::Canvas { .. } => 0,
+            Self::Spacer { .. } | Self::Paint { .. } => 0,
         }
     }
 
@@ -355,7 +449,7 @@ impl Node {
                 }
             }
             Self::Spacer { .. } => {}
-            Self::Canvas { index, .. } => {
+            Self::Paint { index, .. } => {
                 if let Some(slot) = canvases.get_mut(*index) {
                     *slot = area;
                 }
@@ -518,19 +612,26 @@ fn draw_frame(
     }
 }
 
-/// Lay out the element `tree` in `area` of `screen`, and draw it. Gives the draw function and the area of each canvas
+/// Read the element `tree`, then lay it out in `area` of the grid of `display` and draw it. The styles resolve before
+/// the draw takes the grid, because `resolve` reads the display. Gives the draw function and the area of each paint
 /// element, in the order of the tree.
-pub(super) fn draw<'js>(
+fn draw<'js>(
     ctx: &Ctx<'js>,
-    screen: &mut Screen,
+    display: &Display,
     tree: Value<'js>,
+    resolve: Function<'js>,
     area: Area,
 ) -> rquickjs::Result<Vec<(Value<'js>, Area)>> {
-    let mut draws = Vec::new();
-    let tree = node(ctx, tree, &mut draws)?;
-    let mut canvases = vec![Area::default(); draws.len()];
-    tree.draw(screen, &mut canvases, area);
-    Ok(draws.into_iter().zip(canvases).collect())
+    let mut reader = Reader {
+        ctx: ctx.clone(),
+        resolve,
+        resolved: HashMap::new(),
+        draws: Vec::new(),
+    };
+    let tree = reader.node(tree)?;
+    let mut canvases = vec![Area::default(); reader.draws.len()];
+    tree.draw(&mut display.frame().screen, &mut canvases, area);
+    Ok(reader.draws.into_iter().zip(canvases).collect())
 }
 
 /// Add `termDrawTree` to `object`, the export object of the native module.
@@ -545,7 +646,8 @@ pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>
                   column: f64,
                   row: f64,
                   width: f64,
-                  height: f64|
+                  height: f64,
+                  resolve: Function<'js>|
                   -> rquickjs::Result<_> {
                 let display = held.display(&ctx)?;
                 let area = Area {
@@ -554,10 +656,7 @@ pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>
                     width: super::cell(width).unwrap_or(0),
                     height: super::cell(height).unwrap_or(0),
                 };
-                let canvases = {
-                    let mut frame = display.frame();
-                    draw(&ctx, &mut frame.screen, tree, area)?
-                };
+                let canvases = draw(&ctx, &display, tree, resolve, area)?;
                 let list = rquickjs::Array::new(ctx.clone())?;
                 for (index, (draw, area)) in canvases.into_iter().enumerate() {
                     let entry = Object::new(ctx.clone())?;
@@ -640,11 +739,11 @@ mod tests {
             Axis::Vertical,
             vec![
                 text("head", Sizing::default()),
-                Node::Canvas {
+                Node::Paint {
                     index: 0,
                     sizing: grow(1),
                 },
-                Node::Canvas {
+                Node::Paint {
                     index: 1,
                     sizing: grow(2),
                 },
@@ -674,13 +773,13 @@ mod tests {
         let tree = stack(
             Axis::Horizontal,
             vec![
-                Node::Canvas {
+                Node::Paint {
                     index: 0,
                     sizing: fixed,
                 },
-                Node::Canvas { index: 1, sizing: half },
+                Node::Paint { index: 1, sizing: half },
                 Node::Spacer { sizing: grow(1) },
-                Node::Canvas {
+                Node::Paint {
                     index: 2,
                     sizing: grow(1),
                 },
@@ -720,15 +819,15 @@ mod tests {
         let tree = stack(
             Axis::Vertical,
             vec![
-                Node::Canvas {
+                Node::Paint {
                     index: 0,
                     sizing: fixed(3),
                 },
-                Node::Canvas {
+                Node::Paint {
                     index: 1,
                     sizing: fixed(3),
                 },
-                Node::Canvas {
+                Node::Paint {
                     index: 2,
                     sizing: fixed(3),
                 },

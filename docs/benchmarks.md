@@ -135,6 +135,21 @@ its identity, so each one misses. The same tree with one shared style object dra
 is the pass in JavaScript that resolves and writes a `cell` on each of the 1,000 elements. A screen of shown content
 (`widgets`) stays near the spike (0.300 ms against 0.265 ms).
 
+### Styles resolved in Rust (2026-12-04)
+
+Rust now resolves the style of each element while it reads the tree: an element with no style takes the base style, and
+each different style calls the theme of the JavaScript once in a render, through a key of its fields. The pass in
+JavaScript and its writes on each element are gone. Old build against new build, the same scenario files, load
+average 8 to 10, 5 runs, alternating; each pair wrote the same bytes, so the output did not change. No errors.
+
+| Scenario | old draw p50 ms | new draw p50 ms | old latency p95 ms | new latency p95 ms |
+| --- | --- | --- | --- | --- |
+| widgets | 0.305 (0.278–0.315) | 0.282 (0.265–0.297) | 0.497 (0.379–0.775) | 0.400 (0.342–0.415) |
+| items-tree (1,000 elements) | 2.376 (2.148–2.443) | 1.164 (1.065–1.265) | 2.641 (2.516–3.559) | 1.414 (1.342–2.657) |
+| items-canvas (no tree) | 0.145 (0.132–0.148) | 0.142 (0.134–0.145) | 0.215 (0.186–0.264) | 0.214 (0.200–0.716) |
+
+`items-tree` is back at the cost of the spike (1.098 ms): about 1 µs for each element, which Rust spends reading it.
+
 ## The start of `kvik run`
 
 A release build of `kvik-cli` (7.9 MB), a warm strip cache, 20 runs each, from a Python loop that checks the exit

@@ -6,9 +6,9 @@
 import type {
   BoxElement,
   BoxOptions,
-  CanvasElement,
   Element,
   ElementSizing,
+  PaintElement,
   StackElement,
   StackOptions,
   TextElement,
@@ -35,6 +35,6 @@ export function spacer(options: ElementSizing = {}): Element {
   return { kind: "spacer", grow: 1, ...options };
 }
 
-export function canvas(draw: CanvasElement["draw"], options: ElementSizing = {}): CanvasElement {
-  return { kind: "canvas", draw, ...options };
+export function paint(draw: PaintElement["draw"], options: ElementSizing = {}): PaintElement {
+  return { kind: "paint", draw, ...options };
 }

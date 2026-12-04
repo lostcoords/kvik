@@ -59,9 +59,10 @@ export function createCanvas(screen: Screen, rect: Rect, clip: Rect, base?: Canv
       return createCanvas(screen, part, intersect(clip, part), base);
     },
     render(tree: Element): void {
-      resolve(tree, screen, base);
       const shown = intersect(clip, rect);
-      const canvases = termDrawTree(tree, shown.column, shown.row, shown.width, shown.height);
+      const canvases = termDrawTree(tree, shown.column, shown.row, shown.width, shown.height, (style, over) =>
+        screen.resolve(layered(layered(base, style), over)),
+      );
       for (const entry of canvases) {
         const part = { column: entry.column, row: entry.row, width: entry.width, height: entry.height };
         entry.draw(createCanvas(screen, part, part, base));
@@ -74,35 +75,6 @@ export function createCanvas(screen: Screen, rect: Rect, clip: Rect, base?: Canv
 export function layered(under: CanvasStyle | undefined, over: CanvasStyle | undefined): CanvasStyle | undefined {
   if (under === undefined || over === undefined) return over ?? under;
   return [under, over].flat() as CanvasStyle;
-}
-
-/**
- * Give each text and box of `tree` its cell style: its style over `base`, in the theme of `screen`, as `cell` and
- * `titleCell`, which Rust reads.
- *
- * @param tree The element tree.
- * @param screen The screen whose theme resolves the styles.
- * @param base The style below each style.
- */
-function resolve(tree: Element, screen: Screen, base: CanvasStyle | undefined): void {
-  const element = tree as Element & { cell?: TermStyle; titleCell?: TermStyle };
-  switch (element.kind) {
-    case "text":
-      element.cell = screen.resolve(layered(base, element.style));
-      return;
-    case "box":
-      element.cell = screen.resolve(layered(base, element.style));
-      element.titleCell = screen.resolve(layered(layered(base, element.style), element.titleStyle));
-      if (element.child !== undefined) resolve(element.child, screen, base);
-      return;
-    case "column":
-    case "row":
-      for (const child of element.children) resolve(child, screen, base);
-      return;
-    case "spacer":
-    case "canvas":
-      return;
-  }
 }
 
 /** A run of display text with the styles that cover it. A mark with `wholeRows` also fills the rest of its row. */

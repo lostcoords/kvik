@@ -145,17 +145,21 @@ once: it takes the view tree and the plugin model from the history of kvik into 
 4. Done: Rust gives the key events of `Terminal` in the web shape (`termRun` with `web`), and the converter in
    TypeScript is gone. The view tree keeps its own key shape until step 8.
 5. Done: the element tree is the helper layer (decided 2026-12-04 after the spike in `docs/benchmarks.md`): `column`, `row`,
-   `text`, `box`, `spacer`, and `canvas(draw)` for custom drawing, given to `canvas.render(tree)` in `onDraw`. Sizes
+   `text`, `box`, `spacer`, and `paint(draw)` for custom drawing (named after the paint worklets of CSS, so it does not
+   shadow the parameter `canvas` of `onDraw`), given to `canvas.render(tree)` in `onDraw`. Sizes
    are `width` and `height` (cells or `"50%"`), `grow`, `gap`, `padding`, `align`; a box has `title` and
    `borderStyle` (`single`, `double`, `rounded`, `heavy`). The names are the words of CSS flexbox and of OpenTUI, not
    of Swift. `Layout`, `Block`, and `Paragraph` leave the public API.
-6. `list(items, { state })` with `ListState`, as ratatui: the program owns the state, and Rust reads only the rows that
+   Rust resolves the styles while it reads the tree, once for each different style in a render.
+6. `image(bitmap, options)`: an element that draws an `ImageBitmap` (kitty images, else half-blocks), and takes the
+   rows of its aspect at its width, as `tui.imageRows` gives them.
+7. `list(items, { state })` with `ListState`, as ratatui: the program owns the state, and Rust reads only the rows that
    fit, so a list of 100,000 items costs what its shown rows cost.
-7. `input` and `textarea` with their state, then `table`, `tabs`, `progress`, `spinner`, `markdown`, `layers` for
+8. `input` and `textarea` with their state, then `table`, `tabs`, `progress`, `spinner`, `markdown`, `layers` for
    dialogs, the toast, the status bar, and the key bindings with their help. Later: an `id` on an element, and
    `render` gives the rect of each id, for the mouse.
-8. kvik drops the view tree and the plugin model.
-9. yuke: one change to the new kvik.
+9. kvik drops the view tree and the plugin model.
+10. yuke: one change to the new kvik.
 
 Each step keeps the benchmark numbers or explains a change.
 

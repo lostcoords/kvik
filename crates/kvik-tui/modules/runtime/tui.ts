@@ -3,7 +3,7 @@
 import { startCore } from "kvik:internal/tui/boot";
 import { DEFAULT_THEME } from "kvik:internal/tui/default-theme";
 import { TextEditor } from "kvik:internal/tui/editor";
-import { box, canvas, column, row, spacer, text } from "kvik:internal/tui/elements";
+import { box, column, paint, row, spacer, text } from "kvik:internal/tui/elements";
 import { fuzzyMatch } from "kvik:internal/tui/fuzzy";
 import { parseKeys, strokeOf } from "kvik:internal/tui/keys";
 import { stack } from "kvik:internal/tui/layout";
@@ -19,7 +19,6 @@ import type { Tui, WrappedRow } from "kvik:tui";
 
 export {
   box,
-  canvas,
   column,
   fit,
   fuzzyMatch,
@@ -27,6 +26,7 @@ export {
   Markdown,
   measure,
   Picker,
+  paint,
   parseKeys,
   row,
   ScrollList,

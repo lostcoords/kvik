@@ -1384,8 +1384,8 @@ async fn a_terminal_opens_only_through_open_and_with_a_terminal() {
 }
 
 #[tokio::test(flavor = "local")]
-async fn render_draws_a_tree_and_gives_each_canvas_element_its_rect() {
-    let folder = folder("render_draws_a_tree_and_gives_each_canvas_element_its_rect");
+async fn render_draws_a_tree_and_gives_each_paint_element_its_rect() {
+    let folder = folder("render_draws_a_tree_and_gives_each_paint_element_its_rect");
     let output = Output::default();
     let size = Size { columns: 20, rows: 4 };
     let (display, _requests) = Display::new(size, Box::new(output.clone()), TRUECOLOR).unwrap();
@@ -1393,7 +1393,7 @@ async fn render_draws_a_tree_and_gives_each_canvas_element_its_rect() {
     let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), faults).await;
     evaluate::<()>(
         &runtime,
-        "const { Terminal, box, canvas, column, row, text } = await import('kvik:tui');
+        "const { Terminal, box, paint, column, row, text } = await import('kvik:tui');
          globalThis.rects = [];
          await Terminal.open({
            onDraw: (screen) => screen.render(
@@ -1401,7 +1401,7 @@ async fn render_draws_a_tree_and_gives_each_canvas_element_its_rect() {
                text('title', { style: { fg: 'accent' } }),
                row([
                  box(text('in box'), { title: 'B', width: 10 }),
-                 canvas((part) => { rects.push(`${part.width}x${part.height}`); part.text(0, 0, 'drawn'); }, { grow: 1 }),
+                 paint((part) => { rects.push(`${part.width}x${part.height}`); part.text(0, 0, 'drawn'); }, { grow: 1 }),
                ], { grow: 1 }),
              ]),
            ),
@@ -1426,5 +1426,45 @@ async fn render_draws_a_tree_and_gives_each_canvas_element_its_rect() {
     assert!(
         before.contains("38;2;"),
         "the theme color of the title is missing: {before:?}"
+    );
+}
+
+#[tokio::test(flavor = "local")]
+async fn render_gives_equal_styles_one_cell_and_different_styles_their_own() {
+    let folder = folder("render_gives_equal_styles_one_cell_and_different_styles_their_own");
+    let output = Output::default();
+    let (display, _requests) =
+        Display::new(Size { columns: 12, rows: 4 }, Box::new(output.clone()), TRUECOLOR).unwrap();
+    let (faults, _reports) = mpsc::unbounded_channel();
+    let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), faults).await;
+    evaluate::<()>(
+        &runtime,
+        "const { Terminal, column, text } = await import('kvik:tui');
+         await Terminal.open({
+           onDraw: (screen) => screen.render(column([
+             text('red1', { style: { fg: '#ff0000' } }),
+             text('red2', { style: { fg: '#ff0000' } }),
+             text('green', { style: { fg: '#00ff00', bold: true } }),
+             text('plain'),
+           ])),
+         });",
+    )
+    .await
+    .unwrap();
+    tui.show(None);
+    kvik_core::wait_for_settled().await;
+
+    let text = output.text(&display);
+    let style_of = |word: &str| {
+        let at = text.find(word).unwrap();
+        let start = text[..at].rfind('H').unwrap_or(0);
+        text[start..at].to_owned()
+    };
+    assert!(style_of("red1").contains("38;2;255;0;0"), "{text:?}");
+    assert!(style_of("red2").contains("38;2;255;0;0"), "{text:?}");
+    assert!(style_of("green").contains("38;2;0;255;0"), "{text:?}");
+    assert!(
+        !style_of("plain").contains("255;0;0") && !style_of("plain").contains("0;255;0"),
+        "{text:?}"
     );
 }

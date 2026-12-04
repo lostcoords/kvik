@@ -1,5 +1,5 @@
 declare module "kvik:internal/tui/native" {
-  import type { Cursor, Frame } from "kvik:tui";
+  import type { CanvasStyle, Cursor, Frame } from "kvik:tui";
 
   /** A color of the terminal grid: a palette index from 0 to 255, `#` and six hex digits, or `reset`. */
   export type TermColor = number | `#${string}` | "reset";
@@ -27,9 +27,9 @@ declare module "kvik:internal/tui/native" {
   export function termRequestFrame(delay: number): void;
 
   /**
-   * Lay out the element tree `tree` in the rect from (`column`, `row`) of `width` × `height` cells, and draw it. Each
-   * text and box has its resolved styles as `cell` and `titleCell`. Gives the draw function and the rect of each canvas
-   * element, in the order of the tree.
+   * Lay out the element tree `tree` in the rect from (`column`, `row`) of `width` × `height` cells, and draw it.
+   * `resolve` gives the cell style of a style with `over` on top; Rust calls it once for each different pair. Gives the
+   * draw function and the rect of each paint element, in the order of the tree.
    */
   export function termDrawTree(
     tree: object,
@@ -37,6 +37,7 @@ declare module "kvik:internal/tui/native" {
     row: number,
     width: number,
     height: number,
+    resolve: (style: CanvasStyle | undefined, over: CanvasStyle | undefined) => TermStyle,
   ): {
     draw: (canvas: import("kvik:tui").Canvas) => void;
     column: number;

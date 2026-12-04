@@ -298,7 +298,7 @@ declare module "kvik:tui" {
     /** The whole canvas as a rect from (0, 0). */
     readonly area: Rect;
     /**
-     * Lay out the element tree `tree` in the canvas and draw it, in Rust, in one call. The canvas elements of the tree
+     * Lay out the element tree `tree` in the canvas and draw it, in Rust, in one call. The paint elements of the tree
      * then draw on canvases of their rects.
      *
      * ```ts
@@ -1352,14 +1352,14 @@ declare module "kvik:tui" {
     readonly kind: "spacer";
   }
 
-  /** An element that draws itself: after the layout, `draw` gets a canvas of its rect. */
-  export interface CanvasElement extends ElementSizing {
-    readonly kind: "canvas";
+  /** An element that paints itself: after the layout, `draw` gets a canvas of its rect, as a paint worklet of CSS. */
+  export interface PaintElement extends ElementSizing {
+    readonly kind: "paint";
     readonly draw: (canvas: Canvas) => void;
   }
 
   /** A part of a screen. Each frame builds a new tree, and `canvas.render` lays it out and draws it in Rust. */
-  export type Element = TextElement | StackElement | BoxElement | SpacerElement | CanvasElement;
+  export type Element = TextElement | StackElement | BoxElement | SpacerElement | PaintElement;
 
   /** Text that wraps at the width of its rect. Rust wraps and measures it. */
   export function text(content: string, options?: TextOptions): TextElement;
@@ -1371,8 +1371,8 @@ declare module "kvik:tui" {
   export function box(child?: Element, options?: BoxOptions): BoxElement;
   /** An empty element that takes the cells that are left. */
   export function spacer(options?: ElementSizing): Element;
-  /** An element that draws itself on a canvas of its rect. */
-  export function canvas(draw: (canvas: Canvas) => void, options?: ElementSizing): CanvasElement;
+  /** An element that paints itself on a canvas of its rect. */
+  export function paint(draw: (canvas: Canvas) => void, options?: ElementSizing): PaintElement;
 
   /**
    * A key of `Terminal`, with the names of the web: `key` is `"ArrowUp"`, `"Escape"`, `"Enter"`, `"F1"`, or the
