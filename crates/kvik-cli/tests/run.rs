@@ -1,5 +1,5 @@
-//! `kvik run`, through the built binary: the output, the arguments, the exit codes, and the end of a program, as Deno
-//! gives them.
+//! `kvik run` and `kvik test`, through the built binary: the output, the arguments, the exit codes, and the end of a
+//! program, as Deno gives them.
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 use std::process::{Command, Output};
@@ -173,4 +173,166 @@ fn help_and_version_write_to_stdout() {
     assert!(help.stdout.starts_with("Usage: kvik run <file>"), "{}", help.stdout);
     assert_eq!(version.stdout, format!("kvik {}\n", env!("CARGO_PKG_VERSION")));
     assert_eq!((help.code, version.code), (Some(0), Some(0)));
+}
+
+/// `text` without its durations, such as `(12ms)` or `(80µs)`, without the lines of a stack, and without the empty
+/// lines at its end.
+fn steady(text: &str) -> String {
+    let mut lines = Vec::new();
+    for line in text.lines().filter(|line| !line.starts_with("    at ")) {
+        let mut kept = String::new();
+        let mut rest = line;
+        while let Some(start) = rest.find(" (") {
+            let (before, after) = rest.split_at(start);
+            kept.push_str(before);
+            let inside = &after[2..];
+            let digits = inside.find(|character: char| !character.is_ascii_digit()).unwrap_or(0);
+            let unit = ["ms)", "µs)", "s)"]
+                .into_iter()
+                .find(|unit| inside[digits..].starts_with(unit));
+            match unit {
+                Some(unit) if digits > 0 => {
+                    kept.push_str(" (…)");
+                    rest = &inside[digits + unit.len()..];
+                }
+                _ => {
+                    kept.push_str(" (");
+                    rest = inside;
+                }
+            }
+        }
+        kept.push_str(rest);
+        lines.push(kept);
+    }
+    lines.join("\n").trim_end().to_owned()
+}
+
+#[test]
+fn kvik_test_runs_each_test_file_and_reports_as_deno_test() {
+    let run = kvik(
+        "test-output",
+        &[
+            (
+                "math.test.ts",
+                r#"import { assertEquals } from "kvik:assert";
+import { test } from "kvik:test";
+test("adds", () => assertEquals(1 + 1, 2));
+test("fails", () => assertEquals({ a: [1, 2] }, { a: [1, 3] }));
+test({ name: "skipped", ignore: true, fn() {} });
+test("logs", () => console.log("hello from a test"));
+test("steps", async (t) => {
+  await t.step("one", () => {});
+  await t.step("two", () => { throw new Error("step broke"); });
+});
+test({ name: "hangs", fn: () => new Promise(() => {}) });
+test({ name: "loops", timeout: 50, fn: () => { while (true) {} } });
+test("nested", async (t) => {
+  await t.step("outer", async (t) => {
+    await t.step("inner", () => {});
+  });
+});
+"#,
+            ),
+            (
+                "other_test.ts",
+                r#"import { test } from "kvik:test"; test("other", () => {});"#,
+            ),
+            ("broken.test.ts", r#"throw new Error("import broke");"#),
+            ("notes.ts", "not a test file"),
+        ],
+        &["test"],
+    );
+
+    assert_eq!(
+        steady(&run.stdout),
+        r"Uncaught error from ./broken.test.ts FAILED
+running 8 tests from ./math.test.ts
+adds ... ok (…)
+fails ... FAILED (…)
+skipped ... ignored (…)
+logs ...
+------- output -------
+hello from a test
+----- output end -----
+logs ... ok (…)
+steps ...
+  one ... ok (…)
+  two ... FAILED (…)
+steps ... FAILED (due to 1 failed step) (…)
+hangs ... FAILED (…)
+loops ... FAILED (…)
+nested ...
+  outer ...
+    inner ... ok (…)
+  outer ... ok (…)
+nested ... ok (…)
+running 1 test from ./other_test.ts
+other ... ok (…)
+
+ ERRORS 
+
+./broken.test.ts (uncaught error)
+error: Error: import broke
+This error was not caught from a test and caused the test runner to fail on the referenced module.
+It most likely originated from a dangling promise, event/timeout handler or top-level code.
+
+fails => ./math.test.ts:4:1
+error: AssertionError: Values are not equal.
+at .a[1]: expected 3, got 2
+
+steps ... two => ./math.test.ts:9:11
+error: Error: step broke
+
+hangs => ./math.test.ts:11:1
+error: Promise resolution is still pending but the event loop has already resolved.
+
+loops => ./math.test.ts:12:1
+error: Test timed out after 50ms.
+
+ FAILURES 
+
+./broken.test.ts (uncaught error)
+fails => ./math.test.ts:4:1
+steps ... two => ./math.test.ts:9:11
+hangs => ./math.test.ts:11:1
+loops => ./math.test.ts:12:1
+
+FAILED | 4 passed (3 steps) | 5 failed (1 step) | 1 ignored (…)"
+    );
+    assert_eq!(run.stderr, "error: Test failed\n");
+    assert_eq!(run.code, Some(1));
+}
+
+#[test]
+fn kvik_test_with_a_filter_or_only_runs_a_part_and_only_fails_the_run() {
+    let source = r#"import { test } from "kvik:test";
+test("first", () => {});
+test("second", () => {});
+"#;
+    let filtered = kvik("test-filter", &[("a.test.ts", source)], &["test", "--filter", "sec"]);
+    assert_eq!(
+        steady(&filtered.stdout),
+        "running 1 test from ./a.test.ts\nsecond ... ok (…)\n\nok | 1 passed | 0 failed | 1 filtered out (…)"
+    );
+    assert_eq!(filtered.code, Some(0));
+
+    let only = kvik(
+        "test-only",
+        &[("a.test.ts", &source.replace(r#"test("first""#, r#"test.only("first""#))],
+        &["test"],
+    );
+    assert!(
+        steady(&only.stdout).ends_with("ok | 1 passed | 0 failed | 1 filtered out (…)"),
+        "{}",
+        only.stdout
+    );
+    assert_eq!(only.stderr, "error: Test failed because the \"only\" option was used\n");
+    assert_eq!(only.code, Some(1));
+}
+
+#[test]
+fn kvik_test_without_a_test_file_fails() {
+    let run = kvik("test-none", &[("main.ts", "")], &["test"]);
+    assert_eq!(run.stderr, "error: No test modules found\n");
+    assert_eq!(run.code, Some(1));
 }

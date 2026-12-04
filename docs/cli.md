@@ -9,7 +9,8 @@ kvik stays consistent. Each change from Deno has a reason in this file.
 ## Scope
 
 - The first version has `kvik run` and `kvik compile`.
-- `kvik test`, `kvik types`, `kvik check`, the import map `kvik.json`, and `compile --target` come later.
+- `kvik test` exists (see its section).
+- `kvik types`, `kvik check`, the import map `kvik.json`, and `compile --target` come later.
 - A crate `kvik-cli` holds the binary `kvik`. It turns on every feature of `kvik` and installs `kvik-tui`. It parses
   its arguments with no new dependency.
 
@@ -102,6 +103,33 @@ is the one of `node:process`, which Deno also gives.
 - stdin and stdout must be a terminal. Else `term.run` throws, and the program can catch it.
 - `console` writes while the interface runs break the screen. Later work routes them to the notices
   (yuke-rs `notes/kvik-registry.md`, "console and faults in a TUI program").
+
+## `kvik test`
+
+`kvik test [--filter <text>] [--fail-fast] [paths...]` copies `deno test`. The crate `kvik-test` holds the runner.
+
+- Each path is a test file, or a folder. Below a folder, a test file has the name `{*_,*.,}test.{ts,mts,js,mjs}`, as in
+  Deno. A folder whose name starts with `.`, and `node_modules`, stay out. Without a path, the current folder.
+- A test file registers its tests with `test` of `kvik:test`, which has the forms, the options (`ignore`, `only`,
+  `timeout`), the steps (`t.step`), and the hooks (`beforeAll`, `beforeEach`, `afterEach`, `afterAll`) of `Deno.test`.
+  `kvik:assert` copies `@std/assert` 1.0.19. The body of a failed `assertEquals` names the first difference by its path,
+  in place of the diff of std.
+- Each file runs in its own runtime, and its tests run one after another, in the order of their registration, as in
+  Deno. The runtime has every module, as in `kvik run`.
+- The output copies the `pretty` reporter of Deno on stdout: `running N tests from ./file`, a line for each test and
+  step, the `console` output of a test between `------- output -------` and `----- output end -----`, the sections
+  `ERRORS` and `FAILURES`, and the line of the counts.
+- A test fails when it throws, when its promise rejects, when a fault comes during it, when it runs past its `timeout`
+  (`Test timed out after <n>ms.`), and when the engine is idle with its promise pending (`Promise resolution is still
+  pending but the event loop has already resolved.`). A throw outside of a test fails its file (`Uncaught error from
+  ./file FAILED`).
+- `--filter` runs the tests whose name has the text, or matches `/pattern/`. `--fail-fast` stops after the first
+  failure.
+- Exit codes, as in Deno: 0 when each test passed. 1 with `error: Test failed` on stderr after a failure, with
+  `error: Test failed because the "only" option was used` when a test has `only`, and with
+  `error: No test modules found` without a test file.
+- Missing from Deno: `--parallel`, `--watch`, `--coverage`, `--doc`, `--shuffle`, `--shard`, the other reporters, the
+  sanitizers, the permissions, `retry`, `repeats`, and `test.each`.
 
 ## `kvik compile`
 
