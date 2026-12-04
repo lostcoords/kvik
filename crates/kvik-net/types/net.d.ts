@@ -5,8 +5,9 @@
  * member of `Deno.connect` and `Deno.listen`, and some members of Deno are missing.
  * - A failure throws the error of `kvik:errors` that Deno throws, such as `NotFound` or `AddrInUse`, with the POSIX name
  *   as `code`.
- * - A call after `close`, and a second `close`, throws `BadResource`. A close stops each pending read and write with
- *   `Interrupted`, and each pending accept with `BadResource`. `using` closes only an open connection or listener.
+ * - A call after `close`, and a second `close`, throws `BadResource`. A close errors the stream of the connection with
+ *   `BadResource`, rejects each pending write with `Interrupted`, and rejects each pending accept with `BadResource`.
+ *   `using` closes only an open connection or listener.
  * - To stop on an abort, close the connection in a listener of the signal, as in Deno.
  * - The close of the runtime closes each open connection and listener.
  * - The runtime sets no limit on the time or on the bytes.
@@ -40,7 +41,7 @@ declare module "kvik:net" {
      * always the whole length; Deno can give less, so code for both loops until each byte is written.
      */
     write: (bytes: Uint8Array) => Promise<number>;
-    /** Close the connection. A pending read or write rejects with `Interrupted`. A second close throws `BadResource`. */
+    /** Close the connection. */
     close: () => void;
   }
 
@@ -62,15 +63,12 @@ declare module "kvik:net" {
   export interface UnixListener extends Disposable {
     /** The address of the socket of the listener. */
     readonly addr: UnixAddr;
-    /**
-     * The next connection. Several calls can wait at once. A close rejects each pending and later call with
-     * `BadResource`. A failed call leaves the listener open.
-     */
+    /** The next connection. Several calls can wait at once. A failed call leaves the listener open. */
     accept: () => Promise<UnixConn>;
     /**
      * Close the listener and remove its socket file, as Deno does. Accepted connections stay open. A client loses its
-     * connection when no `accept` gets it. A second close throws `BadResource`. A failed removal throws the error of
-     * `kvik:errors`, and the caller removes the file.
+     * connection when no `accept` gets it. A failed removal throws the error of `kvik:errors`, and the caller removes the
+     * file.
      */
     close: () => void;
   }

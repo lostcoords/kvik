@@ -1,6 +1,6 @@
 /** The connections and the listener of `kvik:net`, with the close rules of Deno. */
 
-import { BadResource, Interrupted, type OsErrorRecord, osError } from "kvik:internal/errors";
+import { BadResource, osError } from "kvik:internal/errors";
 import {
   type NetConnection,
   type NetListener,
@@ -14,24 +14,6 @@ import {
 import { ReadableStream } from "kvik:internal/web/streams";
 import type { UnixAddr, UnixConn, UnixListener } from "kvik:net";
 
-/**
- * The error of a failed native: the error of its record, or `stopped` when a close stopped it.
- *
- * @param error What the native rejected or threw with.
- * @param stopped The error of an operation that a close stopped.
- * @returns The error that the script gets.
- */
-export function netFailure(error: unknown, stopped: () => Error): unknown {
-  if (typeof error !== "object" || error === null || error instanceof Error) return error;
-  if ("cancelled" in error) return stopped();
-  return osError(error as OsErrorRecord);
-}
-
-/** The error of a read or a write that a close stopped, as in Deno. */
-function interrupted(): Error {
-  return Object.assign(new Interrupted("operation canceled"), { code: "EINTR" });
-}
-
 /** The error of a call after a close, as in Deno. */
 function badResource(): Error {
   return new BadResource("Bad resource ID");
@@ -44,8 +26,6 @@ export class Connection implements UnixConn {
   #writing: Promise<unknown> = Promise.resolve();
   #controller: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>> | undefined;
   #closed = false;
-  /** The stream closed or errored, so the controller takes no more calls. */
-  #ended = false;
 
   constructor(native: NetConnection) {
     this.#native = native;
@@ -59,20 +39,15 @@ export class Connection implements UnixConn {
           try {
             chunk = await netRead(this.#native);
           } catch (error) {
-            this.#ended = true;
-            throw netFailure(error, streamClosed);
+            throw osError(error);
           }
           if (chunk !== undefined) return controller.enqueue(chunk);
           // As in Deno, the end of the stream closes the connection.
-          this.#ended = true;
           controller.close();
           this.#release();
         },
         // As in Deno, a cancel of the stream closes the connection.
-        cancel: () => {
-          this.#ended = true;
-          this.#release();
-        },
+        cancel: () => this.#release(),
       },
       // Each read pulls one chunk from the socket, so nothing waits in a queue.
       { highWaterMark: 0 },
@@ -88,7 +63,7 @@ export class Connection implements UnixConn {
       .then(
         () => copy.length,
         (error: unknown) => {
-          throw netFailure(error, interrupted);
+          throw osError(error);
         },
       );
     this.#writing = written.catch(() => undefined);
@@ -98,9 +73,8 @@ export class Connection implements UnixConn {
   close(): void {
     if (this.#closed) throw badResource();
     this.#release();
-    if (this.#ended) return;
-    this.#ended = true;
-    this.#controller?.error(streamClosed());
+    // The error of a stream that already ended or failed does nothing.
+    this.#controller?.error(new BadResource("The stream's underlying resource was closed or consumed"));
   }
 
   [Symbol.dispose](): void {
@@ -109,20 +83,9 @@ export class Connection implements UnixConn {
 
   /** Close the socket. Each pending read and write rejects with `Interrupted`. */
   #release(): void {
-    if (this.#closed) return;
     this.#closed = true;
     netClose(this.#native);
   }
-}
-
-/** The error of a stream whose connection closed, as in Deno. */
-function streamClosed(): Error {
-  return new BadResource("The stream's underlying resource was closed or consumed");
-}
-
-/** The error of an accept on a closed listener, as in Deno. */
-function listenerClosed(): Error {
-  return new BadResource("Listener has been closed");
 }
 
 export class Listener implements UnixListener {
@@ -135,22 +98,21 @@ export class Listener implements UnixListener {
     try {
       this.#native = netListen(path);
     } catch (error) {
-      throw netFailure(error, listenerClosed);
+      throw osError(error);
     }
   }
 
   async accept(): Promise<UnixConn> {
-    if (this.#closed) throw listenerClosed();
     let native: NetConnection;
     try {
       native = await netAccept(this.#native);
     } catch (error) {
-      throw netFailure(error, listenerClosed);
+      throw osError(error);
     }
     // A close can come after the native accept and before this check.
     if (this.#closed) {
       netClose(native);
-      throw listenerClosed();
+      throw new BadResource("Listener has been closed");
     }
     return new Connection(native);
   }
@@ -161,7 +123,7 @@ export class Listener implements UnixListener {
     try {
       netUnlisten(this.#native);
     } catch (error) {
-      throw netFailure(error, badResource);
+      throw osError(error);
     }
   }
 

@@ -2,7 +2,8 @@
 //! - `netConnect` connects to a path. `netRead` reads one chunk, and gives `undefined` at the end.
 //! - `netWrite` writes each byte. `netClose` shuts down both directions of the socket.
 //! - `netListen` binds a path. `netAccept` gives the next connection. `netUnlisten` closes and removes the socket file.
-//! - A failure rejects with an [`OsError`]. A close stops each pending read, write, and accept with `{ cancelled: true }`.
+//! - A failure rejects with an [`OsError`]. A close rejects each pending read and write with `Interrupted`, and each
+//!   pending accept with `BadResource`, as Deno does.
 
 use std::future::poll_fn;
 use std::io;
@@ -17,7 +18,7 @@ use rustix::net::{Shutdown, shutdown};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_util::sync::CancellationToken;
 
-use kvik_core::native::{cancelled, reject};
+use kvik_core::native::reject;
 use kvik_core::os::OsError;
 
 /// The most bytes of one read.
@@ -97,7 +98,7 @@ fn add_connections<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Resul
                     read = poll_fn(|task| {
                         let state = connection.borrow();
                         let Some(stream) = &state.stream else {
-                            return Poll::Ready(Err(cancelled(&ctx)));
+                            return Poll::Ready(Err(interrupted(&ctx)));
                         };
                         loop {
                             ready!(stream.poll_read_ready(task)).map_err(|error| failure(&ctx, &error))?;
@@ -107,7 +108,7 @@ fn add_connections<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Resul
                             }
                         }
                     }) => read,
-                    () = stop.cancelled() => return Err(cancelled(&ctx)),
+                    () = stop.cancelled() => return Err(interrupted(&ctx)),
                 };
                 match read? {
                     0 => Ok(None),
@@ -129,7 +130,7 @@ fn add_connections<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Resul
                         written = poll_fn(|task| {
                             let state = connection.borrow();
                             let Some(stream) = &state.stream else {
-                                return Poll::Ready(Err(cancelled(&ctx)));
+                                return Poll::Ready(Err(interrupted(&ctx)));
                             };
                             while written < bytes.len() {
                                 ready!(stream.poll_write_ready(task))
@@ -143,7 +144,7 @@ fn add_connections<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Resul
                             }
                             Poll::Ready(Ok(()))
                         }) => written,
-                        () = stop.cancelled() => Err(cancelled(&ctx)),
+                        () = stop.cancelled() => Err(interrupted(&ctx)),
                     }
                 })
             },
@@ -194,11 +195,11 @@ fn add_listeners<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<
                     (state.socket.clone(), state.stop.clone())
                 };
                 let Some(shared) = shared else {
-                    return Err(cancelled(&ctx));
+                    return Err(listener_closed(&ctx));
                 };
                 let accepted = tokio::select! {
                     accepted = shared.accept() => accepted,
-                    () = stop.cancelled() => return Err(cancelled(&ctx)),
+                    () = stop.cancelled() => return Err(listener_closed(&ctx)),
                 };
                 let (stream, _address) = accepted.map_err(|error| failure(&ctx, &error))?;
                 Class::instance(ctx.clone(), Connection::of(stream))
@@ -225,4 +226,21 @@ fn add_listeners<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<
 /// Throw the record of `error`, as Deno gives it: a network error names no operation.
 fn failure(ctx: &Ctx<'_>, error: &io::Error) -> rquickjs::Error {
     reject(ctx, OsError::new(error))
+}
+
+/// Throw the error of a read or a write that a close stopped, as Deno gives it.
+fn interrupted(ctx: &Ctx<'_>) -> rquickjs::Error {
+    failure(ctx, &io::Error::new(io::ErrorKind::Interrupted, "operation canceled"))
+}
+
+/// Throw the error of an accept on a closed listener, as Deno gives it.
+fn listener_closed(ctx: &Ctx<'_>) -> rquickjs::Error {
+    reject(
+        ctx,
+        OsError {
+            name: "BadResource",
+            code: None,
+            message: "Listener has been closed".to_owned(),
+        },
+    )
 }
