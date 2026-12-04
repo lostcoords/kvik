@@ -112,8 +112,8 @@ is the one of `node:process`, which Deno also gives.
   Deno. A folder whose name starts with `.`, and `node_modules`, stay out. Without a path, the current folder.
 - A test file registers its tests with `test` of `kvik:test`, which has the forms, the options (`ignore`, `only`,
   `timeout`), the steps (`t.step`), and the hooks (`beforeAll`, `beforeEach`, `afterEach`, `afterAll`) of `Deno.test`.
-  `kvik:assert` copies `@std/assert` 1.0.19. The body of a failed `assertEquals` names the first difference by its path,
-  in place of the diff of std.
+  `kvik:assert` copies `@std/assert` 1.0.19, with the text of std without colors (`NO_COLOR`), its diff included. A
+  value in a failure shows as `Deno.inspect` shows it, and a thrown value that is no `Error` shows the same way.
 - Each file runs in its own runtime, and its tests run one after another, in the order of their registration, as in
   Deno. The runtime has every module, as in `kvik run`.
 - The output copies the `pretty` reporter of Deno on stdout: `running N tests from ./file` (a path relative to the

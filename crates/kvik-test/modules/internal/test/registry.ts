@@ -3,7 +3,18 @@
  * runs them one by one, as the runner of `deno test` does. It sees each step of a test through the functions of `bind`.
  */
 
+import { inspect } from "kvik:internal/web/inspect";
 import type { TestContext, TestDefinition, TestStepDefinition } from "kvik:test";
+
+/**
+ * The failure of a thrown value: an `Error` as it is, and another value as the text of `inspect`, as Deno reports it.
+ *
+ * @param error The thrown value.
+ * @returns The failure.
+ */
+function failureOf(error: unknown): Failure {
+  return { error: error instanceof Error ? error : inspect(error) };
+}
 
 /** A function of a test or a step. */
 type Body = (t: TestContext) => void | Promise<void>;
@@ -109,7 +120,7 @@ class Context implements TestContext {
     try {
       await definition.fn(context);
     } catch (error) {
-      failure = { error };
+      failure = failureOf(error);
     }
     const failed = failure !== undefined || context.failedSteps > 0;
     host.finished(failed ? "failed" : "ok", Date.now() - start, context.failedSteps, failure);
@@ -194,7 +205,7 @@ async function runHooks(list: readonly Hook[]): Promise<Failure | undefined> {
     try {
       await hook();
     } catch (error) {
-      return { error };
+      return failureOf(error);
     }
   }
   return undefined;
@@ -236,7 +247,7 @@ export async function run(index: number): Promise<Outcome> {
     try {
       await entry.fn(context);
     } catch (error) {
-      failure = { error };
+      failure = failureOf(error);
     }
   }
   const after = await runHooks(hooks.afterEach.toReversed());

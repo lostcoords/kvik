@@ -289,7 +289,7 @@ impl<W: Write> Run<'_, W> {
         let path = file.to_string_lossy();
         let imported = tokio::select! {
             biased;
-            imported = runtime.import(&path) => imported.map_err(|error| error.to_string()),
+            imported = runtime.import(&path) => imported.map_err(|error| format!("(in promise) {error}")),
             idle = runtime.wait_for_idle() => Err(match idle {
                 Ok(()) => format!("the top-level await of {shown} never settled"),
                 Err(error) => error.to_string(),

@@ -271,13 +271,25 @@ other ... ok (…)
  ERRORS 
 
 ./broken.test.ts (uncaught error)
-error: Error: import broke
+error: (in promise) Error: import broke
 This error was not caught from a test and caused the test runner to fail on the referenced module.
 It most likely originated from a dangling promise, event/timeout handler or top-level code.
 
 fails => ./math.test.ts:4:1
 error: AssertionError: Values are not equal.
-at .a[1]: expected 3, got 2
+
+
+    [Diff] Actual / Expected
+
+
+    {
+      a: [
+        1,
+-       2,
++       3,
+      ],
+    }
+
 
 steps ... two => ./math.test.ts:9:11
 error: Error: step broke
@@ -457,4 +469,26 @@ fn kvik_test_without_a_test_file_fails() {
     let run = kvik("test-none", &[("main.ts", "")], &["test"]);
     assert_eq!(run.stderr, "error: No test modules found\n");
     assert_eq!(run.code, Some(1));
+}
+
+#[test]
+fn kvik_test_shows_a_thrown_value_that_is_no_error_as_deno_does() {
+    let run = kvik(
+        "test-thrown-values",
+        &[(
+            "values.test.ts",
+            r#"import { test } from "kvik:test";
+test("string", () => { throw "str"; });
+test("object", () => { throw { a: 1, b: [2] }; });
+test("step", async (t) => { await t.step("inner", () => { throw 42; }); });
+"#,
+        )],
+        &["test"],
+    );
+    let errors: Vec<String> = steady(&run.stdout)
+        .lines()
+        .filter(|line| line.starts_with("error: "))
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(errors, ["error: \"str\"", "error: { a: 1, b: [ 2 ] }", "error: 42"]);
 }
