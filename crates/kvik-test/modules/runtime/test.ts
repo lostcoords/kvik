@@ -1,5 +1,6 @@
 /** The code of the public module `kvik:test`. Its declaration is `types/test.d.ts`, and `type-tests/modules.ts` compares the two. */
 
+import { integerOf } from "kvik:internal/numbers";
 import { addHook, type Hook, register } from "kvik:internal/test/registry";
 import type { Test, TestContext, TestDefinition, TestRegister } from "kvik:test";
 
@@ -37,20 +38,6 @@ function definitionOf(
 const MAX_TIMEOUT = 2 ** 32 - 1;
 
 /**
- * Check the `timeout` of a test, as the runner reads it: `undefined`, or an integer from 0 to `MAX_TIMEOUT`.
- *
- * @param timeout The `timeout` of a definition.
- * @throws TypeError for a value that is no number, and RangeError for NaN, a fraction, or a number out of range.
- */
-function checkTimeout(timeout: unknown): void {
-  if (timeout === undefined) return;
-  if (typeof timeout !== "number") throw new TypeError(`The test timeout must be a number, got: ${String(timeout)}`);
-  if (!Number.isInteger(timeout) || timeout < 0 || timeout > MAX_TIMEOUT) {
-    throw new RangeError(`The test timeout must be an integer from 0 to ${MAX_TIMEOUT}, got: ${timeout}`);
-  }
-}
-
-/**
  * The form of `test` that sets `patch` on each test.
  *
  * @param patch The options of the form, or none.
@@ -61,7 +48,7 @@ function registerWith(patch: Partial<TestDefinition>): TestRegister {
     const definition = definitionOf(first, second, third);
     if (definition.name === "") throw new TypeError("The test name can't be empty");
     const registered = { ...definition, ...patch };
-    checkTimeout(registered.timeout);
+    if (registered.timeout !== undefined) integerOf("The test timeout", registered.timeout, 0, MAX_TIMEOUT);
     register(registered);
   };
 }

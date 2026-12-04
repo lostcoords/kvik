@@ -77,7 +77,7 @@ async fn an_exit_code_that_is_no_integer_throws_the_errors_of_deno() {
         result.lines().collect::<Vec<_>>(),
         [
             "TypeError: Exit code must be a number, got: 1 (string)",
-            "RangeError: Exit code must be an integer, got: 1.5",
+            "RangeError: Exit code must be an integer from -2147483648 to 2147483647, got: 1.5",
             "0",
         ]
     );

@@ -1,6 +1,7 @@
 /** The code of the public module `kvik:process`. Its declaration is `types/process.d.ts`, and `type-tests/modules.ts` compares the two. */
 
 import { osError } from "kvik:internal/errors";
+import { integerOf } from "kvik:internal/numbers";
 import {
   type ProcessChild,
   type ProcessRequest,
@@ -29,21 +30,13 @@ const MIN_EXIT_CODE = -(2 ** 31);
 const MAX_EXIT_CODE = 2 ** 31 - 1;
 
 /**
- * `value` when it is an exit code, with the checks of `Deno.exitCode`: a `TypeError` for a value that is no number, and
- * a `RangeError` for NaN, a fraction, or a number out of the range of an `i32`.
+ * `value` when it is an exit code: an integer in the range of an `i32`, as `Deno.exitCode` checks it.
  *
  * @param value The value to check.
  * @returns `value`.
  */
 function exitCodeOf(value: unknown): number {
-  if (typeof value !== "number") {
-    throw new TypeError(`Exit code must be a number, got: ${String(value)} (${typeof value})`);
-  }
-  if (!Number.isInteger(value)) throw new RangeError(`Exit code must be an integer, got: ${value}`);
-  if (value < MIN_EXIT_CODE || value > MAX_EXIT_CODE) {
-    throw new RangeError(`Exit code must be from ${MIN_EXIT_CODE} to ${MAX_EXIT_CODE}, got: ${value}`);
-  }
-  return value;
+  return integerOf("Exit code", value, MIN_EXIT_CODE, MAX_EXIT_CODE);
 }
 
 export function exit(code?: number): never {
