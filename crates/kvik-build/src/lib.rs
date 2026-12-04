@@ -2,6 +2,7 @@
 //! QuickJS bytecode. The runtime strips a user file with the same [`strip`], so a built-in module and a user file
 //! lose their types the same way.
 
+mod imports;
 mod typescript;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +14,7 @@ use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
 use rquickjs::{CatchResultExt, Context, Ctx, Module, Runtime, WriteOptions};
 
+pub use imports::imports;
 pub use typescript::strip;
 
 /// The sources that decide the output of [`strip`]: the oxc versions of `Cargo.toml` and the stripper. A cache key
@@ -119,6 +121,18 @@ fn collect(
         }
     }
     Ok(())
+}
+
+/// The QuickJS bytecode of the JavaScript module `javascript` with the name `name`: its debug data stays, so a stack has
+/// its lines, and its source goes. The bytecode keeps each import name as the source wrote it.
+///
+/// # Errors
+///
+/// Returns the syntax error of the module.
+pub fn bytecode(name: &str, javascript: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    let runtime = Runtime::new()?;
+    runtime.set_loader(KeepName, EmptyModule);
+    compile(&runtime, name, javascript)
 }
 
 /// The bytecode of the module `name`.
