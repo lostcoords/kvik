@@ -54,4 +54,16 @@ declare module "kvik:internal/process/native" {
 
   /** The value of the variable `name` of the process. `undefined` when it is missing or its value is not valid Unicode. */
   export function processEnv(name: string): string | undefined;
+
+  /** The arguments of the script, which the host gives. */
+  export function processArgs(): string[];
+
+  /** The exit code of the normal end. */
+  export function processExitCode(): number;
+
+  /** Set the exit code of the normal end. `code` is an integer. */
+  export function processSetExitCode(code: number): void;
+
+  /** End the process with `code`. It returns only when the function of the host does not end the process. */
+  export function processExit(code: number): void;
 }

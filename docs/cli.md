@@ -79,6 +79,8 @@ it reads `env` and `Command` now, and from `import.meta`.
 
 `import.meta.url`, `import.meta.filename`, and `import.meta.dirname` exist for a file module.
 
+`exit` does not send the `unload` event that `Deno.exit` sends, because kvik has no `unload` event yet.
+
 An importer cannot assign to an import, so `exitCode` needs an object. The default export of `kvik:process` is that
 object: it holds each export of the module, and `exitCode` is a property with a getter and a setter. Both forms work:
 
@@ -132,7 +134,8 @@ is the one of `node:process`, which Deno also gives.
 | --- | --- |
 | `Runtime::wait_for_idle(&self) -> Result<(), Error>` resolves when the engine has no job and no spawned future | `kvik run` ends with it. A host such as yuke does not call it. |
 | The timer future ends when no timer is left, and the next timer starts it again | Else the loop is never idle. |
-| `Runtime::import` of the entry sets `import.meta.main` | The main module of a program. |
+| `Runtime::import_main(path)` imports the entry, whose `import.meta.main` is `true` | The main module of a program, as `load_main_es_module` of `deno_core`. |
+| `kvik_process::set_args`, `set_exit_function`, and `exit_code` | The host gives `args`, ends the process at `exit` after its cleanup, and reads `exitCode` at the end. |
 | A module table that a host gives at start, from the payload of a compiled program | The loader then reads the program from memory, not from files. |
 | `kvik_tui::install(&runtime, Terminal)` with `Terminal::None`, `Terminal::Auto`, and `Terminal::Host(display)` | `Auto` opens the terminal at the first `term.run`. yuke gives `Host`. |
 

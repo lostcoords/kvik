@@ -51,6 +51,8 @@ enum Source {
 pub(crate) struct Modules {
     table: HashMap<&'static str, Source>,
     prefixes: HashSet<&'static str>,
+    /// The name of the main module, whose `import.meta.main` is `true`.
+    pub(crate) main: Option<String>,
 }
 
 impl Modules {
@@ -59,6 +61,7 @@ impl Modules {
         let mut modules = Self {
             table: HashMap::new(),
             prefixes: HashSet::new(),
+            main: None,
         };
         for (name, bytes) in baked.0 {
             modules.insert(name, Source::Bytecode(bytes));
@@ -190,7 +193,7 @@ fn normal(path: &Path) -> PathBuf {
 
 /// Load a native module, the bytecode of a built-in module, a `.ts` file through the strip cache, or a `.js` file as
 /// it is. A bytecode module gets its built-in name as `import.meta.url`. A file module gets its `file:` URL, its
-/// `filename`, and its `dirname`.
+/// `filename`, its `dirname`, and `main`.
 #[derive(Debug)]
 pub(crate) struct ModuleLoader {
     modules: Rc<RefCell<Modules>>,
@@ -258,6 +261,7 @@ impl Loader for ModuleLoader {
         meta.set("url", url.as_str())?;
         meta.set("filename", name)?;
         meta.set("dirname", path.parent().and_then(Path::to_str))?;
+        meta.set("main", self.modules.borrow().main.as_deref() == Some(name))?;
         Ok(module)
     }
 }

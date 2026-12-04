@@ -1,7 +1,10 @@
 // The declaration of the public module `kvik:process`.
 
 /**
- * `env` reads the environment of the process, as `Deno.env.get` does. It does not change the environment.
+ * The process, as the namespace `Deno`: `args`, `exit`, and `exitCode`.
+ * - `env` reads the environment of the process, as `Deno.env.get` does. It does not change the environment.
+ * - The default export holds each export of the module. An import cannot take an assignment, so `exitCode` is only a
+ *   property of it: `import process from "kvik:process"; process.exitCode = 1;`, as `node:process` gives.
  *
  * Programs, in the shape of `Deno.Command` and `Deno.ChildProcess`: a program and its arguments, without a shell.
  * - Each program runs in its own process group, and it gets no input.
@@ -89,6 +92,29 @@ declare module "kvik:process" {
     /** The value of the variable `name`. `undefined` when the variable is missing or its value is not valid Unicode. */
     readonly get: (name: string) => string | undefined;
   };
+
+  /** The arguments of the script, as `Deno.args`: the arguments after the script of `kvik run`, or each argument of a compiled program. */
+  export const args: readonly string[];
+
+  /**
+   * End the process now with `code`, as `Deno.exit`. Without `code`, the code is `exitCode`. Work that waits does not
+   * run. A host that does not end the process makes `exit` throw.
+   */
+  export function exit(code?: number): never;
+
+  /** The process, as the namespace `Deno`: each export of `kvik:process`, and `exitCode`. */
+  const process: {
+    readonly args: readonly string[];
+    readonly env: typeof env;
+    readonly exit: typeof exit;
+    readonly Command: typeof Command;
+    /**
+     * The exit code at the normal end of the program, as `Deno.exitCode`. It is 0 until a set. A value that is not a
+     * number throws a `TypeError`, and a number that is not an integer throws a `RangeError`.
+     */
+    exitCode: number;
+  };
+  export default process;
 
   /** A spawned program. `await using` stops it, and waits for its end. */
   export interface ChildProcess extends AsyncDisposable {

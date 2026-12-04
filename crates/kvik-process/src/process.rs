@@ -3,6 +3,8 @@
 //! - `processRead` reads one chunk of stdout or stderr, and gives `undefined` at the end. `processClose` closes a pipe.
 //! - `processKill` sends a signal to the group. `processStop` stops the group, and a free of the child does too.
 //! - `processEnv` reads a variable of the environment of the process.
+//! - `processArgs` gives the arguments of the script. `processExit` ends the process with a code. `processExitCode`
+//!   and `processSetExitCode` read and set the code of the normal end.
 
 use rquickjs::class::Trace;
 use rquickjs::{Class, Ctx, Function, JsLifetime, Object, Promise, TypedArray, Value};
@@ -12,7 +14,11 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use kvik_core::error::{ErrorClass, throw};
-use kvik_core::native::reject;
+use kvik_core::native::{reject, state};
+
+use std::rc::Rc;
+
+use crate::Host;
 
 use crate::programs::{Program, SpawnedStatus, kill_rest_of_group, signal_group, signal_of, spawn_program};
 
@@ -69,6 +75,44 @@ impl Pipe {
             closed: CancellationToken::new(),
         }
     }
+}
+
+/// Add the functions of the process itself to `object`, the export object of the native module: `processArgs`,
+/// `processExit`, `processExitCode`, and `processSetExitCode`.
+pub(crate) fn add_own<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
+    object.set(
+        "processArgs",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+            let host = state::<Rc<Host>>(&ctx)?;
+            let args = host.args.borrow().to_vec();
+            Ok::<_, rquickjs::Error>(args)
+        })?,
+    )?;
+    object.set(
+        "processExitCode",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>| {
+            Ok::<_, rquickjs::Error>(state::<Rc<Host>>(&ctx)?.exit_code.get())
+        })?,
+    )?;
+    object.set(
+        "processSetExitCode",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, code: i32| {
+            state::<Rc<Host>>(&ctx)?.exit_code.set(code);
+            Ok::<_, rquickjs::Error>(())
+        })?,
+    )?;
+    object.set(
+        "processExit",
+        Function::new(ctx.clone(), |ctx: Ctx<'js>, code: i32| {
+            let host = state::<Rc<Host>>(&ctx)?;
+            host.exit_code.set(code);
+            // The clone ends the borrow, so the function of the host can set another one.
+            let exit = Rc::clone(&host.exit.borrow());
+            exit(code);
+            Ok::<_, rquickjs::Error>(())
+        })?,
+    )?;
+    Ok(())
 }
 
 /// Add the functions of `kvik:process` to `object`, the export object of the native module: `processEnv`,

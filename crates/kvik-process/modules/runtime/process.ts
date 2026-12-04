@@ -4,10 +4,14 @@ import { type OsErrorRecord, osError } from "kvik:internal/errors";
 import {
   type ProcessChild,
   type ProcessRequest,
+  processArgs,
   processClose,
   processEnv,
+  processExit,
+  processExitCode,
   processKill,
   processRead,
+  processSetExitCode,
   processSpawn,
   processStatus,
   processStop,
@@ -17,6 +21,24 @@ import { isDisturbed, ReadableStream, readAll } from "kvik:internal/web/streams"
 import type { ChildProcess, CommandOptions, CommandOutput, CommandStatus, Signal } from "kvik:process";
 
 export const env = { get: (name: string): string | undefined => processEnv(name) };
+
+export const args: readonly string[] = Object.freeze(processArgs());
+
+export function exit(code?: number): never {
+  // As in Deno: a number sets the code first, and no number takes the code that the script set.
+  const exitCode = typeof code === "number" ? code : processExitCode();
+  processExit(exitCode);
+  throw new Error("The host did not end the process");
+}
+
+/** `exitCode` of the default export, with the checks of `Deno.exitCode`. */
+function setExitCode(value: number): void {
+  if (typeof value !== "number") {
+    throw new TypeError(`Exit code must be a number, got: ${value} (${typeof value})`);
+  }
+  if (!Number.isInteger(value)) throw new RangeError(`Exit code must be an integer, got: ${value}`);
+  processSetExitCode(value);
+}
 
 export class Command {
   readonly #request: ProcessRequest;
@@ -151,3 +173,18 @@ class Child implements ChildProcess {
     await this.status;
   }
 }
+
+const process = {
+  args,
+  env,
+  exit,
+  Command,
+  get exitCode(): number {
+    return processExitCode();
+  },
+  set exitCode(value: number) {
+    setExitCode(value);
+  },
+};
+
+export default process;

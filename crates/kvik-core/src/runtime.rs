@@ -281,6 +281,19 @@ impl Runtime {
         settled.await.map_err(|_| Error::Stopped)?
     }
 
+    /// Import the file `path` as the main module of the program, as [`Runtime::import`] does: its `import.meta.main` is
+    /// `true`, as in Deno. Give one main module to a runtime.
+    ///
+    /// # Errors
+    ///
+    /// Returns the errors of [`Runtime::import`].
+    pub async fn import_main(&self, path: &str) -> Result<(), Error> {
+        let engine = self.access.engine.upgrade().ok_or(Error::Stopped)?;
+        engine.modules.borrow_mut().main = Some(path.to_owned());
+        drop(engine);
+        self.import(path).await
+    }
+
     /// Wait until the engine is idle: no promise job waits, no spawned future runs, and no rejection waits for its
     /// report. A waiting timer, a native operation, and a frame loop each run as a spawned future. A program of
     /// `kvik run` ends after this wait.
