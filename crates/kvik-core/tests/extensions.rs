@@ -32,7 +32,7 @@ async fn an_extension_without_its_dependencies_panics() {
 }
 
 #[tokio::test(flavor = "local")]
-#[should_panic(expected = "the runtime has the extension base already")]
+#[should_panic(expected = "two tables give the built-in module test:base")]
 async fn a_second_install_of_an_extension_panics() {
     let runtime = kvik_core::testing::runtime("extensions-twice").await;
     runtime.install(&extension("base", "test:base", &[])).await.unwrap();

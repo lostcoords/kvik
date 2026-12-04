@@ -215,16 +215,11 @@ impl Runtime {
     ///
     /// # Panics
     ///
-    /// Panics when the runtime has `extension` already or lacks one of its dependencies, and when a module of
-    /// `extension` has the name of a module that the runtime has: each one is a fault of the host.
+    /// Panics when the runtime lacks a dependency of `extension`, and when a module of `extension` has the name of a
+    /// module that the runtime has, as after a second install: each one is a fault of the host.
     pub async fn install(&self, extension: &Extension) -> Result<(), Error> {
         {
             let mut installed = self.installed.borrow_mut();
-            assert!(
-                !installed.contains(&extension.name),
-                "the runtime has the extension {} already",
-                extension.name
-            );
             for dependency in extension.dependencies {
                 assert!(
                     installed.contains(dependency),
