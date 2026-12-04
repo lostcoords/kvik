@@ -1,5 +1,3 @@
-// The globals of the web that crates/kvik-web/modules/internal/web/globals.ts installs.
-
 /** The clock of the runtime. */
 declare var performance: {
   /** The epoch time of the start of the runtime, in milliseconds. */

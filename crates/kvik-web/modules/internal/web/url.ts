@@ -47,7 +47,7 @@ function parse(url: string | URL, base?: string | URL): UrlParts | undefined {
   return parseUrl(input, base === undefined ? undefined : usvString(base));
 }
 
-/** A new `URL` with `parts`. It skips the constructor, so the URL is not parsed twice. */
+/** A new `URL` with `parts`. It skips the constructor. */
 function urlOf(parts: UrlParts): URL {
   const url = Object.create(URL.prototype) as URL;
   urls.set(url, { parts, query: undefined });
@@ -151,7 +151,6 @@ export class URL {
   }
 }
 
-// These components have the same accessors: the getter reads the part, and the setter runs the parser of the component.
 for (const component of ["protocol", "username", "password", "host", "hostname", "port", "pathname", "hash"] as const) {
   Object.defineProperty(URL.prototype, component, {
     get(this: URL): string {

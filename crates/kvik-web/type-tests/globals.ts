@@ -1,13 +1,9 @@
-// Type checks that each class of `kvik:internal/web/globals` matches its global. `tsc -p crates/kvik-web/tsconfig.json`
-// runs them; nothing executes this file.
-
 import { check } from "../../kvik-core/type-tests/equal.ts";
 import type * as Encoding from "../modules/internal/web/encoding.ts";
 import type * as Events from "../modules/internal/web/events.ts";
 import type * as Streams from "../modules/internal/web/streams.ts";
 import type * as Url from "../modules/internal/web/url.ts";
 
-// The classes that `kvik:internal/web/globals` installs fit the global declarations of the authors, in this order.
 check<
   [
     typeof Events.AbortController,

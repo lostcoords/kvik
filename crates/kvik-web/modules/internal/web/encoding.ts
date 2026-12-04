@@ -6,7 +6,6 @@ import { bytesOf, dictionary, domString, usvString, webClass } from "kvik:intern
 const UTF8_LABELS = ["unicode-1-1-utf-8", "unicode11utf8", "unicode20utf8", "utf-8", "utf8", "x-unicode20utf8"];
 
 export class TextEncoder {
-  // The field gives the brand check: a method call on another object throws a `TypeError`.
   readonly #encoding = "utf-8";
 
   get encoding(): "utf-8" {
@@ -28,7 +27,6 @@ export class TextDecoder {
   #started = false;
 
   constructor(label: unknown = "utf-8", options?: { readonly fatal?: boolean; readonly ignoreBOM?: boolean }) {
-    // The Encoding Standard trims ASCII whitespace and ignores the case of a label.
     const name = domString(label)
       .replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, "")
       .toLowerCase();

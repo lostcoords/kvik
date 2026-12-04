@@ -1,6 +1,3 @@
-// The native module of the web globals: the text and URL functions of crates/kvik-web/src. A tuple argument crosses as
-// JSON, so an `undefined` item reaches Rust as `null`, and an optional item can take `undefined`.
-
 declare module "kvik:internal/web/native" {
   /** The UTF-8 bytes of `text`, a well-formed string. */
   export function encodeText(text: string): Uint8Array;

@@ -19,7 +19,6 @@ const classes = {
   URLSearchParams: url.URLSearchParams,
 };
 
-// The engine gives a monotonic `now`, and the web needs `timeOrigin` as epoch time, so this object adapts the clock.
 const engineNow = globalThis.performance.now.bind(globalThis.performance);
 const timeOrigin = Date.now() - engineNow();
 const performance: typeof globalThis.performance = Object.freeze({

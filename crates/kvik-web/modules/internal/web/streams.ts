@@ -27,7 +27,7 @@ interface ControllerState {
   pulling: boolean;
   pullAgain: boolean;
   readonly highWaterMark: number;
-  /** The algorithms of the underlying source. A close or an error clears them, so the source can be collected. */
+  /** The algorithms of the underlying source. A close or an error clears them. */
   pull: (() => Promise<unknown>) | undefined;
   cancel: ((reason: unknown) => Promise<unknown>) | undefined;
 }
@@ -117,7 +117,6 @@ export class ReadableStream<R = unknown> {
 
   /** An async iterator of chunks. Iteration holds the stream. An early loop exit cancels the stream. */
   values(): ReadableStreamAsyncIterator<R> {
-    // The reader holds the stream at once, so a second consumer fails at its call.
     return chunksOf(new ReadableStreamDefaultReader<R>(this));
   }
 
@@ -133,7 +132,6 @@ async function* chunksOf<R>(reader: ReadableStreamDefaultReader<R>): ReadableStr
       yield result.value;
     }
   } finally {
-    // The standard starts the cancel and then releases the stream, so the release does not wait for the source.
     const cancelled = reader.cancel();
     reader.releaseLock();
     await cancelled;
@@ -262,7 +260,6 @@ function pullSteps(
   reader: ReaderState,
   request: PromiseWithResolvers<ReadableStreamReadResult<unknown>>,
 ): void {
-  // A chunk can be `undefined`, so the length decides, not the shifted value.
   if (state.queue.length === 0) {
     reader.readRequests.push(request);
     callPullIfNeeded(state);
@@ -321,7 +318,6 @@ export function isDisturbed(stream: ReadableStream): boolean {
 webClass(ReadableStream, "ReadableStream");
 webClass(ReadableStreamDefaultController, "ReadableStreamDefaultController");
 webClass(ReadableStreamDefaultReader, "ReadableStreamDefaultReader");
-// Web IDL gives the async iterator of an async iterable the function of `values`, and the property is not enumerable.
 Object.defineProperty(ReadableStream.prototype, Symbol.asyncIterator, {
   value: ReadableStream.prototype.values,
   writable: true,
@@ -339,7 +335,6 @@ export async function readAll(stream: ReadableStream<Uint8Array>): Promise<Uint8
     if (result.done) break;
     const chunk: unknown = result.value;
     if (!(chunk instanceof Uint8Array)) throw new TypeError("a chunk of the stream is not a Uint8Array");
-    // A source can reuse the buffer of a chunk for the next chunk, so the result keeps a copy.
     chunks.push(new Uint8Array(chunk));
     length += chunk.length;
   }

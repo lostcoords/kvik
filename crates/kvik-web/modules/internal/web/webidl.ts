@@ -39,7 +39,6 @@ export function bytesOf(value: unknown, name: string): Uint8Array {
 /** Convert `value` as a Web IDL `ByteString`: a symbol or a character above U+00FF throws a `TypeError`. */
 export function byteString(value: unknown, name: string): string {
   const text = domString(value);
-  // The check of each code unit is the definition of a ByteString.
   for (let index = 0; index < text.length; index++) {
     if (text.charCodeAt(index) > 0xff) throw new TypeError(`${name} has a character above U+00FF`);
   }
@@ -64,7 +63,6 @@ export function pairsOf(init: object, convert: (value: unknown) => string): [str
       return values as [string, string];
     });
   }
-  // Web IDL converts an object to a record: each own enumerable key, in order. A later equal key replaces the value.
   const record = new Map<string, string>();
   for (const key of Reflect.ownKeys(init)) {
     if (Reflect.getOwnPropertyDescriptor(init, key)?.enumerable !== true) continue;
@@ -106,14 +104,12 @@ export function pairIterable(
     forEach(this: unknown, callback: (value: string, key: string, parent: unknown) => void, thisArg?: unknown): void {
       const steps = iterate(this, (pair) => pair);
       if (typeof callback !== "function") throw new TypeError("the callback is not a function");
-      // The callback can change the pairs, so each step reads them again, as Web IDL does.
       for (const pair of steps) callback.call(thisArg, pair[1], pair[0], this);
     },
   };
   for (const [key, value] of Object.entries(members)) {
     Object.defineProperty(type.prototype, key, { value, writable: true, configurable: true });
   }
-  // Web IDL gives the iterator the function of `entries`.
   Object.defineProperty(type.prototype, Symbol.iterator, {
     value: members.entries,
     writable: true,

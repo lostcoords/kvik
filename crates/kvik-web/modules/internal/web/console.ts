@@ -68,7 +68,7 @@ function inspect(value: unknown, seen: Set<object>, depth: number): string {
   }
   if (value === null) return "null";
   if (value instanceof Error) {
-    // The engine gives only the frames in `stack`, so the line names the error first.
+    // External: QuickJS gives only the frames in `stack`, so the line names the error first.
     const head = `${value.name}: ${value.message}`;
     return typeof value.stack === "string" && value.stack.length > 0 ? `${head}\n${value.stack.trimEnd()}` : head;
   }
@@ -242,7 +242,6 @@ export const console = {
     timers.delete(name);
   },
   trace(...data: unknown[]): void {
-    // The first frame is this method.
     const error = new Error();
     const frames = String(error.stack ?? "")
       .split("\n")

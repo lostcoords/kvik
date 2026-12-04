@@ -3,7 +3,6 @@
 //! `kvik:internal/web/*`. A host adds them to a runtime with [`install`], before each other module of kvik: the other
 //! modules build on them.
 
-// `MODULES`: the built-in modules that `build.rs` baked from `modules/`.
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }

@@ -30,11 +30,11 @@ interface Listener {
 interface SignalState {
   aborted: boolean;
   reason: unknown;
-  /** The internal abort steps. They run before the `abort` event, so no listener can stop them. */
+  /** The internal abort steps. They run before the `abort` event. */
   readonly steps: Set<() => void>;
   /** The signal comes from `AbortSignal.any`. Only its sources abort it. */
   dependent: boolean;
-  /** The sources of a dependent signal. A source that no one else holds can go, as the dependent can no longer abort. */
+  /** The sources of a dependent signal.. */
   readonly sources: Source[];
   /** The dependent signals of a source. The collector can free a dependent without an abort listener or step. */
   readonly dependents: Set<WeakRef<AbortSignal>>;
@@ -101,7 +101,6 @@ export class Event {
       stopped: false,
       stoppedImmediately: false,
     });
-    // Web IDL makes `isTrusted` an own property that no script can redefine.
     Object.defineProperty(this, "isTrusted", { get: isTrusted, enumerable: true });
   }
 
@@ -177,7 +176,6 @@ export class EventTarget {
     const listeners = listenersOf(this);
     const type = domString(typeValue);
     const callback = callbackOf(callbackValue);
-    // The web reads a boolean as the capture flag. A target has no capture pass, so a value that is no object has no effect.
     const fields =
       typeof options === "object" || typeof options === "function" ? dictionary(options, "the options") : {};
     const once = Boolean(fields.once);
@@ -228,7 +226,7 @@ function removeListener(target: EventTarget, listener: Listener): void {
   retain(target);
 }
 
-/** Dispatch `event` at `target`. A target has no tree, so the listeners of `target` are the whole path. */
+/** Dispatch `event` at `target`. The listeners of `target` are the whole path. */
 function dispatch(target: EventTarget, event: Event, state: EventState): boolean {
   state.dispatching = true;
   state.target = target;
@@ -245,9 +243,7 @@ function dispatch(target: EventTarget, event: Event, state: EventState): boolean
 }
 
 function invoke(target: EventTarget, event: Event, state: EventState): void {
-  // A `stopPropagation` before the dispatch stops it.
   if (state.stopped) return;
-  // The dispatch runs on a copy of the list. A listener added in it waits, and a removed listener does not run.
   for (const listener of [...listenersOf(target)]) {
     if (listener.removed || listener.type !== state.type) continue;
     if (listener.once) removeListener(target, listener);
@@ -306,11 +302,9 @@ export class AbortSignal extends EventTarget {
     if ((typeof value !== "object" && typeof value !== "function") || value === null) {
       throw new TypeError("the signals are not an iterable object");
     }
-    // Web IDL checks each value when the iterator gives it, before it asks for the next value.
     const iterator = (value as Iterable<unknown>)[Symbol.iterator]();
     const sources: { readonly signal: AbortSignal; readonly state: SignalState }[] = [];
     for (;;) {
-      // A result that is not an object fails here or in `signalState`, each time with a `TypeError`.
       const next = iterator.next() as IteratorResult<unknown>;
       if (next.done) break;
       const item = next.value;
@@ -344,7 +338,6 @@ export class AbortSignal extends EventTarget {
       throw new TypeError("the timeout is not a whole number in 0..2^53-1");
     }
     const signal = newSignal();
-    // Like `setTimeout`, a delay above 2^31 - 1 ms counts as that delay.
     setTimeout(() => signalAbort(signal, new DOMException("the signal timed out", "TimeoutError")), milliseconds);
     return signal;
   }
@@ -366,7 +359,6 @@ export class AbortSignal extends EventTarget {
     return (signalState(this).handler?.value as (this: AbortSignal, event: Event) => unknown) ?? null;
   }
 
-  // A value that is not an object clears the handler. A new object keeps the position of the handler listener.
   set onabort(value: ((this: AbortSignal, event: Event) => unknown) | null) {
     const state = signalState(this);
     const object: unknown = value;
@@ -444,7 +436,6 @@ export function hostOperation<T>(
 ): Operation<T> {
   const { signal, abort } = hostSignal();
   const promise = run(signal, abort);
-  // The host reads a rejection after this return, or not at all after a cancel, so no rejection is a fault.
   promise.catch(() => undefined);
   return { promise, cancel: () => abort(message) };
 }
