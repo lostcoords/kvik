@@ -1,7 +1,7 @@
 /** The start of the terminal interface: the core on the terminal, the keys of the core commands, and the frame loop. */
 
 import { type TermEvent, term } from "kvik:internal/term";
-import { CORE, Core } from "kvik:internal/tui/core";
+import { Core } from "kvik:internal/tui/core";
 import {
   termCellPixels,
   termCreateImage,
@@ -59,9 +59,6 @@ export function startCore(options: BootOptions): Core {
     quit: (text) => term.quit(text),
     suspend: () => term.suspend(),
   });
-
-  core.keymap.add("ctrl+c ctrl+c", `${CORE}:quit`);
-  core.keymap.add("ctrl+z", `${CORE}:suspend`);
 
   term.run({
     event(event: TermEvent): void {

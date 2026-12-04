@@ -1270,11 +1270,14 @@ declare module "kvik:tui" {
 
   /**
    * Start the terminal interface of the program on the display of the host, and give its `Tui`, whose owner is `app`.
-   * The keys `ctrl+c ctrl+c` quit and `ctrl+z` suspends. A second call in a runtime throws, and so does a call in a
-   * runtime without a display.
+   * kvik binds no key: the program binds its quit and suspend keys to the commands `core:quit` and `core:suspend`. In
+   * raw mode ctrl+c is a key, not a signal, so a program without a quit key keeps its user in it. A second call in a
+   * runtime throws, and so does a call in a runtime without a display.
    *
    * ```ts
    * const tui = run();
+   * tui.keys.add("ctrl+c ctrl+c", "core:quit");
+   * tui.keys.add("ctrl+z", "core:suspend");
    * tui.setMain(() => ({ draw: (canvas) => canvas.text(0, 0, "Hello") }));
    * ```
    */
