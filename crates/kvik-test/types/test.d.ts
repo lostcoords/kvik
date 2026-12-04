@@ -58,13 +58,13 @@ declare module "kvik:test" {
     ignore: TestRegister;
     /** Register a test with `only`. */
     only: TestRegister;
-    /** Run `fn` once before the first test of the file. */
+    /** Run `fn` once before the first test of the file. A throw fails the file, and no test of it runs. */
     beforeAll: (fn: () => void | Promise<void>) => void;
-    /** Run `fn` before each test. */
+    /** Run `fn` before each test. A throw fails the test. */
     beforeEach: (fn: () => void | Promise<void>) => void;
-    /** Run `fn` after each test, in the reverse order of the registration. */
+    /** Run `fn` after each test, in the reverse order of the registration. A throw fails a test that passed. */
     afterEach: (fn: () => void | Promise<void>) => void;
-    /** Run `fn` once after the last test of the file, in the reverse order of the registration. */
+    /** Run `fn` once after the last test of the file, in the reverse order of the registration. A throw fails the file. */
     afterAll: (fn: () => void | Promise<void>) => void;
   }
 
