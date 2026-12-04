@@ -1269,6 +1269,91 @@ declare module "kvik:tui" {
   }
 
   /**
+   * A key of `Terminal`, with the names of the web: `key` is `"ArrowUp"`, `"Escape"`, `"Enter"`, `"F1"`, or the
+   * character that the key types, such as `"a"` or `"A"`. With ctrl or alt, a key types no text, and `key` is its
+   * character. The kitty keyboard protocol adds `superKey`, `hyperKey`, and `"F25"` to `"F35"`.
+   */
+  export interface TerminalKeyEvent {
+    readonly type: "key";
+    readonly key: string;
+    /** The text that the key types, else "". */
+    readonly text: string;
+    readonly ctrlKey: boolean;
+    readonly altKey: boolean;
+    readonly shiftKey: boolean;
+    readonly metaKey: boolean;
+    readonly superKey: boolean;
+    readonly hyperKey: boolean;
+  }
+
+  /** The callbacks of `Terminal.open`. Each one is optional. An input batch calls them, then draws one frame. */
+  export interface TerminalOptions {
+    readonly onKey?: ((event: TerminalKeyEvent) => void) | undefined;
+    readonly onMouse?: ((event: MouseEvent) => void) | undefined;
+    readonly onPaste?: ((event: PasteEvent) => void) | undefined;
+    /** The terminal has a new size. The next frame draws each cell. */
+    readonly onResize?: ((size: Size) => void) | undefined;
+    /** The terminal window got or lost the focus. */
+    readonly onFocus?: ((focused: boolean) => void) | undefined;
+    /** The terminal background changed between dark and light. */
+    readonly onBackground?: ((background: "dark" | "light") => void) | undefined;
+    /** Draw a frame: the frame loop blanks the grid, calls it with a canvas of the whole screen, and writes the changed cells. */
+    readonly onDraw?: ((canvas: Canvas) => void) | undefined;
+  }
+
+  /**
+   * The terminal of a program that draws itself, as the `Terminal` of ratatui. `Terminal.open` opens it: raw mode, the
+   * alternate screen, and the input. kvik binds no key: the program gives its user a way out, such as `q` in `onKey`.
+   * `close`, the end of the program, an `exit`, a fault, a panic, and an ending signal restore the terminal.
+   *
+   * ```ts
+   * let count = 0;
+   * using terminal = await Terminal.open({
+   *   onKey(event) {
+   *     if (event.key === "q") terminal.close();
+   *     if (event.key === "ArrowUp") count += 1;
+   *     terminal.requestFrame();
+   *   },
+   *   onDraw(canvas) {
+   *     canvas.text(0, 0, `Count: ${count}`);
+   *   },
+   * });
+   * ```
+   */
+  export interface Terminal extends Disposable {
+    /** The size now, in cells. */
+    readonly size: Size;
+    /** The background of the terminal now. */
+    readonly background: "dark" | "light";
+    /** Whether the terminal shows 24-bit colors. */
+    readonly truecolor: boolean;
+    /** Whether `Canvas.drawImage` draws. */
+    readonly images: boolean;
+    /** The window title, or `undefined` for the title of the shell. */
+    title: string | undefined;
+    /** The cursor of the next frames, in cells of the screen, or `undefined` for no cursor. */
+    cursor: Cursor | undefined;
+    /** Ask for a frame in `delay` milliseconds. Many asks give one frame, at most 60 a second. */
+    readonly requestFrame: (delay?: number) => void;
+    /** Send `text` to the clipboard of the terminal. */
+    readonly copy: (text: string) => void;
+    /** Give the terminal to the shell until the shell resumes the program, as ctrl+z in a shell. */
+    readonly suspend: () => void;
+    /** Restore the terminal, then write `text` to stdout. The program goes on. A second call does nothing. */
+    readonly close: (text?: string) => void;
+  }
+
+  /** `Terminal` has no public constructor: `Terminal.open` makes one. */
+  export const Terminal: {
+    /**
+     * Open the terminal of the process. The open waits for the answers of the terminal to its probe, up to 1 s, and the
+     * program goes on meanwhile. Rejects when the terminal is open already, or when the runtime has no terminal.
+     */
+    readonly open: (options?: TerminalOptions) => Promise<Terminal>;
+    readonly prototype: Terminal;
+  };
+
+  /**
    * Start the terminal interface of the program on the display of the host, and give its `Tui`, whose owner is `app`.
    * kvik binds no key: the program binds its quit and suspend keys to the commands `core:quit` and `core:suspend`. In
    * raw mode ctrl+c is a key, not a signal, so a program without a quit key keeps its user in it. A second call in a

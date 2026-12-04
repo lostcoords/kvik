@@ -1299,3 +1299,73 @@ async fn the_native_module_declares_the_names_that_it_exports() {
     assert_ne!(declared, Vec::<String>::new());
     assert_eq!(exported, declared);
 }
+
+/// A runtime on a 20×3 host display, whose `globalThis.terminal` is a `Terminal` that keeps each key in `keys` and
+/// counts its draws in `draws`, shown.
+async fn terminal_on_display(name: &str) -> (Runtime, Arc<Display>) {
+    let folder = folder(name);
+    let output = Output::default();
+    let size = Size { columns: 20, rows: 3 };
+    let (display, _requests) = Display::new(size, Box::new(output.clone()), TRUECOLOR).unwrap();
+    let (sender, _reports) = mpsc::unbounded_channel();
+    let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), sender).await;
+    evaluate::<()>(
+        &runtime,
+        "const { Terminal } = await import('kvik:tui');
+         globalThis.keys = [];
+         globalThis.draws = 0;
+         globalThis.terminal = await Terminal.open({
+           onKey: (event) => { keys.push(event.key + (event.ctrlKey ? '+ctrl' : '') + (event.text === '' ? '' : `(${event.text})`)); },
+           onDraw: (canvas) => { draws += 1; canvas.text(0, 0, `keys ${keys.length}`); },
+         });",
+    )
+    .await
+    .unwrap();
+    tui.show(None);
+    kvik_core::wait_for_settled().await;
+    display.hold(|| ());
+    (runtime, display)
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_terminal_gives_each_key_with_the_names_of_the_web() {
+    let (runtime, display) = terminal_on_display("a_terminal_gives_each_key_with_the_names_of_the_web").await;
+    let mut ctrl_a = Key::new(Code::Char('a'));
+    ctrl_a.modifiers = Modifiers::CTRL;
+    let mut shifted = Key::new(Code::Char('a'));
+    shifted.text = "A".to_owned();
+    for key in [
+        Key::new(Code::Up),
+        Key::new(Code::Escape),
+        Key::new(Code::Enter),
+        Key::new(Code::F(5)),
+        ctrl_a,
+        shifted,
+    ] {
+        display.send(DisplayInput::Event(Event::Key(key)));
+    }
+    kvik_core::wait_for_settled().await;
+
+    let keys = evaluate::<String>(&runtime, "return `${keys.join(' ')} | ${draws}`;")
+        .await
+        .unwrap();
+    assert_eq!(keys, "ArrowUp Escape Enter F5 a+ctrl A(A) | 2");
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_terminal_opens_only_through_open_and_with_a_terminal() {
+    let result = run_without_display(
+        "a_terminal_opens_only_through_open_and_with_a_terminal",
+        "const { Terminal } = await import('kvik:tui');
+         const opened = await Terminal.open().then(() => 'opened', (error) => error.message);
+         let made;
+         try { new Terminal(); made = 'made'; } catch (error) { made = `${error.name}: ${error.message}`; }
+         return `${opened} | ${made}`;",
+    )
+    .await;
+
+    assert_eq!(
+        result,
+        "the runtime has no terminal display | TypeError: Illegal constructor: use Terminal.open"
+    );
+}

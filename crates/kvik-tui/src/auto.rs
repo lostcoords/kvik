@@ -53,9 +53,16 @@ fn watch_signals() -> io::Result<()> {
     Ok(())
 }
 
-/// Open the terminal for the runtime of `ctx`, give its display to `frames`, and start the frame loop and the answers
-/// to the requests of the JavaScript.
-pub(crate) fn open(ctx: &Ctx<'_>, frames: &Rc<Frames>) -> io::Result<()> {
+/// A terminal that [`open_device`] opened, before the engine takes it.
+pub(crate) struct Opened {
+    display: Arc<Display>,
+    requests: mpsc::UnboundedReceiver<DisplayRequest>,
+    input_end: mpsc::UnboundedReceiver<io::Error>,
+}
+
+/// Open the terminal of the process: raw mode, the alternate screen, the probe, and the input reader. The probe waits up
+/// to 1 s for the answers of the terminal, so an async caller runs this on a blocking thread.
+pub(crate) fn open_device() -> io::Result<Opened> {
     let mut slot = OPEN.lock().unwrap_or_else(PoisonError::into_inner);
     if slot.is_some() {
         return Err(io::Error::other("another runtime has the terminal"));
@@ -88,13 +95,31 @@ pub(crate) fn open(ctx: &Ctx<'_>, frames: &Rc<Frames>) -> io::Result<()> {
             previous(info);
         }));
     });
+    Ok(Opened {
+        display,
+        requests,
+        input_end,
+    })
+}
 
-    frames.set_display(Arc::clone(&display));
+/// Give the display of `opened` to `frames`, and start the frame loop and the answers to the requests of the
+/// JavaScript of `ctx`.
+pub(crate) fn start(ctx: &Ctx<'_>, frames: &Rc<Frames>, opened: Opened) {
+    frames.set_display(Arc::clone(&opened.display));
     let (show, shown) = oneshot::channel();
     _ = show.send(None);
-    ctx.spawn(term::drive(ctx.clone(), Rc::clone(frames), Arc::clone(&display), shown));
-    ctx.spawn(serve(Rc::clone(frames), display, requests, input_end));
-    Ok(())
+    ctx.spawn(term::drive(
+        ctx.clone(),
+        Rc::clone(frames),
+        Arc::clone(&opened.display),
+        shown,
+    ));
+    ctx.spawn(serve(
+        Rc::clone(frames),
+        opened.display,
+        opened.requests,
+        opened.input_end,
+    ));
 }
 
 /// Give back the terminal that [`Terminal::Auto`](crate::Terminal::Auto) opened: wait for the frames that the writer

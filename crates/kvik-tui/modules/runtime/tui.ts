@@ -11,6 +11,7 @@ import { Picker } from "kvik:internal/tui/picker";
 import { ScrollList } from "kvik:internal/tui/scroll";
 import { SPINNER_INTERVAL, spinner } from "kvik:internal/tui/spinner";
 import { createSurface } from "kvik:internal/tui/surface";
+import { Terminal } from "kvik:internal/tui/terminal";
 import { fit, graphemes, measure, truncate, wrap as wrapPacked } from "kvik:internal/tui/text";
 import { TextView } from "kvik:internal/tui/text-view";
 import type { Tui, WrappedRow } from "kvik:tui";
@@ -28,6 +29,7 @@ export {
   spinner,
   stack,
   strokeOf,
+  Terminal,
   TextEditor,
   TextView,
   truncate,

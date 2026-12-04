@@ -23,6 +23,12 @@ declare module "kvik:internal/tui/native" {
   /** Ask for a frame in `delay` milliseconds. The earliest ask wins. */
   export function termRequestFrame(delay: number): void;
 
+  /**
+   * Open the terminal of the process for an automatic terminal, on a blocking thread, so the probe does not stop the
+   * engine. With the display of a host it fulfills at once. Without a terminal, and when the terminal is open, it throws.
+   */
+  export function termOpen(): Promise<void>;
+
   /** Blank a rectangle of the next frame with `style`. */
   export function termFill(x: number, y: number, width: number, height: number, style: TermStyle | undefined): void;
 

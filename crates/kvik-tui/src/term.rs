@@ -3,6 +3,7 @@
 //! [`Display`] of the runtime and throw without one.
 
 use std::cell::{Cell, RefCell};
+use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,7 @@ use kvik_term::{
     Rgb, Screen, Style, graphemes,
 };
 use rquickjs::function::Opt;
-use rquickjs::{Coerced, Ctx, Function, Object, Persistent, TypedArray, Value};
+use rquickjs::{Coerced, Ctx, Function, Object, Persistent, Promise, TypedArray, Value};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
@@ -32,6 +33,8 @@ pub(crate) struct Frames {
     auto: bool,
     /// The automatic terminal closed, so the frame loop ends.
     closed: Cell<bool>,
+    /// An open of the automatic terminal runs on a blocking thread.
+    opening: Cell<bool>,
     /// The time of the earliest asked frame.
     deadline: Cell<Option<Instant>>,
     last: Cell<Option<Instant>>,
@@ -62,6 +65,7 @@ impl Frames {
             display: RefCell::new(display),
             auto,
             closed: Cell::new(false),
+            opening: Cell::new(false),
             deadline: Cell::new(None),
             last: Cell::new(None),
             changed: Notify::new(),
@@ -102,6 +106,7 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
     let frames: Rc<Frames> = kvik_core::native::state(ctx)?;
     add_drawing(ctx, object, &frames)?;
     add_loop(ctx, object, &frames)?;
+    add_open(ctx, object, &frames)?;
     add_text(ctx, object)?;
     image::add(ctx, object, &frames)?;
     screen::add(ctx, object)
@@ -189,6 +194,40 @@ fn add_drawing<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -
     )
 }
 
+/// Add `termOpen`, the open of an automatic terminal on a blocking thread.
+fn add_open<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> rquickjs::Result<()> {
+    let held = Rc::clone(frames);
+    object.set(
+        "termOpen",
+        Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<Promise<'js>> {
+            if !held.auto {
+                held.display(&ctx)?;
+                return Promise::wrap_future(&ctx, async { Ok::<(), rquickjs::Error>(()) });
+            }
+            if held.display.borrow().is_some() || held.opening.replace(true) {
+                return Err(throw(&ctx, ErrorClass::Error, "the terminal is open already"));
+            }
+            let frames = Rc::clone(&held);
+            Promise::wrap_future(&ctx, {
+                let ctx = ctx.clone();
+                async move {
+                    let opened = tokio::task::spawn_blocking(crate::auto::open_device)
+                        .await
+                        .map_err(io::Error::other)
+                        .flatten();
+                    frames.opening.set(false);
+                    let opened = opened.map_err(|error| {
+                        throw(&ctx, ErrorClass::Error, &format!("the terminal did not open: {error}"))
+                    })?;
+                    crate::auto::start(&ctx, &frames, opened);
+                    Ok::<(), rquickjs::Error>(())
+                }
+            })
+        })?,
+    )?;
+    Ok(())
+}
+
 /// Add the functions of the frame loop and of the host: the run, the frame asks, quit, suspend, reload, and the state of
 /// the display. Each needs the display.
 fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> rquickjs::Result<()> {
@@ -202,9 +241,10 @@ fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
             move |ctx: Ctx<'js>, event: Function<'js>, draw: Function<'js>| -> rquickjs::Result<_> {
                 let handler = kvik_core::native::state::<Handler>(&ctx)?;
                 if held.auto && !handler.is_set() && held.display.borrow().is_none() {
-                    crate::auto::open(&ctx, &held).map_err(|error| {
+                    let opened = crate::auto::open_device().map_err(|error| {
                         throw(&ctx, ErrorClass::Error, &format!("the terminal did not open: {error}"))
                     })?;
+                    crate::auto::start(&ctx, &held, opened);
                 }
                 held.display(&ctx)?;
                 if handler.is_set() {
