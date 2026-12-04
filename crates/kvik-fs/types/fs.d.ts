@@ -35,7 +35,7 @@ declare module "kvik:fs" {
 
   /** The options of `readTextFile`. */
   export interface ReadTextFileOptions extends FileOptions {
-    /** A fatal read rejects with `EILSEQ` when the file has bytes that are not UTF-8. The default is `false`. */
+    /** A fatal read rejects with `InvalidData` when the file has bytes that are not UTF-8. The default is `false`. */
     fatal?: boolean | undefined;
   }
 

@@ -9,7 +9,7 @@ import type {
   RemoveOptions,
   WriteFileOptions,
 } from "kvik:fs";
-import { type OsErrorRecord, osError } from "kvik:internal/errors";
+import { osError } from "kvik:internal/errors";
 import {
   fsMkdir,
   fsReadDir,
@@ -32,15 +32,8 @@ async function run<T>(signal: AbortSignal | undefined, start: () => Operation<T>
   try {
     return await underSignal(signal, start);
   } catch (error) {
-    throw fileFailure(error, signal);
+    throw signal?.aborted === true ? signal.reason : osError(error);
   }
-}
-
-/** The value that a failed operation rejects with: the reason of an abort, the error of a record, or `error`. */
-function fileFailure(error: unknown, signal: AbortSignal | undefined): unknown {
-  if (signal?.aborted === true) return signal.reason;
-  if (typeof error !== "object" || error === null || error instanceof Error) return error;
-  return osError(error as OsErrorRecord);
 }
 
 export async function readFile(path: string, options: ReadFileOptions = {}): Promise<Uint8Array> {

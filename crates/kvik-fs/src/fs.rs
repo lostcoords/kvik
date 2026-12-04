@@ -123,7 +123,7 @@ fn read_file<'js>(
 }
 
 /// `fsReadTextFile(path, folder, fatal)`: the whole file as UTF-8. Bytes that are not UTF-8 become U+FFFD, or fail
-/// with `EILSEQ` when `fatal`.
+/// with `InvalidData` when `fatal`.
 fn read_text_file<'js>(
     ctx: &Ctx<'js>,
     path: &str,

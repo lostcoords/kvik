@@ -13,7 +13,7 @@ declare module "kvik:internal/fs/native" {
 
   /**
    * The file operations of `kvik:fs`. A relative path needs the absolute `folder`; a bad path throws a `TypeError`. A
-   * failure rejects with `{ code, message, path, destination }`, and a stop with `{ cancelled: true }`.
+   * failure rejects with the record of `kvik:internal/errors`, and a stop with `{ cancelled: true }`.
    */
   export function fsReadFile(
     path: string,
