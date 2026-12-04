@@ -142,8 +142,11 @@ once: it takes the view tree and the plugin model from the history of kvik into 
 2. Done: the public `Terminal`: `await Terminal.open({ onKey, …, onDraw })`, an open on a blocking thread, so the
    probe does not stop the engine (a 10 ms interval ticked 24 to 28 times during a probe of 300 ms), and the web key
    names, which `Terminal` makes from the key events of the frame loop until the widgets of step 4 read them.
-3. Layer 2, new parts first: `Layout` and its constraints, `Block`, `Paragraph`, with a demo and a benchmark scenario.
-4. Layer 2, the general widgets from today's code, one at a time: `List`, `TextInput` and `TextArea`, `Viewport` and
+3. Done: `Layout` and its constraints, `Block`, `Paragraph`, the `Widget` shape (`draw(canvas, area)`), `canvas.area`,
+   and the demo and benchmark scenario `examples/frames/widgets.ts`. `split` gives one `Rect` for each constraint as a
+   tuple type, as `areas::<N>()` of ratatui, so a destructure needs no check.
+4. Rust gives the key events in the web shape, and the converter of `Terminal` goes. Then layer 2, the general widgets
+   from today's code, one at a time: `List`, `TextInput` and `TextArea`, `Viewport` and
    `TextView`, `Markdown`, `Picker`, `Dialog`, `Toast`, `StatusBar`, `KeyMap` and `Help`. Then `Table` and `Tabs`.
 5. kvik drops the view tree and the plugin model.
 6. yuke: one change to the new kvik.

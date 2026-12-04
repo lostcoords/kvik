@@ -295,6 +295,8 @@ declare module "kvik:tui" {
    * A draw outside its rect is cut off.
    */
   export interface Canvas extends Size {
+    /** The whole canvas as a rect from (0, 0), to split with `Layout`. */
+    readonly area: Rect;
     /** Write `text` on one row and return the column after it. */
     readonly text: (column: number, row: number, text: string, style?: CanvasStyle) => number;
     readonly fill: (column: number, row: number, width: number, height: number, style?: CanvasStyle) => void;
@@ -1266,6 +1268,117 @@ declare module "kvik:tui" {
     readonly cursor: Cursor | undefined;
     /** The window title that the frame gave the terminal, or `undefined` for the title of the shell. */
     readonly title: string | undefined;
+  }
+
+  /** Anything that draws into an area of a canvas, as a `Widget` of ratatui. `Block` and `Paragraph` are widgets. */
+  export interface Widget {
+    readonly draw: (canvas: Canvas, area: Rect) => void;
+  }
+
+  /**
+   * The size of one rect of a `Layout`. A fixed constraint takes its cells first: `length` cells, a `percentage` of
+   * the axis, or a `ratio` of it. The cells that are left go to `fill` by its weight, to `min`, which has at least its
+   * cells, and to `max`, which has at most its cells; `min` and `max` have the weight 1. Cells that no constraint takes
+   * stay empty at the end.
+   */
+  export type Constraint =
+    | { readonly length: number }
+    | { readonly percentage: number }
+    | { readonly ratio: readonly [part: number, of: number] }
+    | { readonly fill: number }
+    | { readonly min: number }
+    | { readonly max: number };
+
+  export interface LayoutOptions {
+    /** The empty cells between two rects. The default is 0. */
+    readonly spacing?: number | undefined;
+    /** The empty cells around the rects, on each side. The default is 0. */
+    readonly margin?: number | undefined;
+  }
+
+  /**
+   * A split of a rect into rects along one axis, as the `Layout` of ratatui. When the fixed constraints need more cells
+   * than the area has, the last rects shrink first.
+   *
+   * ```ts
+   * const [header, body, footer] = Layout.vertical([{ length: 1 }, { fill: 1 }, { length: 1 }]).split(canvas.area);
+   * ```
+   */
+  /** One `Rect` for each constraint of `C`, so `const [header, body] = layout.split(area)` needs no check. */
+  export type Areas<C extends readonly Constraint[]> = { -readonly [K in keyof C]: Rect };
+
+  export interface Layout<C extends readonly Constraint[] = readonly Constraint[]> {
+    readonly direction: "vertical" | "horizontal";
+    readonly constraints: C;
+    readonly spacing: number;
+    readonly margin: number;
+    /** One rect for each constraint, in their order. */
+    readonly split: (area: Rect) => Areas<C>;
+  }
+
+  /** `Layout` has no public constructor: `vertical` and `horizontal` make one. */
+  export const Layout: {
+    /** A layout of rects from top to bottom. */
+    readonly vertical: <const C extends readonly Constraint[]>(constraints: C, options?: LayoutOptions) => Layout<C>;
+    /** A layout of rects from left to right. */
+    readonly horizontal: <const C extends readonly Constraint[]>(constraints: C, options?: LayoutOptions) => Layout<C>;
+    readonly prototype: Layout;
+  };
+
+  /** The characters of a border: `plain` ┌─┐, `rounded` ╭─╮, `double` ╔═╗, `thick` ┏━┓. */
+  export type BorderType = "plain" | "rounded" | "double" | "thick";
+
+  export interface BlockOptions {
+    /** The text on the top row, cut to the width. */
+    readonly title?: string | undefined;
+    /** Draw the border. The default is `true`. */
+    readonly borders?: boolean | undefined;
+    /** The default is `plain`. */
+    readonly border?: BorderType | undefined;
+    /** The empty cells inside the border, on each side. The default is 0. */
+    readonly padding?: number | undefined;
+    /** The fill of the whole block. */
+    readonly style?: CanvasStyle | undefined;
+    readonly borderStyle?: CanvasStyle | undefined;
+    readonly titleStyle?: CanvasStyle | undefined;
+  }
+
+  /** A border and a title around an area, as the `Block` of ratatui. `inner` gives the area for the content. */
+  export class Block implements Widget {
+    constructor(options?: BlockOptions);
+    readonly title: string | undefined;
+    readonly borders: boolean;
+    readonly border: BorderType;
+    readonly padding: number;
+    readonly style: CanvasStyle | undefined;
+    readonly borderStyle: CanvasStyle | undefined;
+    readonly titleStyle: CanvasStyle | undefined;
+    /** The area inside the border, the title, and the padding. */
+    inner(area: Rect): Rect;
+    draw(canvas: Canvas, area: Rect): void;
+  }
+
+  export interface ParagraphOptions {
+    /** Wrap the text at the width of the area. Without a wrap, each line is a row, cut at the width. The default is `true`. */
+    readonly wrap?: boolean | undefined;
+    /** The default is `left`. */
+    readonly align?: "left" | "center" | "right" | undefined;
+    /** The first row that shows. The default is 0. */
+    readonly scroll?: number | undefined;
+    readonly style?: CanvasStyle | undefined;
+  }
+
+  /** Text that wraps at the width of its area, as the `Paragraph` of ratatui. Rust wraps and measures the text. */
+  export class Paragraph implements Widget {
+    constructor(text: string, options?: ParagraphOptions);
+    readonly text: string;
+    readonly wrap: boolean;
+    readonly align: "left" | "center" | "right";
+    readonly scroll: number;
+    readonly style: CanvasStyle | undefined;
+    /** The text of each row at `width` cells. */
+    lines(width: number): string[];
+    draw(canvas: Canvas, area: Rect): void;
   }
 
   /**

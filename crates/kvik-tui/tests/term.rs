@@ -1369,3 +1369,108 @@ async fn a_terminal_opens_only_through_open_and_with_a_terminal() {
         "the runtime has no terminal display | TypeError: Illegal constructor: use Terminal.open"
     );
 }
+
+/// A JavaScript function `grid(width, height)`: a canvas that keeps the text of each cell, and `rows()` gives them.
+const GRID: &str = "const grid = (width, height) => {
+       const cells = Array.from({ length: height }, () => Array(width).fill(' '));
+       const canvas = (left, top, w, h) => ({
+         width: w, height: h, area: { column: 0, row: 0, width: w, height: h },
+         text: (column, row, text) => {
+           [...text].forEach((character, at) => {
+             const x = left + column + at;
+             if (row >= 0 && row < h && column + at >= 0 && column + at < w) cells[top + row][x] = character;
+           });
+           return column + [...text].length;
+         },
+         fill: () => {},
+         drawImage: () => {},
+         region: (column, row, w2, h2) => canvas(left + column, top + row, w2, h2),
+       });
+       const root = canvas(0, 0, width, height);
+       root.rows = () => cells.map((row) => row.join(''));
+       return root;
+     };";
+
+#[tokio::test(flavor = "local")]
+async fn a_layout_gives_fixed_cells_first_and_shares_the_rest_by_weight() {
+    let result = run_without_display(
+        "a_layout_gives_fixed_cells_first_and_shares_the_rest_by_weight",
+        "const { Layout } = await import('kvik:tui');
+         const heights = (constraints, height, options) =>
+           Layout.vertical(constraints, options).split({ column: 0, row: 0, width: 10, height }).map((rect) => `${rect.row}+${rect.height}`).join(' ');
+         return [
+           heights([{ length: 1 }, { fill: 1 }, { length: 1 }], 10),
+           heights([{ fill: 1 }, { fill: 2 }], 9),
+           heights([{ percentage: 50 }, { ratio: [1, 4] }, { min: 1 }], 20),
+           heights([{ max: 3 }, { fill: 1 }], 10),
+           heights([{ length: 6 }, { length: 6 }], 8),
+           heights([{ length: 2 }, { length: 2 }], 10, { spacing: 1, margin: 1 }),
+         ].join(' | ');",
+    )
+    .await;
+
+    assert_eq!(
+        result,
+        "0+1 1+8 9+1 | 0+3 3+6 | 0+10 10+5 15+5 | 0+3 3+7 | 0+6 6+2 | 1+2 4+2"
+    );
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_block_draws_its_border_and_title_and_gives_the_area_inside() {
+    let result = run_without_display(
+        "a_block_draws_its_border_and_title_and_gives_the_area_inside",
+        &format!(
+            "{GRID}
+             const {{ Block, Paragraph }} = await import('kvik:tui');
+             const canvas = grid(12, 4);
+             const block = new Block({{ title: 'Notes', border: 'rounded' }});
+             block.draw(canvas, canvas.area);
+             const inner = block.inner(canvas.area);
+             new Paragraph('one two three four', {{}}).draw(canvas, inner);
+             const narrow = grid(8, 2);
+             new Block({{ title: 'A long title' }}).draw(narrow, narrow.area);
+             return [...canvas.rows(), `${{inner.column}},${{inner.row}} ${{inner.width}}x${{inner.height}}`, narrow.rows()[0]].join('\\n');"
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        result.lines().collect::<Vec<_>>(),
+        [
+            "╭Notes─────╮",
+            "│one two   │",
+            "│three four│",
+            "╰──────────╯",
+            "1,1 10x2",
+            "┌A lon…┐"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_paragraph_aligns_cuts_and_scrolls_its_rows() {
+    let result = run_without_display(
+        "a_paragraph_aligns_cuts_and_scrolls_its_rows",
+        &format!(
+            "{GRID}
+             const {{ Paragraph }} = await import('kvik:tui');
+             const draw = (text, options) => {{
+               const canvas = grid(8, 2);
+               new Paragraph(text, options).draw(canvas, canvas.area);
+               return canvas.rows().map((row) => `[${{row}}]`).join('');
+             }};
+             return [
+               draw('ab\\ncd', {{ align: 'right' }}),
+               draw('abc', {{ align: 'center' }}),
+               draw('a long line here', {{ wrap: false }}),
+               draw('one\\ntwo\\nthree', {{ scroll: 1 }}),
+             ].join(' ');"
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        result,
+        "[      ab][      cd] [  abc   ][        ] [a long l][        ] [two     ][three   ]"
+    );
+}
