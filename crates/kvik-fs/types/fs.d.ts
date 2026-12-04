@@ -18,59 +18,59 @@ declare module "kvik:fs" {
   /** The options of each function. */
   export interface FileOptions {
     /** The folder that a relative path starts in. */
-    folder?: string | undefined;
+    folder?: string;
     /** A signal that stops the operation at its next check. */
-    signal?: AbortSignal | undefined;
+    signal?: AbortSignal;
   }
 
   /** The options of `readFile`. */
   export interface ReadFileOptions extends FileOptions {
     /** The byte to start at. The default is 0. */
-    position?: number | undefined;
+    position?: number;
     /** The most bytes to read. The default is all bytes to the end. */
-    length?: number | undefined;
+    length?: number;
   }
 
   /** The options of `readTextFile`. */
   export interface ReadTextFileOptions extends FileOptions {
     /** A fatal read rejects with `InvalidData` when the file has bytes that are not UTF-8. The default is `false`. */
-    fatal?: boolean | undefined;
+    fatal?: boolean;
   }
 
   /** The options of `writeFile` and `writeTextFile`. */
   export interface WriteFileOptions extends FileOptions {
     /** An append adds the data to the end of the file and keeps its content. The default is `false`. */
-    append?: boolean | undefined;
+    append?: boolean;
     /** Without `create`, a missing file rejects with `NotFound`. The default is `true`. */
-    create?: boolean | undefined;
+    create?: boolean;
     /** With `createNew`, a path that exists, also a link, rejects with `AlreadyExists`. It wins over `create`. */
-    createNew?: boolean | undefined;
+    createNew?: boolean;
     /**
      * An atomic write replaces the file in one step: a reader sees the old file or the new one, never a part. A crash
      * right after the write can still lose the new file. An atomic write with `append`, `createNew`, or `create: false` is a misuse. The default is `false`.
      */
-    atomic?: boolean | undefined;
+    atomic?: boolean;
     /**
      * The permissions of the file, for example `0o600`, also of a file that exists. The umask does not cut them. An
      * atomic write without `mode` keeps the permissions of the file that it replaces.
      */
-    mode?: number | undefined;
+    mode?: number;
   }
 
   /** The options of `mkdir`. */
   export interface MkdirOptions extends FileOptions {
     /** A recursive `mkdir` also makes the missing parent folders, and it accepts a folder that exists. The default is `false`. */
-    recursive?: boolean | undefined;
+    recursive?: boolean;
     /** The permissions of a new folder, for example `0o700`. */
-    mode?: number | undefined;
+    mode?: number;
   }
 
   /** The options of `remove`. */
   export interface RemoveOptions extends FileOptions {
     /** A recursive `remove` also removes the entries of a directory. The default is `false`. */
-    recursive?: boolean | undefined;
+    recursive?: boolean;
     /** With `force`, a path that does not exist is no failure. Each other failure still rejects. The default is `false`. */
-    force?: boolean | undefined;
+    force?: boolean;
   }
 
   /** The facts of a path. Each call gives a new object, and the caller owns it. */

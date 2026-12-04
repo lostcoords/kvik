@@ -57,7 +57,7 @@ declare class TextEncoder {
 
 /** A decoder of UTF-8 bytes to text. The runtime decodes UTF-8 only: another encoding label throws a `RangeError`. */
 declare class TextDecoder {
-  constructor(label?: string, options?: { fatal?: boolean | undefined; ignoreBOM?: boolean | undefined });
+  constructor(label?: string, options?: { fatal?: boolean; ignoreBOM?: boolean });
   readonly encoding: "utf-8";
   /** Whether an invalid sequence throws a `TypeError`. Otherwise it becomes U+FFFD. */
   readonly fatal: boolean;
@@ -67,7 +67,7 @@ declare class TextDecoder {
    * The text of `input`. With `stream: true`, an incomplete sequence at the end waits for the next call. A detached
    * buffer has no bytes.
    */
-  decode(input?: ArrayBuffer | SharedArrayBuffer | ArrayBufferView, options?: { stream?: boolean | undefined }): string;
+  decode(input?: ArrayBuffer | SharedArrayBuffer | ArrayBufferView, options?: { stream?: boolean }): string;
 }
 
 /** A URL of the WHATWG URL Standard. Each setter parses its component. A refused value leaves the URL unchanged. */
@@ -213,13 +213,13 @@ declare class ReadableStreamDefaultReader<R = unknown> {
 
 /** The flags of a new event. Each flag is `false` when it is missing. */
 interface EventInit {
-  bubbles?: boolean | undefined;
-  cancelable?: boolean | undefined;
+  bubbles?: boolean;
+  cancelable?: boolean;
 }
 
 /** The flags of a new custom event, and its `detail`. */
 interface CustomEventInit<T = unknown> extends EventInit {
-  detail?: T | undefined;
+  detail?: T;
 }
 
 /** An event that an `EventTarget` dispatches to its listeners. */
@@ -263,14 +263,14 @@ type EventListenerOrEventListenerObject = EventListener | EventListenerObject;
 
 interface EventListenerOptions {
   /** Ignored: a target has no tree, so it has no capture pass. A boolean option is ignored the same way. */
-  capture?: boolean | undefined;
+  capture?: boolean;
 }
 
 interface AddEventListenerOptions extends EventListenerOptions {
   /** Remove the listener before its first call. */
-  once?: boolean | undefined;
+  once?: boolean;
   /** Remove the listener when this signal aborts. An aborted signal adds no listener. */
-  signal?: AbortSignal | undefined;
+  signal?: AbortSignal;
 }
 
 /** A target of events. A dispatch is synchronous: each listener runs before `dispatchEvent` returns. */

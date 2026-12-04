@@ -28,7 +28,7 @@ declare module "kvik:tui" {
 
   /** The cursor of a view: its cell, local to the view, and its shape. */
   export interface Cursor extends Point {
-    readonly shape?: CursorShape | undefined;
+    readonly shape?: CursorShape;
   }
 
   /** The axis of a stack. `row` places the children from left to right, and `column` from top to bottom. */
@@ -174,16 +174,16 @@ declare module "kvik:tui" {
 
   /** A style: the colors and the attributes of a cell. `inherits` names a style group whose fields fill the missing ones. */
   export interface Style {
-    readonly fg?: Color | undefined;
-    readonly bg?: Color | undefined;
+    readonly fg?: Color;
+    readonly bg?: Color;
     /** The color of the underline. It does not turn the underline on. */
-    readonly underlineColor?: Color | undefined;
-    readonly bold?: boolean | undefined;
-    readonly dim?: boolean | undefined;
-    readonly italic?: boolean | undefined;
-    readonly reverse?: boolean | undefined;
-    readonly underline?: boolean | undefined;
-    readonly inherits?: string | undefined;
+    readonly underlineColor?: Color;
+    readonly bold?: boolean;
+    readonly dim?: boolean;
+    readonly italic?: boolean;
+    readonly reverse?: boolean;
+    readonly underline?: boolean;
+    readonly inherits?: string;
   }
 
   /** A change of a style group: a field changes, `null` deletes it, and a missing field stays. */
@@ -196,11 +196,11 @@ declare module "kvik:tui" {
      * A cell without a color takes `fg`, and a cell without a background takes `bg`. A `bg` also fills the cells that
      * no view draws.
      */
-    readonly palette?: { readonly [K in PaletteColor]?: number | `#${string}` | "reset" } | undefined;
+    readonly palette?: { readonly [K in PaletteColor]?: number | `#${string}` | "reset" };
     /** The colors for a terminal without 24-bit color. A color that this leaves out comes from `palette`. */
-    readonly palette256?: { readonly [K in PaletteColor]?: number | "reset" } | undefined;
+    readonly palette256?: { readonly [K in PaletteColor]?: number | "reset" };
     /** The changes of style groups. They win per field over each `styles.add`, and `null` deletes a field. */
-    readonly groups?: Readonly<Record<string, StylePatch>> | undefined;
+    readonly groups?: Readonly<Record<string, StylePatch>>;
   }
 
   /**
@@ -209,9 +209,9 @@ declare module "kvik:tui" {
    */
   export interface Theme {
     /** The name of a theme below this one. This theme wins per field and per color. */
-    readonly inherits?: string | undefined;
-    readonly dark?: ThemeLook | undefined;
-    readonly light?: ThemeLook | undefined;
+    readonly inherits?: string;
+    readonly dark?: ThemeLook;
+    readonly light?: ThemeLook;
   }
 
   /** A command: a key binding names it, and `commands.list` gives it to a list of commands, such as the slash list. */
@@ -223,34 +223,34 @@ declare module "kvik:tui" {
      */
     readonly name: string;
     /** One line for a list of commands, beside the name. */
-    readonly description?: string | undefined;
+    readonly description?: string;
     /**
      * The word that a user types in a chat, such as `model` for `/model`. Without it, the command has no slash form, and
      * it runs by a key or by `commands.run`. The word has no space. The first command with a word keeps it. A later one
      * shows its full name.
      */
-    readonly slash?: string | undefined;
+    readonly slash?: string;
     /**
      * A hint for the text after the slash word, such as `<mode>`. With it, `/word some text` in a chat runs the command
      * with `"some text"` as `args`. Without it, that draft stays a message.
      */
-    readonly argumentHint?: string | undefined;
+    readonly argumentHint?: string;
     /**
      * Run the command. Give `false` when it did nothing: a key binding then passes the key on, and a slash draft stays
      * in the editor. A promise counts as a run. The keymap does not wait for it, so the keys go on during the run.
      */
     readonly run: (args: unknown) => false | void | Promise<void>;
     /** False when the command cannot run now. A disabled command passes its key on. */
-    readonly enabled?: (() => boolean) | undefined;
+    readonly enabled?: () => boolean;
   }
 
   /** A command as `commands.list` gives it. */
   export interface CommandItem {
     readonly name: string;
-    readonly description?: string | undefined;
+    readonly description?: string;
     /** The word that this command answers to. A later command with a taken word has its full name here. */
-    readonly slash?: string | undefined;
-    readonly argumentHint?: string | undefined;
+    readonly slash?: string;
+    readonly argumentHint?: string;
     readonly enabled: boolean;
   }
 
@@ -261,8 +261,8 @@ declare module "kvik:tui" {
     /** A lower order comes first on its side. */
     readonly order: number;
     /** A bar that has no room drops the item of the lowest priority first. The default is 0. */
-    readonly priority?: number | undefined;
-    readonly style?: CanvasStyle | undefined;
+    readonly priority?: number;
+    readonly style?: CanvasStyle;
   }
 
   /** An item of the status bar with its id, `<owner>:<id>`. */
@@ -369,37 +369,37 @@ declare module "kvik:tui" {
   /** Anything that draws. An object (`satisfies View`) or a class. */
   export interface View {
     /** The children and their rects. The core draws each child after its parent, and it routes the input of each child. */
-    readonly layout?: ((size: Size) => readonly Placement[]) | undefined;
+    readonly layout?: (size: Size) => readonly Placement[];
     /** Draw the view. `focused` is true when the view or a child has the focus. */
     readonly draw: (canvas: Canvas, focused: boolean) => void;
     /**
      * Fill the rect of the view before its draw. This style is the base of each style of the view and its children,
      * and a later style wins per field.
      */
-    readonly style?: CanvasStyle | undefined;
+    readonly style?: CanvasStyle;
     /** True when a click or `tui.focus` can give the view the focus. The main view can take it without this. */
-    readonly focusable?: boolean | undefined;
+    readonly focusable?: boolean;
     /**
      * False when a press gives the focus to the nearest parent that takes it. `tui.focus` still works. The main view
      * takes a press anyway.
      */
-    readonly focusOnPress?: boolean | undefined;
-    readonly onFocusChange?: ((focused: boolean) => void) | undefined;
+    readonly focusOnPress?: boolean;
+    readonly onFocusChange?: (focused: boolean) => void;
     /** The context atoms of the keymap while the view is on the focus path. */
-    readonly contexts?: readonly string[] | undefined;
+    readonly contexts?: readonly string[];
     /** True when the view takes the key. */
-    readonly onKey?: ((event: KeyEvent) => boolean) | undefined;
-    readonly onMouse?: ((event: MouseEvent) => boolean) | undefined;
-    readonly onPaste?: ((event: PasteEvent) => boolean) | undefined;
+    readonly onKey?: (event: KeyEvent) => boolean;
+    readonly onMouse?: (event: MouseEvent) => boolean;
+    readonly onPaste?: (event: PasteEvent) => boolean;
     /** The cursor of the focused view, or `undefined` for none. */
-    readonly cursor?: (() => Cursor | undefined) | undefined;
+    readonly cursor?: () => Cursor | undefined;
     /** The view inside this one that takes the first focus of this view. A later focus returns to the last one. */
-    readonly initialFocus?: View | undefined;
+    readonly initialFocus?: View;
     /**
      * What a reload keeps of the main view: the factory of `tui.setMain` gets it back as `saved`. The core calls it only
      * on the main view.
      */
-    readonly snapshot?: (() => JsonValue) | undefined;
+    readonly snapshot?: () => JsonValue;
   }
 
   /** A selection from `anchor`, where it started, to `head`, where the caret is. */
@@ -410,16 +410,16 @@ declare module "kvik:tui" {
 
   /** How a text widget looks: the cursor shape when it has the focus, and a prompt before its text. */
   export interface TextAppearance {
-    readonly cursorShape?: CursorShape | undefined;
-    readonly prompt?: string | undefined;
-    readonly promptStyle?: string | Style | undefined;
+    readonly cursorShape?: CursorShape;
+    readonly prompt?: string;
+    readonly promptStyle?: string | Style;
   }
 
   /** A style over a range of a text widget. `wholeRows` styles each row of the range from edge to edge. */
   export interface Decoration<P> {
     readonly range: Selection<P>;
     readonly style: string | Style;
-    readonly wholeRows?: boolean | undefined;
+    readonly wholeRows?: boolean;
   }
 
   /**
@@ -534,21 +534,21 @@ declare module "kvik:tui" {
 
   export interface EditorOptions {
     /** The default role is `field`. The role is a context atom of the keymap while the editor has the focus. */
-    readonly role?: "composer" | "field" | undefined;
+    readonly role?: "composer" | "field";
     /** The group of related widgets, such as a composer and its transcript. The default is a new group. */
-    readonly group?: object | undefined;
+    readonly group?: object;
     /** The default is true. A one-line editor writes each line end as a space. */
-    readonly multiline?: boolean | undefined;
+    readonly multiline?: boolean;
     /** Show one `•` for each grapheme and each span, as for a password. The state keeps the text. */
-    readonly mask?: boolean | undefined;
+    readonly mask?: boolean;
     /** The first draft of the editor. The default is an empty draft. */
-    readonly state?: EditorState | undefined;
+    readonly state?: EditorState;
     /** The text that an empty editor shows. */
-    readonly placeholder?: string | undefined;
+    readonly placeholder?: string;
     /** The look of the editor, such as its prompt. A `TextExtension` can change it later. */
-    readonly appearance?: TextAppearance | undefined;
+    readonly appearance?: TextAppearance;
     /** Get the state at Enter. The editor keeps the draft, so the owner resets it when it wants an empty editor. */
-    readonly onSubmit?: ((state: EditorState) => void) | undefined;
+    readonly onSubmit?: (state: EditorState) => void;
   }
 
   /**
@@ -622,7 +622,7 @@ declare module "kvik:tui" {
     /** A `label` is a title line, such as the header of a tool. */
     readonly kind: "text" | "label";
     readonly text: string;
-    readonly render?: ((width: number) => readonly TextRow[]) | undefined;
+    readonly render?: (width: number) => readonly TextRow[];
   }
 
   /** One entry of a document, such as a message. Its section ids are unique in the item. */
@@ -662,17 +662,17 @@ declare module "kvik:tui" {
     /** The items to show. `setDocument` replaces them later. */
     readonly document: TextDocument;
     /** The default role is `text`. */
-    readonly role?: "transcript" | "text" | undefined;
+    readonly role?: "transcript" | "text";
     /** The group of related widgets, such as a composer and its transcript. The default is a new group. */
-    readonly group?: object | undefined;
+    readonly group?: object;
     /** The cursor shape of the caret. A text view draws no prompt. */
-    readonly appearance?: TextAppearance | undefined;
+    readonly appearance?: TextAppearance;
     /** Act on a click without a drag, and on `activate()`. `link` is the target of the segment at the position. */
-    readonly onActivate?: ((position: TextPosition, link: string | undefined) => void) | undefined;
+    readonly onActivate?: (position: TextPosition, link: string | undefined) => void;
     /** Stay at the bottom while items grow. The default is false. */
-    readonly followTail?: boolean | undefined;
+    readonly followTail?: boolean;
     /** Load older items when the view shows the top, as `ScrollListOptions.onTopReached` does. */
-    readonly onTopReached?: (() => void | Promise<void>) | undefined;
+    readonly onTopReached?: () => void | Promise<void>;
   }
 
   /**
@@ -739,12 +739,12 @@ declare module "kvik:tui" {
   /** A styled piece of a row. A segment with `copy: false`, such as alignment padding, stays out of a copy. */
   export interface Segment {
     readonly text: string;
-    readonly style?: CanvasStyle | undefined;
+    readonly style?: CanvasStyle;
     /** The source of the segment. A layout segment, such as the indent of a wrapped list item, has none. */
-    readonly source?: SourceMapping | undefined;
+    readonly source?: SourceMapping;
     /** The target of the link that the segment belongs to. */
-    readonly link?: string | undefined;
-    readonly copy?: boolean | undefined;
+    readonly link?: string;
+    readonly copy?: boolean;
   }
 
   /** The row `index` of `image`, which takes `width` × `height` cells from the column `column` of its first row. */
@@ -762,7 +762,7 @@ declare module "kvik:tui" {
     /** The text after this row in a copy: "\n" after a line, " " after a wrap at a space, "" in a split word. */
     readonly join: string;
     /** The part of an image that the row shows after its segments. A copy and a search see no text in it. */
-    readonly image?: ImageRow | undefined;
+    readonly image?: ImageRow;
   }
 
   /** The kind and the source range of one Markdown block. A code block has its fence language, or "". */
@@ -810,7 +810,7 @@ declare module "kvik:tui" {
 
   export interface ScrollListOptions<T extends object> {
     /** The first items. `setItems` replaces them later. */
-    readonly items?: readonly T[] | undefined;
+    readonly items?: readonly T[];
     /** An id that stays the same for one item across updates. Two items cannot share one id. */
     readonly id: (item: T) => string;
     /**
@@ -819,12 +819,12 @@ declare module "kvik:tui" {
      */
     readonly render: (item: T, width: number) => readonly TextRow[];
     /** Stay at the bottom while items grow. The default is false. */
-    readonly followTail?: boolean | undefined;
+    readonly followTail?: boolean;
     /**
      * Load older items when the view shows the top. The list calls it once for each visit of the top or update of the
      * items there, and not again while a call runs. Return a promise to hold the next call until the load ends.
      */
-    readonly onTopReached?: (() => void | Promise<void>) | undefined;
+    readonly onTopReached?: () => void | Promise<void>;
   }
 
   /**
@@ -878,7 +878,7 @@ declare module "kvik:tui" {
   /** A ranked item, with the ranges of its label to mark. */
   export interface PickerMatch<T> {
     readonly item: T;
-    readonly ranges?: readonly OffsetRange[] | undefined;
+    readonly ranges?: readonly OffsetRange[];
   }
 
   export interface PickerOptions<T> {
@@ -889,23 +889,23 @@ declare module "kvik:tui" {
     /** The text of an item. The default rank matches the query against it. */
     readonly label: (item: T) => string;
     /** The picker shows this dim text after the label. The default rank does not match it. It can run again for one item. */
-    readonly detail?: ((item: T) => string) | undefined;
+    readonly detail?: (item: T) => string;
     /**
      * The shown items for a query, in their final order. The picker does not sort them again. The default matches
      * each label with `fuzzyMatch`: the best score first, ties in input order, and all items for an empty query.
      */
-    readonly rank?: ((query: string, items: readonly T[]) => readonly PickerMatch<T>[]) | undefined;
+    readonly rank?: (query: string, items: readonly T[]) => readonly PickerMatch<T>[];
     /**
      * The rows of a match. The default shows the label with its ranges marked, then the detail. It marks a selected
      * row. It can run again for one match, width, and selection, and the rows must stay the same.
      */
-    readonly render?: ((match: PickerMatch<T>, width: number, selected: boolean) => readonly TextRow[]) | undefined;
+    readonly render?: (match: PickerMatch<T>, width: number, selected: boolean) => readonly TextRow[];
     /** Enter chooses the selected item. A left press on a result selects it and chooses it. */
     readonly onChoose: (item: T) => void;
     /** Esc cancels. The owner closes the picker. */
     readonly onCancel: () => void;
     /** Called after each change of the selection, also the first one. A query without a result gives `undefined`. */
-    readonly onSelectionChange?: ((item: T | undefined) => void) | undefined;
+    readonly onSelectionChange?: (item: T | undefined) => void;
   }
 
   /**
@@ -971,7 +971,7 @@ declare module "kvik:tui" {
     /** The text after the key in the footer, such as `apply`. */
     readonly label: string;
     /** Whether the key works now. A key that does not work stays out of the footer. The default is `() => true`. */
-    readonly when?: (() => boolean) | undefined;
+    readonly when?: () => boolean;
     /** The action of the key. */
     readonly run: () => void;
   }
@@ -984,17 +984,17 @@ declare module "kvik:tui" {
    */
   export interface DialogOptions {
     /** The text of the head row, or a function that gives it at each draw. Without it, the dialog has no head row. */
-    readonly title?: string | (() => string) | undefined;
+    readonly title?: string | (() => string);
     /** The view between the head row and the footer. It gets the first focus when it can take it. */
     readonly body: View;
     /** The scroll of the body, such as `textView.scroll` or a `ScrollList`. Without it, the dialog does not scroll. */
-    readonly scroll?: ScrollControl | undefined;
+    readonly scroll?: ScrollControl;
     /** The keys of the dialog, in footer order. */
-    readonly keys?: readonly DialogKey[] | undefined;
+    readonly keys?: readonly DialogKey[];
     /** The height of the dialog at the bottom of the screen. The default is 13. */
-    readonly rows?: number | undefined;
+    readonly rows?: number;
     /** The dialog closes when this signal aborts, for example at the close of its view. */
-    readonly signal?: AbortSignal | undefined;
+    readonly signal?: AbortSignal;
   }
 
   /**
@@ -1008,16 +1008,16 @@ declare module "kvik:tui" {
   /** What `tui.prompt` shows: a text field in a dialog. */
   export interface PromptOptions extends Pick<DialogOptions, "title" | "signal"> {
     /** The dim text of an empty field. */
-    readonly placeholder?: string | undefined;
+    readonly placeholder?: string;
     /** The first text of the field. The default is empty. */
-    readonly text?: string | undefined;
+    readonly text?: string;
     /** Show each character as a mask, for a secret. */
-    readonly mask?: boolean | undefined;
+    readonly mask?: boolean;
     /**
      * Check or use the text at Enter. A throw or a rejection keeps the dialog open and shows its message below the field.
      * The dialog waits for a promise and takes no second Enter until then.
      */
-    readonly onSubmit?: ((text: string) => void | Promise<void>) | undefined;
+    readonly onSubmit?: (text: string) => void | Promise<void>;
   }
 
   /** What `tui.confirm` shows: a question in a dialog. Enter confirms, and Esc does not. */
@@ -1025,19 +1025,19 @@ declare module "kvik:tui" {
     /** The question. A long text wraps and scrolls. */
     readonly text: string;
     /** The label of Enter in the footer. The default is `yes`. */
-    readonly confirmLabel?: string | undefined;
+    readonly confirmLabel?: string;
     /** The label of Esc in the footer. The default is `no`. */
-    readonly cancelLabel?: string | undefined;
+    readonly cancelLabel?: string;
     /** The dialog closes when this signal aborts, and the answer is `false`. */
-    readonly signal?: AbortSignal | undefined;
+    readonly signal?: AbortSignal;
   }
 
   /** How an overlay shows. */
   export interface OverlayOptions {
     /** Default true: a modal takes the focus and all input below it. A float takes only what it handles. */
-    readonly modal?: boolean | undefined;
+    readonly modal?: boolean;
     /** The rect of the overlay. Default: the full screen. */
-    readonly place?: ((size: Size) => Rect) | undefined;
+    readonly place?: (size: Size) => Rect;
   }
 
   /** The size of a child of `stack`: cells, a share of the rest, or cells from the size of the stack. */
@@ -1174,7 +1174,7 @@ declare module "kvik:tui" {
        * missing or disabled command passes the key on. When a binding of one key is deeper than a sequence that starts
        * with that key, the binding runs first, and the sequence waits only when its command gives `false`.
        */
-      readonly add: (spec: string, command: string, options?: { readonly in?: string | undefined }) => () => void;
+      readonly add: (spec: string, command: string, options?: { readonly in?: string }) => () => void;
       /** The keys of the pending sequence, such as `ctrl+k`, or "". */
       readonly pending: () => string;
       /** The key specs bound to `command`, each one once, the newest first. */
@@ -1289,19 +1289,19 @@ declare module "kvik:tui" {
    * `align-items: stretch`.
    */
   export interface ElementSizing {
-    readonly width?: number | `${number}%` | undefined;
-    readonly height?: number | `${number}%` | undefined;
-    readonly grow?: number | undefined;
+    readonly width?: number | `${number}%`;
+    readonly height?: number | `${number}%`;
+    readonly grow?: number;
   }
 
   export interface TextOptions extends ElementSizing {
     /** Wrap at the width. Without a wrap, each line is a row, cut at the width. The default is `true`. */
-    readonly wrap?: boolean | undefined;
+    readonly wrap?: boolean;
     /** The first row that shows. The default is 0. */
-    readonly scroll?: number | undefined;
+    readonly scroll?: number;
     /** The default is `left`. */
-    readonly align?: "left" | "center" | "right" | undefined;
-    readonly style?: CanvasStyle | undefined;
+    readonly align?: "left" | "center" | "right";
+    readonly style?: CanvasStyle;
   }
 
   export interface TextElement extends TextOptions {
@@ -1311,9 +1311,9 @@ declare module "kvik:tui" {
 
   export interface StackOptions extends ElementSizing {
     /** The empty cells between two children, as `gap`. The default is 0. */
-    readonly gap?: number | undefined;
+    readonly gap?: number;
     /** The empty cells around the children, on each side. The default is 0. */
-    readonly padding?: number | undefined;
+    readonly padding?: number;
   }
 
   /** Children from top to bottom (`column`) or from left to right (`row`), as `flex-direction`. */
@@ -1327,17 +1327,17 @@ declare module "kvik:tui" {
 
   export interface BoxOptions extends ElementSizing {
     /** The text on the top row, cut to the width. */
-    readonly title?: string | undefined;
+    readonly title?: string;
     /** Draw a border. The default is `true`. */
-    readonly border?: boolean | undefined;
+    readonly border?: boolean;
     /** The default is `single`. */
-    readonly borderStyle?: BorderStyle | undefined;
+    readonly borderStyle?: BorderStyle;
     /** The empty cells inside the border, on each side. The default is 0. */
-    readonly padding?: number | undefined;
+    readonly padding?: number;
     /** The style of the fill, the border, and the title. */
-    readonly style?: CanvasStyle | undefined;
+    readonly style?: CanvasStyle;
     /** The style of the title, over `style`. */
-    readonly titleStyle?: CanvasStyle | undefined;
+    readonly titleStyle?: CanvasStyle;
   }
 
   /** A border and a title around one child. */
@@ -1370,15 +1370,15 @@ declare module "kvik:tui" {
   /** A row of a list with its own style, over the style of the list. */
   export interface ListItem {
     readonly text: string;
-    readonly style?: CanvasStyle | undefined;
+    readonly style?: CanvasStyle;
   }
 
   export interface ListOptions extends ElementSizing {
     /** The selection and the scroll of the list, which the program keeps across frames. */
     readonly state: ListState;
-    readonly style?: CanvasStyle | undefined;
+    readonly style?: CanvasStyle;
     /** The style of the selected row, over the style of its item. The default is `{ reverse: true }`. */
-    readonly selectedStyle?: CanvasStyle | undefined;
+    readonly selectedStyle?: CanvasStyle;
   }
 
   /**
@@ -1426,19 +1426,19 @@ declare module "kvik:tui" {
 
   export interface TextareaOptions extends ElementSizing {
     /** The text that shows while the value is empty. */
-    readonly placeholder?: string | undefined;
+    readonly placeholder?: string;
     /** Show the cursor at the caret. The program gives the focus, as it gives the keys. */
-    readonly focused?: boolean | undefined;
-    readonly style?: CanvasStyle | undefined;
+    readonly focused?: boolean;
+    readonly style?: CanvasStyle;
     /** The default is `{ dim: true }`. */
-    readonly placeholderStyle?: CanvasStyle | undefined;
+    readonly placeholderStyle?: CanvasStyle;
     /** The default is `{ reverse: true }`. */
-    readonly selectionStyle?: CanvasStyle | undefined;
+    readonly selectionStyle?: CanvasStyle;
   }
 
   export interface InputOptions extends TextareaOptions {
     /** `password` shows each grapheme as `•`, as `<input type="password">`. */
-    readonly type?: "text" | "password" | undefined;
+    readonly type?: "text" | "password";
   }
 
   /** One line of text that scrolls so its caret shows, as `<input>`. It takes one row. */
@@ -1497,7 +1497,7 @@ declare module "kvik:tui" {
 
   export interface LayersOptions extends ElementSizing {
     /** Where each later layer sits on both axes. The default is `center`. */
-    readonly align?: "start" | "center" | "end" | undefined;
+    readonly align?: "start" | "center" | "end";
   }
 
   /**
@@ -1571,17 +1571,17 @@ declare module "kvik:tui" {
 
   /** The callbacks of `Terminal.open`. Each one is optional. An input batch calls them, then draws one frame. */
   export interface TerminalOptions {
-    readonly onKey?: ((event: TerminalKeyEvent) => void) | undefined;
-    readonly onMouse?: ((event: MouseEvent) => void) | undefined;
-    readonly onPaste?: ((event: PasteEvent) => void) | undefined;
+    readonly onKey?: (event: TerminalKeyEvent) => void;
+    readonly onMouse?: (event: MouseEvent) => void;
+    readonly onPaste?: (event: PasteEvent) => void;
     /** The terminal has a new size. The next frame draws each cell. */
-    readonly onResize?: ((size: Size) => void) | undefined;
+    readonly onResize?: (size: Size) => void;
     /** The terminal window got or lost the focus. */
-    readonly onFocus?: ((focused: boolean) => void) | undefined;
+    readonly onFocus?: (focused: boolean) => void;
     /** The terminal background changed between dark and light. */
-    readonly onBackground?: ((background: "dark" | "light") => void) | undefined;
+    readonly onBackground?: (background: "dark" | "light") => void;
     /** Draw a frame: the frame loop blanks the grid, calls it with a canvas of the whole screen, and writes the changed cells. */
-    readonly onDraw?: ((canvas: Canvas) => void) | undefined;
+    readonly onDraw?: (canvas: Canvas) => void;
   }
 
   /**

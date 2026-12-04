@@ -52,19 +52,19 @@ declare module "kvik:process" {
   /** The options of a command. An option that is `undefined` is missing. */
   export interface CommandOptions {
     /** The arguments. Each one reaches the program as it is. */
-    args?: readonly string[] | undefined;
+    args?: readonly string[];
     /** The folder of the program. The default is the working folder of the process. */
-    cwd?: string | undefined;
+    cwd?: string;
     /** The environment variables that the program gets beside the environment of the process. */
-    env?: Readonly<Record<string, string>> | undefined;
+    env?: Readonly<Record<string, string>>;
     /** Leave out the environment of the process, so the program gets only `env`. */
-    clearEnv?: boolean | undefined;
+    clearEnv?: boolean;
     /** `"piped"` gives the stream to the caller, and `"null"` drops it. The default is `"piped"`. */
-    stdout?: "piped" | "null" | undefined;
+    stdout?: "piped" | "null";
     /** As `stdout`. */
-    stderr?: "piped" | "null" | undefined;
+    stderr?: "piped" | "null";
     /** A signal that stops the program. */
-    signal?: AbortSignal | undefined;
+    signal?: AbortSignal;
   }
 
   /** How a program ended. */

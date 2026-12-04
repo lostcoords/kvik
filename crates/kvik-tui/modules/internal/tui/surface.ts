@@ -313,7 +313,7 @@ export function createSurface(core: Core, owner: string, signal: AbortSignal): T
       list: live((): readonly CommandItem[] => core.commands.list()),
     },
     keys: {
-      add: registered((spec: string, command: string, options?: { readonly in?: string | undefined }) =>
+      add: registered((spec: string, command: string, options?: { readonly in?: string }) =>
         core.keymap.add(spec, lookup(command), options?.in === undefined ? {} : { in: options.in }),
       ),
       pending: live((): string => core.keymap.pending()),
