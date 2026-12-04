@@ -1,0 +1,25 @@
+[package]
+name = "kvik-test"
+version.workspace = true
+description = "The test runner of kvik: the modules kvik:test and kvik:assert, and the run of test files, as deno test."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+kvik-core.workspace = true
+rquickjs = { workspace = true, features = ["futures"] }
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+
+[dev-dependencies]
+kvik-core = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[build-dependencies]
+# build.rs strips and compiles the built-in modules with the stripper of the runtime.
+kvik-build.workspace = true
+
+[lints]
+workspace = true
