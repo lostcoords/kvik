@@ -9,9 +9,9 @@
 export type DiffType = "removed" | "added" | "common";
 
 /** One line of a diff. */
-export interface DiffResult<T> {
+export interface DiffResult {
   readonly type: DiffType;
-  readonly value: T;
+  readonly value: string;
 }
 
 /** The point of a diagonal that the search reached, and the place of its route. */
@@ -32,30 +32,25 @@ const ADDED = 3;
  * @param expected The lines of the expected value.
  * @returns The lines of the diff, in order.
  */
-export function diff<T>(actual: readonly T[], expected: readonly T[]): DiffResult<T>[] {
+export function diff(actual: readonly string[], expected: readonly string[]): DiffResult[] {
   let prefixLength = 0;
-  while (
-    prefixLength < Math.min(actual.length, expected.length) &&
-    actual[prefixLength] !== undefined &&
-    actual[prefixLength] === expected[prefixLength]
-  ) {
+  while (prefixLength < Math.min(actual.length, expected.length) && actual[prefixLength] === expected[prefixLength]) {
     prefixLength += 1;
   }
-  const prefix = actual.slice(0, prefixLength).map((value): DiffResult<T> => ({ type: "common", value }));
-  const swapped = expected.length - prefixLength > actual.length - prefixLength;
+  const prefix = actual.slice(0, prefixLength).map((value): DiffResult => ({ type: "common", value }));
+  const swapped = expected.length > actual.length;
   const longer = (swapped ? expected : actual).slice(prefixLength);
   const shorter = (swapped ? actual : expected).slice(prefixLength);
   const longerOnly: DiffType = swapped ? "added" : "removed";
   const shorterOnly: DiffType = swapped ? "removed" : "added";
-  if (longer.length === 0 && shorter.length === 0) return prefix;
   if (shorter.length === 0) return [...prefix, ...longer.map((value) => ({ type: longerOnly, value }))];
 
   const offset = shorter.length;
   const delta = longer.length - shorter.length;
   const size = longer.length + shorter.length + 1;
   const points: FarthestPoint[] = Array.from({ length: size }, () => ({ y: -1, id: -1 }));
-  const routes = new Uint32Array((longer.length * shorter.length + size + 1) * 2);
-  const typesOffset = routes.length / 2;
+  const parents = new Uint32Array(longer.length * shorter.length + size + 1);
+  const steps = new Uint8Array(parents.length);
   let pointer = 0;
 
   /**
@@ -71,14 +66,14 @@ export function diff<T>(actual: readonly T[], expected: readonly T[]): DiffResul
       const from = adding ? slide : down;
       if (from === undefined) throw new Error("Unexpected missing FarthestPoint");
       pointer += 1;
-      routes[pointer] = from.id;
-      routes[pointer + typesOffset] = adding ? ADDED : REMOVED;
+      parents[pointer] = from.id;
+      steps[pointer] = adding ? ADDED : REMOVED;
       point = { y: adding ? from.y : from.y + 1, id: pointer };
     }
     while (point.y + k < longer.length && point.y < shorter.length && longer[point.y + k] === shorter[point.y]) {
       pointer += 1;
-      routes[pointer] = point.id;
-      routes[pointer + typesOffset] = COMMON;
+      parents[pointer] = point.id;
+      steps[pointer] = COMMON;
       point.id = pointer;
       point.y += 1;
     }
@@ -99,26 +94,19 @@ export function diff<T>(actual: readonly T[], expected: readonly T[]): DiffResul
     current = points[delta + offset] as FarthestPoint;
   }
 
-  const lines: DiffResult<T>[] = [];
+  const lines: DiffResult[] = [];
   let longerIndex = longer.length - 1;
   let shorterIndex = shorter.length - 1;
-  let route = routes[current.id] ?? 0;
-  let type = routes[current.id + typesOffset] ?? 0;
-  while (route !== 0 || type !== 0) {
-    const previous = route;
-    if (type === REMOVED) {
-      lines.push({ type: shorterOnly, value: shorter[shorterIndex] as T });
-      shorterIndex -= 1;
-    } else if (type === ADDED) {
-      lines.push({ type: longerOnly, value: longer[longerIndex] as T });
-      longerIndex -= 1;
+  for (let id = current.id; id !== 0; id = parents[id] as number) {
+    const step = steps[id];
+    if (step === REMOVED) {
+      lines.push({ type: shorterOnly, value: shorter[shorterIndex--] as string });
+    } else if (step === ADDED) {
+      lines.push({ type: longerOnly, value: longer[longerIndex--] as string });
     } else {
-      lines.push({ type: "common", value: longer[longerIndex] as T });
-      longerIndex -= 1;
+      lines.push({ type: "common", value: longer[longerIndex--] as string });
       shorterIndex -= 1;
     }
-    route = routes[previous] ?? 0;
-    type = routes[previous + typesOffset] ?? 0;
   }
   return [...prefix, ...lines.reverse()];
 }
@@ -167,7 +155,7 @@ function linesOf(text: string): string[] {
  * @param expected The expected string.
  * @returns The lines of the diff.
  */
-export function diffStr(actual: string, expected: string): DiffResult<string>[] {
+export function diffStr(actual: string, expected: string): DiffResult[] {
   return diff(linesOf(`${escapeForDiff(actual)}\n`), linesOf(`${escapeForDiff(expected)}\n`));
 }
 
@@ -178,7 +166,7 @@ export function diffStr(actual: string, expected: string): DiffResult<string>[] 
  * @param stringDiff Whether the diff is of two strings, whose lines keep their line breaks.
  * @returns The lines of the message.
  */
-export function buildMessage(results: readonly DiffResult<string>[], stringDiff: boolean): string[] {
+export function buildMessage(results: readonly DiffResult[], stringDiff: boolean): string[] {
   const signs: Readonly<Record<DiffType, string>> = { added: "+   ", removed: "-   ", common: "    " };
   const lines = results.map((result) => `${signs[result.type]}${result.value}`);
   return ["", "", "    [Diff] Actual / Expected", "", "", ...(stringDiff ? [lines.join("")] : lines), ""];

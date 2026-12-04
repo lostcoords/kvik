@@ -19,15 +19,8 @@ function suffixOf(message: string | undefined): string {
   return message ? `: ${message}` : ".";
 }
 
-function isPrimitive(value: unknown): value is string | number | boolean | bigint | symbol | null | undefined {
-  return (
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean" ||
-    typeof value === "bigint" ||
-    typeof value === "symbol" ||
-    value == null
-  );
+function isPrimitive(value: unknown): boolean {
+  return value === null || (typeof value !== "object" && typeof value !== "function");
 }
 
 const TypedArray: abstract new () => ArrayLike<unknown> = Object.getPrototypeOf(Uint8Array);
