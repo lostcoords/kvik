@@ -1,7 +1,7 @@
 # The terminal interface of kvik
 
-Draft of 2026-12-04, for review. It defines the API of the terminal interface before the code changes. The numbers
-come from `docs/benchmarks.md`. The items under "Open decisions" need an answer from the user.
+Spec of 2026-12-04. The user approved its shape. It defines the API of the terminal interface before the code
+changes. The numbers come from `docs/benchmarks.md`.
 
 ## Goals
 
@@ -21,40 +21,60 @@ come from `docs/benchmarks.md`. The items under "Open decisions" need an answer 
   about 2 ms, a scroll of a transcript 0.7 ms, a resize of 1,000 wrapped items 5 ms. A frame of 60 fps has 16.7 ms.
   A part that gets slow moves into Rust behind the same API, as wrap and grapheme width did.
 - `using` is fine (TypeScript 5.2, and QuickJS runs it).
+- One module, `kvik:tui`, with two levels: the class `Terminal` for a program that draws itself, and the framework
+  (`Tui`) with views and the shared widgets, so kvik apps that keep the defaults look alike. The layers stay apart in
+  the code.
+- `Terminal.open(options)` is async and static, as `createCliRenderer` of OpenTUI: the open waits for the probe of the
+  terminal, up to 1 s. A bare `open()` does not say what it opens. `Terminal` is a real class with no public
+  constructor, as `Deno.FsFile`.
+- Callback options, one of each, with the names `on*` that the runtime calls. Rust owns the frame loop, so it calls
+  the draw function; events as callbacks too keep one style. The only user of the raw terminal today is the core of
+  the framework, which has one handler. Many listeners (`.on(type, listener)`) can come later with no break, when a
+  program needs them. Measured: an async iterator of events costs about 2 µs more for each event than a callback, and
+  no memory.
+- Web key names: `event.key` is `"ArrowUp"`, `"Escape"`, `"Enter"`, `"F1"`, or the character, with `ctrlKey`,
+  `altKey`, `shiftKey`, and `metaKey`. The kitty keyboard protocol adds `superKey`, `hyperKey`, and `"F25"` to `"F35"`.
+- Owners and the widget registry move to `yuke:tui`. Notices and the status bar stay in kvik as shared widgets.
 
 ## Layers
 
 | Layer | What it holds | State |
 | --- | --- | --- |
 | `kvik-term` (Rust) | Raw mode, the input parser, the cell grid that diffs frames, kitty images. No JavaScript. | Exists. |
-| `kvik:term` (public module) | The terminal of a program: open, events, the frame loop, a canvas, close. | New. It replaces `kvik:internal/term`, whose `term.run`, `text`, `fill`, `cursor`, `quit`, and `suspend` exist. |
-| `kvik:tui` (public module) | The framework on `kvik:term`: views, layout, focus, widgets, keys, commands, themes. | Exists. It loses the parts of yuke. |
-| `yuke:tui` (yuke) | Owners of plugins, notices, the status bar, the widget registry of other owners. | Moves to yuke. |
+| `Terminal` of `kvik:tui` | The terminal of a program: open, events, the frame loop, a canvas, close. | New. It replaces `kvik:internal/term`, whose `term.run`, `text`, `fill`, `cursor`, `quit`, and `suspend` exist. |
+| `Tui` of `kvik:tui` | The framework on `Terminal`: views, layout, focus, widgets, keys, commands, themes, notices, status. | Exists. It loses the owners and the widget registry. |
+| `yuke:tui` (yuke) | Owners of plugins, the widget registry of other owners. | Moves to yuke. |
 
-## `kvik:term`
+## `Terminal`
 
 ```ts
-import { open } from "kvik:term";
+import { Terminal } from "kvik:tui";
 
-using terminal = open();
 let count = 0;
-terminal.draw((canvas) => canvas.text(0, 0, `Count: ${count}`));
-for await (const event of terminal.events()) {
-  if (event.type === "key" && event.code === "q") break;
-  if (event.type === "key" && event.code === "up") count += 1;
-  terminal.requestFrame();
-}
+using terminal = await Terminal.open({
+  onKey(event) {
+    if (event.key === "ArrowUp") count += 1;
+    if (event.key === "q") terminal.close();
+    terminal.requestFrame();
+  },
+  onResize() {
+    terminal.requestFrame();
+  },
+  onDraw(canvas) {
+    canvas.text(0, 0, `Count: ${count}`);
+  },
+});
 ```
 
 | Member | Shape | Model |
 | --- | --- | --- |
-| `open(options?)` | Open the terminal: raw mode, the alternate screen, the input reader. A second `open` while one is open throws. | `ratatui::init` |
-| `terminal.events()` | `AsyncIterable<TerminalEvent>`: key, mouse, paste, resize, focus, background. A `break` closes nothing. | Deno `for await (const conn of listener)` |
-| `terminal.draw(draw)` | Set the draw function, and ask for a frame. Each frame blanks the grid, calls `draw(canvas)`, and writes the changed cells. | `Terminal::draw` of ratatui |
+| `Terminal.open(options)` | Open the terminal: raw mode, the alternate screen, the input reader, the probe. A second open while one is open rejects. | `createCliRenderer` of OpenTUI, `ratatui::init` |
+| `onKey`, `onMouse`, `onPaste`, `onResize`, `onFocus`, `onBackground` | The event callbacks, one of each. An input batch calls them, then draws one frame. | |
+| `onDraw(canvas)` | The draw of each frame: the frame loop blanks the grid, calls it, and writes the changed cells. | `Terminal::draw` of ratatui |
 | `terminal.requestFrame(delay?)` | Ask for a frame. Many asks give one frame, at most 60 a second. An input batch draws at once. | `requestAnimationFrame` |
 | `terminal.size`, `background`, `truecolor`, `images` | Facts of the terminal now. | |
 | `terminal.title`, `copy(text)`, `suspend()` | The window title, OSC 52, ctrl+z. | |
-| `terminal.close(text?)` / `[Symbol.dispose]` | Restore the terminal, then write `text` to stdout. The program goes on. | `ratatui::restore` |
+| `terminal.close(text?)` / `[Symbol.dispose]` | Restore the terminal, then write `text` to stdout. The program goes on. A second call does nothing. | `ratatui::restore` |
 
 The canvas is the one of today: `text`, `fill`, `cursor`, `drawImage`, `region`, `width`, `height`. Each call is a
 native call into the cell grid.
@@ -63,7 +83,7 @@ The end of the program, `exit`, a fault, and a panic restore the terminal too, s
 
 ## `kvik:tui`
 
-`run()` gives a `Tui` on a terminal that it opens. Its views keep their shape: `{ draw(canvas), layout?, onKey?,
+`await Tui.open(options?)` gives a `Tui` on a terminal that it opens. It replaces `run()`. Its views keep their shape: `{ draw(canvas), layout?, onKey?,
 onMouse?, cursor? }`, `setMain`, `overlay`, `dialog`, focus, the widgets (`TextEditor`, `TextView`, `ScrollList`,
 `Picker`, `Markdown`, `select`, `prompt`, `confirm`), `keys`, `commands`, `styles` and themes, `clipboard`, images,
 `requestFrame`.
@@ -72,11 +92,13 @@ Changes:
 
 | Change | Why |
 | --- | --- |
-| `run(options?)` takes `{ quitKeys }`, default `["ctrl+c ctrl+c"]`. | Today the quit keys and the command name `core:quit` are fixed. |
+| `Tui.open(options?)` takes `{ quitKeys }`, default `["ctrl+c ctrl+c"]`. | Today the quit keys and the command name `core:quit` are fixed. |
 | `tui.quit(text?)` | Today a program can quit only through the keys or `commands.run("core:quit")`. The quit guards still run. |
 | `tui.focus(view)` before the first layout gives the focus at that layout. | Today it returns `false`, and the keys go nowhere. The benchmark `editor.ts` measured nothing because of it. |
-| Owners, `notices`, `status`, and `widgets` move to `yuke:tui`. | They are the plugin model of yuke. A program has one owner, so the `<owner>:` prefix is noise. |
-| `kvik:tui` builds on `kvik:term` and imports no internal terminal module. | One frame loop, and a program can drop down to `kvik:term`. |
+| Owners and `widgets` (the registry of the widgets of other owners) move to `yuke:tui`. | They are the plugin model of yuke. A program has one owner, so the `<owner>:` prefix is noise. |
+| `notices` and `status` stay, as shared widgets: a toast and a status bar. | Each app wants them, and the shared widgets make kvik apps look alike. |
+| Key events have the web names (`key`, `ctrlKey`, …). | Agents know them. yuke changes with them. |
+| `Tui` builds on `Terminal`. | One frame loop, and a program can drop down to `Terminal`. |
 
 ## The Rust API of a host
 
@@ -86,7 +108,7 @@ kvik_tui::install(&runtime, kvik_tui::Terminal::Host(display)).await?; // yuke: 
 kvik_tui::install(&runtime, kvik_tui::Terminal::None).await?;          // the text helpers only
 ```
 
-- `Auto` opens the terminal at `open()` of `kvik:term`, and answers quit and suspend itself. It is the loop of yuke's
+- `Auto` opens the terminal at `Terminal.open()`, and answers quit and suspend itself. It is the loop of yuke's
   `tui.rs`, moved into kvik-tui.
 - The terminal comes back on each way out. `close` and the end of the program drop the terminal of kvik-term, whose
   `Drop` restores it. `std::process::exit` runs no `Drop`, so `exit` and a fault of `kvik run` call
@@ -105,17 +127,8 @@ alternate, the median and the range. Budget: p95 latency below 8 ms at 200×60 f
 
 1. `Terminal::{Auto, Host, None}`, `kvik_tui::restore`, and the restore on each way out. `kvik run` then runs a TUI
    program.
-2. The public `kvik:term` on today's frame loop.
-3. `kvik:tui` on `kvik:term`: `quitKeys`, `tui.quit`, focus before the layout.
-4. The owners, notices, status, and widget registry move to `yuke:tui`, with the change in yuke.
+2. The public `Terminal` on today's frame loop, with the web key names.
+3. `Tui.open` on `Terminal`: `quitKeys`, `tui.quit`, focus before the layout.
+4. The owners and the widget registry move to `yuke:tui`, with the change in yuke.
 
 Each step keeps the benchmark numbers or explains a change.
-
-## Open decisions
-
-1. Events: `for await (const event of terminal.events())`, or the callback of today (`terminal.run({ event, draw })`).
-   The async iterable reads as Deno code, and its cost is one promise for each event (microseconds). The callback is
-   what yuke uses inside.
-2. `open()` and the names `kvik:term` / `kvik:tui`: keep them, or one module with two levels.
-3. The parts that move to yuke: owners, `notices`, `status`, and `widgets` (the registry of the widgets of other
-   owners). Keep any of them in kvik?
