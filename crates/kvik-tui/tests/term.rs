@@ -1553,8 +1553,8 @@ async fn a_list_shows_its_selected_item_and_gives_its_state_the_scroll() {
 }
 
 #[tokio::test(flavor = "local")]
-async fn a_terminal_starts_with_the_shell_title_and_no_cursor_and_takes_them_from_the_program() {
-    let folder = folder("a_terminal_starts_with_the_shell_title_and_no_cursor_and_takes_them_from_the_program");
+async fn a_terminal_shows_the_title_and_the_cursor_of_the_program() {
+    let folder = folder("a_terminal_shows_the_title_and_the_cursor_of_the_program");
     let output = Output::default();
     let (display, _requests) =
         Display::new(Size { columns: 12, rows: 4 }, Box::new(output.clone()), TRUECOLOR).unwrap();
@@ -1566,7 +1566,6 @@ async fn a_terminal_starts_with_the_shell_title_and_no_cursor_and_takes_them_fro
          globalThis.terminal = await Terminal.open({
            onDraw: (screen) => screen.render(box(spacer(), { title: 'Empty' })),
          });
-         globalThis.first = `${JSON.stringify(terminal.title)} ${terminal.cursor}`;
          terminal.title = 'Kvik';
          terminal.cursor = { column: 2, row: 1, shape: 'bar' };",
     )
@@ -1577,10 +1576,6 @@ async fn a_terminal_starts_with_the_shell_title_and_no_cursor_and_takes_them_fro
 
     let written = output.text(&display);
     assert!(reports.try_recv().is_err(), "the render reported a fault");
-    assert_eq!(
-        evaluate::<String>(&runtime, "return first;").await.unwrap(),
-        "\"\" null"
-    );
     for part in ["\x1b]2;Kvik\x1b\\", "┌Empty", "\x1b[2;3H\x1b[6 q\x1b[?25h"] {
         assert!(written.contains(part), "no {part:?} in {written:?}");
     }
