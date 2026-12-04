@@ -139,6 +139,19 @@ fn add_drawing<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -
     )?;
 
     let held = Rc::clone(frames);
+    object.set(
+        "termDrawTree",
+        Function::new(
+            ctx.clone(),
+            move |ctx: Ctx<'js>, tree: Value<'js>| -> rquickjs::Result<()> {
+                let display = held.display(&ctx)?;
+                let mut frame = display.frame();
+                tree::draw(&ctx, &mut frame.screen, tree)
+            },
+        )?,
+    )?;
+
+    let held = Rc::clone(frames);
     set(
         "termText",
         Function::new(
@@ -842,6 +855,7 @@ fn wrap(text: &str, width: Option<usize>, head: usize) -> Vec<i32> {
 
 mod image;
 mod screen;
+mod tree;
 
 #[cfg(test)]
 mod tests;

@@ -77,6 +77,42 @@ Reading:
   still draws in 0.56 ms.
 - Not covered: images.
 
+### Spike: an element tree that Rust lays out (2026-12-04)
+
+The question: should `onDraw` give a tree of plain objects (`column`, `row`, `text`, `box`, as FTXUI and SwiftUI
+describe a screen) that Rust lays out and draws in one call, instead of rect arithmetic and many canvas calls? The
+spike is `kvik:internal/tui/elements` and `src/term/tree.rs`. Only the benchmark imports it: the harness sets
+`internal_imports`.
+
+Each pair draws the same screen: at 200×60 both write the same bytes (740,542 and 298,619 over 100 frames). At 80×24,
+`widgets-tree` writes 1,098 bytes for each frame and `widgets` 1,208: the two wrap a few rows differently.
+
+Release, load average 3.6, 5 runs for each scenario and size, alternating, 300 frames each. Median (range). No errors.
+
+| Scenario | Size | draw p50 ms | draw p95 ms | latency p95 ms | bytes/frame | peak RSS MB |
+| --- | --- | --- | --- | --- | --- | --- |
+| widgets (canvas helpers) | 80×24 | 0.435 (0.413–0.447) | 0.762 (0.467–1.101) | 0.811 (0.489–1.132) | 1,208 | 6.2 |
+| widgets-tree | 80×24 | 0.195 (0.185–0.197) | 0.204 (0.191–0.217) | 0.227 (0.214–0.242) | 1,098 | 6.2 |
+| items-canvas | 80×24 | 0.058 (0.055–0.060) | 0.064 (0.059–0.082) | 0.086 (0.080–0.109) | 1,154 | 5.8 |
+| items-tree (1,000 elements) | 80×24 | 1.063 (1.000–1.091) | 1.141 (1.024–1.165) | 1.160 (1.045–1.185) | 1,154 | 6.7 |
+| widgets (canvas helpers) | 200×60 | 0.573 (0.538–0.586) | 0.616 (0.572–0.692) | 0.677 (0.636–0.755) | 7,262 | 6.5 |
+| widgets-tree | 200×60 | 0.265 (0.252–0.267) | 0.287 (0.261–0.318) | 0.351 (0.322–0.391) | 7,262 | 6.6 |
+| items-canvas | 200×60 | 0.132 (0.129–0.134) | 0.152 (0.131–0.363) | 0.201 (0.175–0.471) | 2,851 | 6.1 |
+| items-tree (1,000 elements) | 200×60 | 1.098 (1.055–1.140) | 1.216 (1.105–1.651) | 1.256 (1.147–1.752) | 2,851 | 7.2 |
+
+The limiter of `items-tree`, 200×60, 3 runs of 200 frames: building the 1,000 objects in JavaScript takes 0.48 ms with
+no draw; the rest, about 0.55 ms, is Rust reading each object through the engine. The same tree with only the 60 shown
+rows draws in 0.108 ms, below `items-canvas` (0.132 ms).
+
+Reading:
+
+- A tree of the shown content is faster than the canvas helpers: 2.2 times for `widgets` (0.265 ms against 0.573 ms
+  at 200×60), because the layout, the wrap, and each draw run in Rust in one call. Its draw p95 is steadier too.
+- A tree costs about 1 µs for each element, whether it shows or not. A program that puts 1,000 rows in the tree pays
+  about 1 ms. So a long list needs a widget that gives the tree only the shown rows, as a virtual list does.
+- Memory: at most 0.6 MB more peak RSS, in the 1,000-element case.
+- Every case stays far below a frame of 60 fps (16.7 ms).
+
 ## The start of `kvik run`
 
 A release build of `kvik-cli` (7.9 MB), a warm strip cache, 20 runs each, from a Python loop that checks the exit

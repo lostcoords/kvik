@@ -23,6 +23,9 @@ declare module "kvik:internal/tui/native" {
   /** Ask for a frame in `delay` milliseconds. The earliest ask wins. */
   export function termRequestFrame(delay: number): void;
 
+  /** Spike: lay out the element tree `tree` of `kvik:internal/tui/elements` on the whole grid, and draw it. */
+  export function termDrawTree(tree: object): void;
+
   /**
    * Open the terminal of the process for an automatic terminal, on a blocking thread, so the probe does not stop the
    * engine. With the display of a host it fulfills at once. Without a terminal, and when the terminal is open, it throws.

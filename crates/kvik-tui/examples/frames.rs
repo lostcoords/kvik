@@ -162,7 +162,7 @@ async fn measure(settings: &Settings) -> Result<Report, String> {
     let cache = std::env::temp_dir().join(format!("kvik-frames-{}", std::process::id()));
     let runtime = Runtime::new_with(Options {
         cache: Some(cache),
-        ..Options::default()
+        internal_imports: true,
     })
     .await
     .map_err(|error| error.to_string())?;
