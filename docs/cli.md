@@ -62,8 +62,8 @@ code 1, as Deno does ("Top-level await promise never resolved").
 
 `Deno.unrefTimer` does not exist yet.
 
-A gap: a child program keeps the loop alive only while a script waits for its status or its output. In Deno, a
-`ChildProcess` keeps the loop alive until it ends, unless the script calls `unref()`.
+A spawned child program keeps the loop alive until it ends, as in Deno: `spawn` starts the wait for its status at
+once. `ChildProcess.unref()` of Deno, which lets the program end first, does not exist yet.
 
 ## The JavaScript API
 
