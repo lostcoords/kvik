@@ -9,24 +9,32 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-kvik-build = { path = "../kvik-build" }
-rquickjs = { version = "0.15.0", default-features = false, features = ["std", "classes", "futures", "loader", "macro"] }
-serde = "1.0.229"
-serde_json = "1.0.151"
-sha2 = { version = "0.11.0", default-features = false }
-tokio = { version = "1.53", features = ["macros", "rt", "sync", "test-util", "time"] }
-# tokio-util gives the cancellation token of each operation.
-tokio-util = "0.7.19"
-# url gives `URL` and `URLSearchParams` the WHATWG parser. Its IDNA back end is ICU4X (idna_adapter 1.2).
-url = "2.5.8"
+kvik-core = { path = "../kvik-core" }
+kvik-fetch = { path = "../kvik-fetch", optional = true }
+kvik-fs = { path = "../kvik-fs", optional = true }
+kvik-http = { path = "../kvik-http", optional = true }
+kvik-net = { path = "../kvik-net", optional = true }
+kvik-process = { path = "../kvik-process", optional = true }
+kvik-tui = { path = "../kvik-tui", optional = true }
+kvik-web = { path = "../kvik-web" }
 
 [features]
-# The test helpers of the crates that extend kvik.
-testing = []
+default = ["fetch"]
+# The globals `fetch`, `Headers`, `Request`, and `Response`.
+fetch = ["dep:kvik-fetch", "dep:kvik-http"]
+# The module `kvik:fs`.
+fs = ["dep:kvik-fs"]
+# The module `kvik:net`: Unix sockets.
+net = ["dep:kvik-net"]
+# The module `kvik:process`.
+process = ["dep:kvik-process"]
+# The terminal interface: the module `kvik:tui`. It needs a display, so `install` leaves it to the host.
+tui = ["dep:kvik-tui"]
 
-[build-dependencies]
-# build.rs strips and compiles the built-in modules with the stripper of the runtime.
-kvik-build = { path = "../kvik-build" }
+[dev-dependencies]
+kvik-core = { path = "../kvik-core", features = ["testing"] }
+rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
+tokio = { version = "1.53", features = ["macros", "rt"] }
 
 [lints]
 workspace = true

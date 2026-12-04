@@ -3,8 +3,8 @@
 
 import type { TermEvent } from "kvik:internal/term";
 import type { KeyEvent, Style, StylePatch } from "kvik:tui";
-import type { Conforms } from "../../kvik/type-tests/conforms.ts";
-import { check, type Equal } from "../../kvik/type-tests/equal.ts";
+import type { Conforms } from "../../kvik-core/type-tests/conforms.ts";
+import { check, type Equal } from "../../kvik-core/type-tests/equal.ts";
 import type * as Tui from "../modules/runtime/tui.ts";
 
 check<Conforms<typeof Tui, typeof import("kvik:tui")>>();

@@ -5,7 +5,7 @@ use rquickjs::convert::List;
 use rquickjs::{Ctx, Function, IntoJs, Object};
 use url::{Url, form_urlencoded, quirks};
 
-use kvik::error::{ErrorClass, throw};
+use kvik_core::error::{ErrorClass, throw};
 
 /// Add `parseUrl`, `updateUrl`, `parseQuery`, and `serializeQuery` to `object`, the export object of the native module.
 pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {

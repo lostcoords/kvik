@@ -7,7 +7,7 @@ mod baked {
 }
 mod net;
 
-use kvik::{Error, NativeGroup, Runtime};
+use kvik_core::{Error, NativeGroup, Runtime};
 
 /// The name of the native module of `kvik:net`.
 pub const NATIVE: &str = "kvik:internal/net/native";

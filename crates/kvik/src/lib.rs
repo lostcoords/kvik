@@ -1,35 +1,48 @@
 //! kvik: a small JavaScript and TypeScript runtime for CLIs and TUIs, on QuickJS (rquickjs) and tokio.
 //!
-//! A [`Runtime`] runs its engine on a local tokio task. kvik gives what rquickjs lacks: the event loop (timers,
-//! promise jobs, rejections), the module loader with the TypeScript strip cache, the web globals, the general natives
-//! of `kvik:internal/native`, and the console and fault sinks. Everything else is the `Ctx` API of rquickjs:
-//! [`Runtime::with`] gives the context. A host adds its own natives with [`Runtime::register_native_module`], its
-//! built-in modules with [`Runtime::register_modules`], and its state with [`Runtime::set_app_data`]. The crates
-//! `kvik-fs`, `kvik-net`, `kvik-process`, `kvik-fetch`, and `kvik-tui` add their modules this way.
+//! This crate gathers the crates of kvik. It re-exports the core, [`kvik_core`], and each module crate of its features,
+//! and [`install`] adds the modules of the features to a runtime. A host that needs another order or its own settings,
+//! such as its own HTTP client, calls the `install` function of each crate itself.
 //!
-//! The runtime checks the stack of the JavaScript, so a deep recursion throws and does not crash the thread. The
-//! thread needs [`THREAD_STACK`]. It sets no heap limit and no default time limit.
+//! - [`web`]: the web globals. Each other module builds on them.
+//! - [`fetch`] (feature `fetch`, default): the globals `fetch`, `Headers`, `Request`, and `Response`.
+//! - [`fs`] (feature `fs`): the module `kvik:fs`.
+//! - [`net`] (feature `net`): the module `kvik:net`, Unix sockets.
+//! - [`process`] (feature `process`): the module `kvik:process`.
+//! - [`tui`] (feature `tui`): the module `kvik:tui`. It needs a display, so the host installs it.
 
-// `MODULES` and `modules()`: the built-in modules that `build.rs` baked from `modules/`.
-mod baked {
-    include!(concat!(env!("OUT_DIR"), "/baked.rs"));
+pub use kvik_core::*;
+#[cfg(feature = "fetch")]
+pub use kvik_fetch as fetch;
+#[cfg(feature = "fs")]
+pub use kvik_fs as fs;
+#[cfg(feature = "net")]
+pub use kvik_net as net;
+#[cfg(feature = "process")]
+pub use kvik_process as process;
+#[cfg(feature = "tui")]
+pub use kvik_tui as tui;
+pub use kvik_web as web;
+
+/// Add the web globals and the modules of the features to `runtime`, before the first script. `fetch` gets a new client
+/// with the user agent `kvik/<version>`.
+///
+/// # Errors
+///
+/// Returns [`Error::Stopped`] when the engine has ended, and [`Error::Script`] when a module does not start.
+pub async fn install(runtime: &Runtime) -> Result<(), Error> {
+    web::install(runtime).await?;
+    #[cfg(feature = "fetch")]
+    {
+        let agent = concat!("kvik/", env!("CARGO_PKG_VERSION"));
+        let client = kvik_http::Client::new(kvik_http::http::HeaderValue::from_static(agent));
+        fetch::install(runtime, std::sync::Arc::new(client)).await?;
+    }
+    #[cfg(feature = "fs")]
+    fs::install(runtime).await?;
+    #[cfg(feature = "net")]
+    net::install(runtime).await?;
+    #[cfg(feature = "process")]
+    process::install(runtime).await?;
+    Ok(())
 }
-
-// The baked modules name `kvik::BakedModules`, as in each other crate.
-extern crate self as kvik;
-pub mod bytes;
-pub mod error;
-pub mod json;
-mod loader;
-pub mod native;
-mod runtime;
-mod settled;
-mod strip;
-#[cfg(any(test, feature = "testing"))]
-pub mod testing;
-mod timers;
-
-pub use error::{Error, Level, ScriptError};
-pub use loader::BakedModules;
-pub use runtime::{Handle, NativeGroup, Options, Runtime, THREAD_STACK};
-pub use settled::wait_for_settled;

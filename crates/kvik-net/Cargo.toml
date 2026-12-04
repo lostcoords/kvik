@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-kvik = { path = "../kvik" }
+kvik-core = { path = "../kvik-core" }
 rquickjs = { version = "0.15.0", default-features = false, features = ["std", "classes", "futures", "macro"] }
 # rustix shuts down a socket through a safe system call.
 rustix = { version = "1.1", default-features = false, features = ["std", "net"] }
@@ -17,7 +17,7 @@ tokio = { version = "1.53", features = ["macros", "net", "rt"] }
 tokio-util = "0.7.19"
 
 [dev-dependencies]
-kvik = { path = "../kvik", features = ["testing"] }
+kvik-core = { path = "../kvik-core", features = ["testing"] }
 tokio = { version = "1.53", features = ["macros", "rt"] }
 
 [build-dependencies]

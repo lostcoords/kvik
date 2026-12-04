@@ -9,21 +9,32 @@ The project is pre-release. Its API changes without a deprecation path.
 
 ## Crates
 
+Each part has its own crate, so a change, a review, and a rebuild stay in one place. The crates follow the model of
+Deno: a core, and a crate for each group of modules.
+
 | Crate | What it holds |
 | --- | --- |
-| `kvik` | The runtime: the engine, the event loop, the loader, the web globals, `kvik:fs`, `kvik:net`, `kvik:process`, and `fetch`. |
+| `kvik` | The umbrella: it re-exports the crates below with Cargo features, and `kvik::install` adds their modules. |
+| `kvik-core` | The runtime: the engine, the event loop, the loader, the timers, and the registration of modules. |
+| `kvik-web` | The web globals: `console`, `performance`, events, `AbortController`, streams, `TextEncoder`, `URL`. |
+| `kvik-fetch` | `fetch`, `Headers`, `Request`, and `Response`, on a `kvik-http` client that the host gives. |
+| `kvik-fs` | The module `kvik:fs`. |
+| `kvik-net` | The module `kvik:net`: Unix sockets. |
+| `kvik-process` | The module `kvik:process`, and the start and the signals of child programs. |
 | `kvik-tui` | The terminal interface: the display, the frame loop, and the module `kvik:tui`. |
 | `kvik-term` | A terminal library for Rust, with no JavaScript: raw mode, an input parser, and a cell grid that diffs frames. |
-| `kvik-http` | An HTTP/1.1 client on hyper and rustls. |
-| `kvik-build` | The TypeScript stripper and the bake of the built-in modules of a host to bytecode, for a build script. |
+| `kvik-http` | An HTTP/1.1 client on hyper and rustls, with no JavaScript. |
+| `kvik-build` | The TypeScript stripper and the bake of the built-in modules of a crate to bytecode, for a build script. |
 
-The Cargo features of `kvik` select the optional parts: `fetch` (default), `fs`, `net`, and `process`.
+Each module crate has one `install(&runtime)` function, its TypeScript in `modules/`, its declarations in `types/`,
+and its native module `kvik:internal/<crate>/native`. Install `kvik-web` first: the other modules build on it.
 
 ## A host
 
 ```rust
 let runtime = kvik::Runtime::new_with(kvik::Options::default()).await?;
-let mut tui = kvik_tui::install(&runtime, Some(display)).await?;
+kvik::install(&runtime).await?;
+let mut tui = kvik::tui::install(&runtime, Some(display)).await?;
 runtime.import("/path/to/main.ts").await?;
 tui.show(None);
 ```

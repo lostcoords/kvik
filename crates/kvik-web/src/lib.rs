@@ -10,7 +10,7 @@ mod baked {
 mod encoding;
 mod url;
 
-use kvik::{Error, NativeGroup, Runtime};
+use kvik_core::{Error, NativeGroup, Runtime};
 
 /// The name of the native module of the web globals.
 pub const NATIVE: &str = "kvik:internal/web/native";

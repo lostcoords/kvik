@@ -22,12 +22,12 @@ pub const STRIP_SOURCES: [&str; 2] = [include_str!("../Cargo.toml"), include_str
 /// The function of `baked.rs` that gives `MODULES` to kvik.
 const MODULES_FUNCTION: &str = r#"
 /// The built-in modules that `build.rs` baked.
-pub(crate) fn modules() -> kvik::BakedModules {
+pub(crate) fn modules() -> kvik_core::BakedModules {
     #[expect(unsafe_code, reason = "kvik reads the bytecode without checks")]
     // SAFETY: `kvik_build::bake` wrote the bytecode with the rquickjs version of kvik, for a target of the byte order
     // of the build host, which it checks.
     unsafe {
-        kvik::BakedModules::new(MODULES)
+        kvik_core::BakedModules::new(MODULES)
     }
 }
 "#;
@@ -39,7 +39,7 @@ pub(crate) fn modules() -> kvik::BakedModules {
 /// - Each `.ts` file below `modules/` becomes QuickJS bytecode with the name `prefix:` and its path without `.ts`. A
 ///   module of `modules/runtime/` drops `runtime/`: `modules/runtime/fs.ts` is `prefix:fs`.
 /// - `OUT_DIR/baked.rs` gets the table `MODULES` and the function `modules()`. The crate includes the file in a module
-///   of its own and gives `modules()` to `kvik::Runtime::register_modules`.
+///   of its own and gives `modules()` to `kvik_core::Runtime::register_modules`.
 ///
 /// # Errors
 ///
@@ -54,8 +54,8 @@ pub fn build(prefix: &str) -> Result<(), Box<dyn Error>> {
 }
 
 /// Compile each `.ts` file below `modules` to QuickJS bytecode, and write to `output/baked.rs` the table
-/// `MODULES: &[(&str, &[u8])]` and the function `modules()`, which gives it as a `kvik::BakedModules`. The name of a
-/// module is `prefix:` and its path below `modules` without `.ts`. A module below `modules/runtime/` is the code of a
+/// `MODULES: &[(&str, &[u8])]` and the function `modules()`, which gives it as a `kvik_core::BakedModules`. The name of
+/// a module is `prefix:` and its path below `modules` without `.ts`. A module below `modules/runtime/` is the code of a
 /// public module, so its name drops `runtime/`: `modules/runtime/fs.ts` is `prefix:fs`. It prints the
 /// `rerun-if-changed` line of `modules`.
 ///

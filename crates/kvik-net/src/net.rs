@@ -17,7 +17,7 @@ use rustix::net::{Shutdown, shutdown};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_util::sync::CancellationToken;
 
-use kvik::native::{Operation, cancelled, reject};
+use kvik_core::native::{Operation, cancelled, reject};
 
 /// The most bytes of one read.
 const CHUNK: usize = 64 * 1024;
@@ -122,7 +122,7 @@ fn add_connections<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Resul
         Function::new(
             ctx.clone(),
             |ctx: Ctx<'js>, connection: Class<'js, Connection>, bytes: TypedArray<'js, u8>| {
-                let bytes = kvik::bytes::copy(&bytes)?;
+                let bytes = kvik_core::bytes::copy(&bytes)?;
                 let stop = connection.borrow().stop.clone();
                 Promise::wrap_future(&ctx.clone(), async move {
                     let mut written = 0;

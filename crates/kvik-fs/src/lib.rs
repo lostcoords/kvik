@@ -8,7 +8,7 @@ mod baked {
 pub mod file;
 mod fs;
 
-use kvik::{Error, NativeGroup, Runtime};
+use kvik_core::{Error, NativeGroup, Runtime};
 
 /// The name of the native module of `kvik:fs`.
 pub const NATIVE: &str = "kvik:internal/fs/native";

@@ -9,13 +9,13 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-kvik = { path = "../kvik" }
+kvik-core = { path = "../kvik-core" }
 kvik-http = { path = "../kvik-http" }
 rquickjs = { version = "0.15.0", default-features = false, features = ["std", "classes", "futures", "macro"] }
 tokio = { version = "1.53", features = ["macros"] }
 
 [dev-dependencies]
-kvik = { path = "../kvik", features = ["testing"] }
+kvik-core = { path = "../kvik-core", features = ["testing"] }
 # The modules of fetch build on the web globals.
 kvik-web = { path = "../kvik-web" }
 tokio = { version = "1.53", features = ["macros", "rt"] }

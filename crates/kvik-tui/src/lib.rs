@@ -16,7 +16,7 @@ mod term;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use kvik::{Error, NativeGroup, Runtime};
+use kvik_core::{Error, NativeGroup, Runtime};
 use rquickjs::Ctx;
 use tokio::sync::oneshot;
 

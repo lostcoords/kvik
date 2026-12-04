@@ -10,7 +10,7 @@ mod http;
 
 use std::sync::Arc;
 
-use kvik::{Error, NativeGroup, Runtime};
+use kvik_core::{Error, NativeGroup, Runtime};
 
 /// The name of the native module of `fetch`.
 pub const NATIVE: &str = "kvik:internal/fetch/native";

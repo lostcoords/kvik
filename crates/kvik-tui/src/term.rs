@@ -17,8 +17,8 @@ use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
 use crate::display::{Display, DisplayInput, DisplayRequest, Scheme, scheme_of};
-use kvik::error::{ErrorClass, Reporter, caught, throw};
-use kvik::json::Json;
+use kvik_core::error::{ErrorClass, Reporter, caught, throw};
+use kvik_core::json::Json;
 
 /// The shortest time between two asked frames: at most 60 frames each second. A frame after input does not wait.
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
@@ -81,7 +81,7 @@ impl Frames {
 
 /// Add the terminal functions and `TestScreen` to `object`, the export object of the native module.
 pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
-    let frames: Rc<Frames> = kvik::native::state(ctx)?;
+    let frames: Rc<Frames> = kvik_core::native::state(ctx)?;
     add_drawing(ctx, object, &frames)?;
     add_loop(ctx, object, &frames)?;
     add_text(ctx, object)?;
@@ -183,7 +183,7 @@ fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
             ctx.clone(),
             move |ctx: Ctx<'js>, event: Function<'js>, draw: Function<'js>| -> rquickjs::Result<_> {
                 held.display(&ctx)?;
-                let handler = kvik::native::state::<Handler>(&ctx)?;
+                let handler = kvik_core::native::state::<Handler>(&ctx)?;
                 if handler.is_set() {
                     return Err(throw(&ctx, ErrorClass::TypeError, "term.run runs once in a runtime"));
                 }
@@ -329,7 +329,7 @@ pub(crate) async fn drive(
     display: Arc<Display>,
     shown: oneshot::Receiver<Option<String>>,
 ) {
-    let Ok(reporter) = kvik::native::state::<Reporter>(&ctx) else {
+    let Ok(reporter) = kvik_core::native::state::<Reporter>(&ctx) else {
         return;
     };
     // A runtime that is not shown waits here, so it takes no input and draws nothing while another runtime draws.
@@ -339,7 +339,7 @@ pub(crate) async fn drive(
     let mut started = false;
     loop {
         // An asked frame waits for `term.run`, so a deadline that is due cannot wake the loop again and again.
-        let running = kvik::native::state::<Handler>(&ctx).is_ok_and(|handler| handler.is_set());
+        let running = kvik_core::native::state::<Handler>(&ctx).is_ok_and(|handler| handler.is_set());
         let due = if running { frames.due() } else { None };
         tokio::select! {
             () = display.arrived.notified() => {}
@@ -394,7 +394,7 @@ async fn sleep_until(due: Option<Instant>) {
 }
 
 fn restore<'js>(ctx: &Ctx<'js>) -> Option<(Function<'js>, Function<'js>)> {
-    let handler = kvik::native::state::<Handler>(ctx).ok()?;
+    let handler = kvik_core::native::state::<Handler>(ctx).ok()?;
     let functions = handler.0.borrow();
     let functions = functions.as_ref()?;
     Some((

@@ -11,7 +11,7 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use kvik::error::{ErrorClass, throw};
+use kvik_core::error::{ErrorClass, throw};
 
 use crate::programs::{Program, SpawnedStatus, kill_rest_of_group, signal_group, signal_of, spawn_program};
 

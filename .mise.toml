@@ -11,6 +11,8 @@ run = [
   "cargo fmt --all -- --check",
   "cargo clippy --all-targets --all-features -- -D warnings",
   "cargo test --all-features",
+  # The umbrella crate must also build and pass with only its default features.
+  "cargo test --package kvik",
   "RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features",
   'for config in crates/*/tsconfig.json; do tsc -p "$config"; done',
   "biome ci --error-on-warnings",

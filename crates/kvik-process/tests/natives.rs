@@ -2,8 +2,8 @@
 
 #[tokio::test(flavor = "local")]
 async fn the_native_module_exports_what_it_declares() {
-    let runtime = kvik::testing::runtime("kvik-process-natives").await;
+    let runtime = kvik_core::testing::runtime("kvik-process-natives").await;
     kvik_process::install(&runtime).await.unwrap();
-    kvik::testing::assert_native_declaration(&runtime, kvik_process::NATIVE, include_str!("../types/native.d.ts"))
+    kvik_core::testing::assert_native_declaration(&runtime, kvik_process::NATIVE, include_str!("../types/native.d.ts"))
         .await;
 }

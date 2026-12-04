@@ -11,7 +11,7 @@ use rquickjs::class::Trace;
 use rquickjs::convert::List;
 use rquickjs::{Class, Ctx, Function, IntoJs, JsLifetime, Object, TypedArray};
 
-use kvik::native::{Operation, cancelled, reject};
+use kvik_core::native::{Operation, cancelled, reject};
 
 /// The body of a response. When QuickJS frees the object, the body drops. Its connection closes, unless the whole body
 /// already arrived.
@@ -28,7 +28,7 @@ pub(crate) struct HttpBody {
 
 /// Add `httpSend`, `httpRead`, and `httpClose` to `object`, the export object of the native module.
 pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
-    let client: Arc<kvik_http::Client> = kvik::native::state(ctx)?;
+    let client: Arc<kvik_http::Client> = kvik_core::native::state(ctx)?;
     object.set(
         "httpSend",
         Function::new(
@@ -135,7 +135,7 @@ fn request(
         map.append(name, value);
     }
     request.headers = map;
-    request.body = vec![kvik::bytes::copy(body).map_err(|_| invalid())?.into()];
+    request.body = vec![kvik_core::bytes::copy(body).map_err(|_| invalid())?.into()];
     Ok(request)
 }
 

@@ -18,7 +18,7 @@
     "allowImportingTsExtensions": true,
     "resolveJsonModule": false,
     "noEmit": true,
-    "paths": {"kvik:*": ["../kvik/modules/*.ts", "../kvik-web/modules/*.ts", "./modules/*.ts"]},
+    "paths": {"kvik:*": ["../kvik-core/modules/*.ts", "../kvik-web/modules/*.ts", "./modules/*.ts"]},
 
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
@@ -34,8 +34,8 @@
     "forceConsistentCasingInFileNames": true
   },
   "include": [
-    "../kvik/modules/**/*.ts",
-    "../kvik/types/**/*.d.ts",
+    "../kvik-core/modules/**/*.ts",
+    "../kvik-core/types/**/*.d.ts",
     "../kvik-web/modules/**/*.ts",
     "../kvik-web/types/**/*.d.ts",
     "modules/**/*.ts",

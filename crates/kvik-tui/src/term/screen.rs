@@ -10,7 +10,7 @@ use rquickjs::{Array, Class, Ctx, JsLifetime, Object, Value};
 
 use super::image::{Area, image_id, write_image};
 use super::{cell, cursor_of, style_of, write_text};
-use kvik::error::{ErrorClass, throw};
+use kvik_core::error::{ErrorClass, throw};
 
 /// A grid of cells that no terminal shows.
 #[derive(Trace, JsLifetime)]

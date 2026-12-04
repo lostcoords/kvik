@@ -1,7 +1,7 @@
 // Type checks that each class of `kvik:internal/web/globals` matches its global. `tsc -p crates/kvik-web/tsconfig.json`
 // runs them; nothing executes this file.
 
-import { check } from "../../kvik/type-tests/equal.ts";
+import { check } from "../../kvik-core/type-tests/equal.ts";
 import type * as Encoding from "../modules/internal/web/encoding.ts";
 import type * as Events from "../modules/internal/web/events.ts";
 import type * as Streams from "../modules/internal/web/streams.ts";

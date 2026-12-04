@@ -3,8 +3,8 @@
 
 use rquickjs::{Ctx, Function, IntoJs, Object, TypedArray};
 
-use kvik::bytes::decode;
-use kvik::error::{ErrorClass, throw};
+use kvik_core::bytes::decode;
+use kvik_core::error::{ErrorClass, throw};
 
 /// Add `encodeText` and `decodeText` to `object`, the export object of the native module.
 pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
@@ -19,7 +19,7 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
         Function::new(
             ctx.clone(),
             |ctx: Ctx<'js>, bytes: TypedArray<'js, u8>, fatal: bool, stream: bool| {
-                let bytes = kvik::bytes::copy(&bytes)?;
+                let bytes = kvik_core::bytes::copy(&bytes)?;
                 let Some((text, rest)) = decode(&bytes, fatal, stream) else {
                     return Err(throw(&ctx, ErrorClass::TypeError, "the bytes are not valid UTF-8"));
                 };
