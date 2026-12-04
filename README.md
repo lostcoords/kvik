@@ -14,6 +14,7 @@ Deno: a core, and a crate for each group of modules.
 
 | Crate | What it holds |
 | --- | --- |
+| `kvik-cli` | The binary `kvik`: `kvik run main.ts` runs a program with every module. See `docs/cli.md`. |
 | `kvik` | The umbrella: it re-exports the crates below with Cargo features, and `kvik::install` adds their modules. |
 | `kvik-core` | The runtime: the engine, the event loop, the loader, the timers, and the registration of modules. |
 | `kvik-web` | The web globals: `console`, `performance`, events, `AbortController`, streams, `TextEncoder`, `URL`. |

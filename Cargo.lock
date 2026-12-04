@@ -694,6 +694,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kvik-cli"
+version = "0.1.0-dev"
+dependencies = [
+ "kvik",
+ "kvik-core",
+ "tokio",
+]
+
+[[package]]
 name = "kvik-core"
 version = "0.1.0-dev"
 dependencies = [
