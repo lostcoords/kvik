@@ -1,8 +1,6 @@
 [tools]
 rust = { version = "1.100.0", components = "clippy,rustfmt,rust-docs,rust-analyzer,rust-src" }
-# The release holds a static tsc binary, so the check needs no Node.
 "github:microsoft/TypeScript" = { version = "7.0.2", bin_path = "lib", strip_components = 1 }
-# Biome checks the format and the lint rules of the TypeScript. It is one static binary.
 biome = "2.5.15"
 
 [tasks.fmt]
@@ -15,22 +13,26 @@ run = [
   "cargo fmt --all -- --check",
   "biome ci --error-on-warnings",
   'for config in crates/*/tsconfig.json; do tsc -p "$config"; done',
-  # A direct dependency needs the approval of the user. The list holds the approved ones.
   '''cargo tree --workspace --target all --edges normal,build,dev --depth 1 --no-dedupe --prefix none --format '{p}' \
     | grep -v '(/' | awk 'NF { print $1 }' | sort -u | diff -u dependencies.txt - \
     || { echo "The direct dependencies changed. Ask the user to approve each new one, then update dependencies.txt." >&2; exit 1; }''',
-  # The project is pre-release: a change breaks the old API and keeps no deprecated path.
   '''! git grep -nE '#\[deprecated|@deprecated' -- crates || { echo "Remove the deprecated item. Break the API instead." >&2; exit 1; }''',
   "cargo clippy --all-targets --all-features -- -D warnings",
   "RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features",
-  # Build each crate with its own features only, so a feature that another crate turns on hides no gap.
-  'for manifest in crates/*/Cargo.toml; do cargo check --manifest-path "$manifest" --all-targets; done',
+  { task = "check-crates" },
 ]
+
+[tasks.check-crates]
+description = "Build each crate with only its own features, so a feature that another crate turns on hides no gap"
+run = 'for manifest in crates/*/Cargo.toml; do cargo check --manifest-path "$manifest" --all-targets; done'
 
 [tasks.test]
 description = "Run the tests"
 run = [
   "cargo test --all-features",
-  # The umbrella crate must also build and pass with only its default features.
-  "cargo test --package kvik",
+  { task = "test-defaults" },
 ]
+
+[tasks.test-defaults]
+description = "Test the umbrella crate kvik with only its default features"
+run = "cargo test --package kvik"

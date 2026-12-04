@@ -1,11 +1,10 @@
 #!/bin/sh
-# Check the content of the commit: the staged files, not the working tree, so unstaged work does not block a commit.
 set -e
 root=$(git rev-parse --show-toplevel)
 snapshot=$(mktemp -d)
 trap 'rm -rf "$snapshot"' EXIT
 git checkout-index --all --prefix="$snapshot/"
-# The tools come from the mise config of the repository, which mise trusts there and not in the snapshot.
+# External: mise trusts the config of the repository only in its own folder, not in the snapshot.
 mise exec --cd "$root" -- sh -c '
   set -e
   cd "$1"

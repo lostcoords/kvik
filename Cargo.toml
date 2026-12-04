@@ -9,7 +9,6 @@ rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/lostcoords/kvik"
 
-# The dependencies that more than one crate uses. A crate adds its features to them.
 [workspace.dependencies]
 kvik-build = { path = "crates/kvik-build" }
 kvik-core = { path = "crates/kvik-core" }
@@ -30,7 +29,6 @@ tokio = "1.53"
 tokio-util = "0.7.19"
 url = "2.5.8"
 
-# Smaller binary; symbol names stay for backtraces.
 [profile.release]
 lto = "fat"
 codegen-units = 1
@@ -50,7 +48,6 @@ trivial_numeric_casts = "warn"
 pedantic = { level = "warn", priority = -1 }
 must_use_candidate = "allow"
 similar_names = "allow"
-# Restriction lints: a library panics only on bugs, and silences a lint only with a stated reason.
 unwrap_used = "warn"
 expect_used = "warn"
 panic = "warn"
