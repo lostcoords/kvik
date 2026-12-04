@@ -26,7 +26,7 @@ declare var console: {
   /** Start the count of `label` again. */
   countReset: (label?: string) => void;
   /** A debug entry with the object view of `item`. */
-  dir: (item?: unknown, options?: unknown) => void;
+  dir: (item?: unknown) => void;
   /** A debug entry, as `log`. */
   dirxml: (...data: unknown[]) => void;
   /** A debug entry with `data`, when there is some, and two more spaces before each later entry. */

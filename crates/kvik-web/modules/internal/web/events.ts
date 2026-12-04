@@ -416,28 +416,8 @@ export function addAbortStep(signal: AbortSignal, step: () => void): () => void 
   };
 }
 
-function abortError(message = "the signal is aborted without reason"): DOMException {
-  return new DOMException(message, "AbortError");
-}
-
-/** A signal that only the host aborts, with its abort function. The abort reason is an `AbortError` with `message`. */
-export function hostSignal(): { readonly signal: AbortSignal; readonly abort: (message: string) => void } {
-  const signal = newSignal();
-  return { signal, abort: (message) => signalAbort(signal, abortError(message)) };
-}
-
-/**
- * Start `run` with a host signal and its abort. The `cancel` of the operation aborts the signal with `message`. The host
- * can stop its wait at a cancel, or await the result.
- */
-export function hostOperation<T>(
-  run: (signal: AbortSignal, abort: (message: string) => void) => Promise<T>,
-  message: string,
-): Operation<T> {
-  const { signal, abort } = hostSignal();
-  const promise = run(signal, abort);
-  promise.catch(() => undefined);
-  return { promise, cancel: () => abort(message) };
+function abortError(): DOMException {
+  return new DOMException("the signal is aborted without reason", "AbortError");
 }
 
 /**
@@ -452,20 +432,6 @@ export async function underSignal<T>(signal: AbortSignal | undefined, start: () 
     return await promise;
   } finally {
     remove?.();
-  }
-}
-
-/**
- * Await the operation of `start` under `signal`, as `underSignal` does. The native rejects with `{ cancelled: true }`
- * only after a stop, and that rejection becomes the reason of `signal`. A failure before an abort keeps its error.
- */
-export async function underStop<T>(signal: AbortSignal | undefined, start: () => Operation<T>): Promise<T> {
-  try {
-    return await underSignal(signal, start);
-  } catch (error) {
-    const cancelled = typeof error === "object" && error !== null && "cancelled" in error;
-    if (cancelled && signal !== undefined) throw signal.reason;
-    throw error;
   }
 }
 

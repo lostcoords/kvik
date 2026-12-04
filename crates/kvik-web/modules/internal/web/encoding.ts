@@ -12,6 +12,7 @@ export class TextEncoder {
     return this.#encoding;
   }
 
+  /** Encode `input` as UTF-8. It reads no private field, so it checks the brand itself. */
   encode(input: unknown = ""): Uint8Array {
     if (!(#encoding in this)) throw new TypeError("the value is not a TextEncoder");
     return encodeText(usvString(input));
@@ -19,6 +20,7 @@ export class TextEncoder {
 }
 
 export class TextDecoder {
+  readonly #encoding = "utf-8";
   readonly #fatal: boolean;
   readonly #ignoreBOM: boolean;
   /** The bytes of an incomplete sequence at the end of the last `decode` with `stream`. */
@@ -39,8 +41,7 @@ export class TextDecoder {
   }
 
   get encoding(): "utf-8" {
-    if (!(#fatal in this)) throw new TypeError("the value is not a TextDecoder");
-    return "utf-8";
+    return this.#encoding;
   }
 
   get fatal(): boolean {
