@@ -5,23 +5,32 @@ rust = { version = "1.100.0", components = "clippy,rustfmt,rust-docs,rust-analyz
 # Biome checks the format and the lint rules of the TypeScript. It is one static binary.
 biome = "2.5.15"
 
+[tasks.fmt]
+description = "Format the Rust and the TypeScript, and apply the safe fixes of Biome"
+run = ["cargo fmt --all", "biome check --write"]
+
 [tasks.check]
-description = "Run every check that a change must pass"
+description = "Check the format, the lints, the types, the docs, and the dependencies, with no test"
 run = [
   "cargo fmt --all -- --check",
-  "cargo clippy --all-targets --all-features -- -D warnings",
-  "cargo test --all-features",
-  # The umbrella crate must also build and pass with only its default features.
-  "cargo test --package kvik",
-  "RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features",
-  'for config in crates/*/tsconfig.json; do tsc -p "$config"; done',
   "biome ci --error-on-warnings",
-  # Build each crate with its own features only, so a feature that another crate turns on hides no gap.
-  'for manifest in crates/*/Cargo.toml; do cargo check --manifest-path "$manifest" --all-targets; done',
+  'for config in crates/*/tsconfig.json; do tsc -p "$config"; done',
   # A direct dependency needs the approval of the user. The list holds the approved ones.
   '''cargo tree --workspace --target all --edges normal,build,dev --depth 1 --no-dedupe --prefix none --format '{p}' \
     | grep -v '(/' | awk 'NF { print $1 }' | sort -u | diff -u dependencies.txt - \
     || { echo "The direct dependencies changed. Ask the user to approve each new one, then update dependencies.txt." >&2; exit 1; }''',
   # The project is pre-release: a change breaks the old API and keeps no deprecated path.
   '''! git grep -nE '#\[deprecated|@deprecated' -- crates || { echo "Remove the deprecated item. Break the API instead." >&2; exit 1; }''',
+  "cargo clippy --all-targets --all-features -- -D warnings",
+  "RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features",
+  # Build each crate with its own features only, so a feature that another crate turns on hides no gap.
+  'for manifest in crates/*/Cargo.toml; do cargo check --manifest-path "$manifest" --all-targets; done',
+]
+
+[tasks.test]
+description = "Run the tests"
+run = [
+  "cargo test --all-features",
+  # The umbrella crate must also build and pass with only its default features.
+  "cargo test --package kvik",
 ]
