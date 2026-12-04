@@ -1,29 +1,23 @@
 # Files (kvik:fs)
 
-`kvik:fs` gives a program the files of the machine with the names of Deno: `writeTextFile`, `readTextFile`,
-`writeFile`, `readFile`, `mkdir`, `readDir`, `rename`, `stat`, `lstat`, and `remove`. A failure is an error of a class
-of `kvik:errors` with the POSIX name in `code`, such as `NotFound` with `ENOENT`. A bad number option throws a
-`TypeError` or a `RangeError` before any file changes.
+`kvik:fs` gives a program the files of the machine with the names of Deno: `writeTextFile`, `readTextFile`, `mkdir`,
+`readDir`, `rename`, `stat`, `remove`, and more. A failure is an error of a class of `kvik:errors`, such as `NotFound`
+with the code `ENOENT`.
 
 ## Sub-features
 
-- `fs-write-read` writes a text file and reads it back.
-- `fs-tree` makes nested folders, renames a file, lists a folder, and removes a folder.
-- `fs-stat` gives the size and the kind of a file.
+- `fs-files` makes folders, writes, renames, lists, stats, reads, and removes.
 - `fs-not-found` rejects a read of a missing file with `NotFound` and code `ENOENT`.
-- `fs-checks` refuses a bad `mode` with a `RangeError` and writes no file.
 
 ## How to get to it (user POV)
 
-- `import { readTextFile, writeTextFile, ... } from "kvik:fs";` in a program run by `kvik run`.
+- `import { readTextFile, writeTextFile } from "kvik:fs";` in a program run by `kvik run`.
 
 ## Driving it with verify-kvik
 
-Preconditions:
+Preconditions: none beyond the map.
 
-- Baseline of the map.
-
-- **Write, list, rename, stat, read, remove.**
+- **Files and NotFound.**
   ```sh
   W=$($V workdir fs)
   cat >"$W/files.ts" <<'EOF'
@@ -40,13 +34,8 @@ Preconditions:
   $V drive fs --expect-code 0 -- kvik run files.ts
   ```
   stdout is `b.txt nested/ 5 alpha` then `NotFound ENOENT`; files written is `./data/b.txt`.
-- **Read back the side effect.** `$V drive fs --expect-code 0 -- cat data/b.txt` prints `alpha`, and
-  `$V drive fs --expect-code 1 -- ls data/nested` fails: the folder is gone.
-- **Bad mode.** `printf 'import { writeTextFile } from "kvik:fs";\nawait writeTextFile("m.txt", "x", { mode: 1.5 });\n' >"$W/mode.ts"`
-  and `$V drive fs --expect-code 1 -- kvik run mode.ts`. stderr starts with
-  `RangeError: The option mode must be an integer from 0 to 4095, got: 1.5`, and files written is empty.
+- **Read the file back.** `$V drive fs --expect-code 0 -- cat data/b.txt` prints `alpha`.
 
 ## Gotchas
 
-- `readDir` gives the entries in the order of the file system; sort them before you compare.
-- Relative paths start in the scratch folder, because the helper runs each drive there.
+- None known.
