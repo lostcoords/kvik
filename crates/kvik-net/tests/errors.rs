@@ -3,10 +3,9 @@
 
 #[tokio::test(flavor = "local")]
 async fn a_failure_and_a_close_give_the_errors_of_deno() {
-    // A socket path has at most 104 bytes on macOS, and its temporary folder is long.
+    // External: a socket path has at most 104 bytes on macOS, and its temporary folder is longer.
     let folder = std::path::PathBuf::from(format!("/tmp/kvik-net-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    // A crash leaves its socket file, and no server listens there.
     drop(std::os::unix::net::UnixListener::bind(folder.join("dead.sock")).unwrap());
     let runtime = kvik_core::testing::runtime("kvik-net-errors").await;
     kvik_web::install(&runtime).await.unwrap();
@@ -17,15 +16,14 @@ async fn a_failure_and_a_close_give_the_errors_of_deno() {
         import { connect, listen } from "kvik:net";
         const at = (name) => `FOLDER/${name}`;
         const show = (error) => `${error instanceof errors[error.name] ? "class" : "other"} ${error.name} ${error.code} ${error.message}`;
-        // The number of an error differs between systems, so these lines keep the class and the code.
-        const kind = (error) => `${error.name} ${error.code}`;
+        const nameAndCode = (error) => `${error.name} ${error.code}`;
         const lines = [];
 
         lines.push(await connect({ transport: "unix", path: at("none.sock") }).then(() => "connected", show));
-        lines.push(await connect({ transport: "unix", path: at("dead.sock") }).then(() => "connected", kind));
+        lines.push(await connect({ transport: "unix", path: at("dead.sock") }).then(() => "connected", nameAndCode));
 
         const listener = listen({ transport: "unix", path: at("server.sock") });
-        try { listen({ transport: "unix", path: at("server.sock") }); } catch (error) { lines.push(kind(error)); }
+        try { listen({ transport: "unix", path: at("server.sock") }); } catch (error) { lines.push(nameAndCode(error)); }
 
         const client = await connect({ transport: "unix", path: at("server.sock") });
         const peer = await listener.accept();
@@ -50,7 +48,7 @@ async fn a_failure_and_a_close_give_the_errors_of_deno() {
         const third = await connect({ transport: "unix", path: at("server.sock") });
         const thirdPeer = await listener.accept();
         thirdPeer.close();
-        lines.push(await third.write(new Uint8Array(100)).then(() => "written", kind));
+        lines.push(await third.write(new Uint8Array(100)).then(() => "written", nameAndCode));
         third.close();
 
         const pendingAccept = listener.accept().then(() => "accepted", show);

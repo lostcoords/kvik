@@ -1,7 +1,6 @@
 //! The module `kvik:net` of kvik: Unix sockets, with its native module `kvik:internal/net/native` and the connections of
 //! `kvik:internal/net/connection`. A host adds them to a runtime with [`install`].
 
-// `MODULES`: the built-in modules that `build.rs` baked from `modules/`.
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }

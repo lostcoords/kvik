@@ -42,26 +42,22 @@ export class Connection implements UnixConn {
             throw osError(error);
           }
           if (chunk !== undefined) return controller.enqueue(chunk);
-          // As in Deno, the end of the stream closes the connection.
           controller.close();
           this.#release();
         },
-        // As in Deno, a cancel of the stream closes the connection.
         cancel: () => this.#release(),
       },
-      // Each read pulls one chunk from the socket, so nothing waits in a queue.
       { highWaterMark: 0 },
     );
   }
 
   write(bytes: Uint8Array): Promise<number> {
     if (this.#closed) return Promise.reject(badResource());
-    // The write waits for the writes before it, so it keeps its own copy of the bytes.
-    const copy = bytes.slice();
+    const queuedBytes = bytes.slice();
     const written = this.#writing
-      .then(() => netWrite(this.#native, copy))
+      .then(() => netWrite(this.#native, queuedBytes))
       .then(
-        () => copy.length,
+        () => queuedBytes.length,
         (error: unknown) => {
           throw osError(error);
         },
@@ -73,7 +69,6 @@ export class Connection implements UnixConn {
   close(): void {
     if (this.#closed) throw badResource();
     this.#release();
-    // The error of a stream that already ended or failed does nothing.
     this.#controller?.error(new BadResource("The stream's underlying resource was closed or consumed"));
   }
 
@@ -109,7 +104,6 @@ export class Listener implements UnixListener {
     } catch (error) {
       throw osError(error);
     }
-    // A close can come after the native accept and before this check.
     if (this.#closed) {
       netClose(native);
       throw new BadResource("Listener has been closed");

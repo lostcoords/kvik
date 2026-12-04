@@ -1,5 +1,3 @@
-// The declaration of the public module `kvik:net`.
-
 /**
  * Connections to Unix sockets and listeners on them. Each member has the name, the type, and the behavior of the same
  * member of `Deno.connect` and `Deno.listen`, and some members of Deno are missing.

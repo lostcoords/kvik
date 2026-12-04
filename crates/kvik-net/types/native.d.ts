@@ -1,5 +1,7 @@
-// The native module of `kvik:net`: the Unix sockets of crates/kvik-net/src/net.rs. A tuple argument crosses as JSON, so
-// an `undefined` item reaches Rust as `null`, and an optional item can take `undefined`.
+/**
+ * The native module of `kvik:net`: the Unix sockets. A tuple argument crosses as JSON: an `undefined` item reaches
+ * Rust as `null`, and an optional item can take `undefined`.
+ */
 
 declare module "kvik:internal/net/native" {
   /** A connection to a Unix socket. When QuickJS frees it, the socket closes. */

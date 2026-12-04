@@ -63,7 +63,6 @@ pub(crate) struct Listener {
 impl Drop for Listener {
     fn drop(&mut self) {
         if self.socket.is_some() {
-            // The runtime shuts down or no script holds the listener, so no caller can get the failure.
             _ = std::fs::remove_file(&self.path);
         }
     }
@@ -162,7 +161,7 @@ fn add_connections<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Resul
                 Ok(()) | Err(Errno::NOTCONN) => {}
                 Err(error) => return Err(failure(&ctx, &error.into())),
             }
-            // On macOS, shutdown alone still lets the peer write until the socket drops.
+            // External: on macOS, a shutdown alone still lets the peer write until the socket drops.
             drop(state.stream.take());
             Ok(())
         })?,
