@@ -1,7 +1,4 @@
-/**
- * The native module of `kvik:process`: the programs. A tuple argument crosses as JSON: an `undefined` item reaches
- * Rust as `null`, and an optional item can take `undefined`.
- */
+/** The native module of `kvik:process`: the programs. Each function takes its arguments by position. */
 
 declare module "kvik:internal/process/native" {
   /** What `processSpawn` starts: a program with its arguments, without a shell. */
@@ -9,7 +6,7 @@ declare module "kvik:internal/process/native" {
     readonly command: string;
     readonly args: readonly string[];
     /** The folder of the program, or the working folder of the process. */
-    readonly cwd: string | undefined;
+    readonly cwd?: string;
     readonly env: Readonly<Record<string, string>>;
     readonly clearEnv: boolean;
     /** Whether the runtime pipes stdout, and stderr. A stream without a pipe goes to the null device. The program gets no input. */
@@ -63,9 +60,9 @@ declare module "kvik:internal/process/native" {
   /** The exit code of the normal end. */
   export function processExitCode(): number;
 
-  /** Set the exit code of the normal end. `code` is an integer. */
+  /** Set the exit code of the normal end. `code` is an integer from -(2 ** 31) to 2 ** 31 - 1. */
   export function processSetExitCode(code: number): void;
 
-  /** End the process with `code`. It returns only when the function of the host does not end the process. */
+  /** End the process with `code`, an integer as for `processSetExitCode`. It returns only when the function of the host does not end the process. */
   export function processExit(code: number): void;
 }

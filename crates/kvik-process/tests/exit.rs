@@ -120,3 +120,56 @@ async fn exit_gives_its_code_or_the_exit_code_to_the_host_and_stops_the_script()
         ]
     );
 }
+
+#[tokio::test(flavor = "local")]
+async fn exit_and_exit_code_share_one_check_that_reaches_neither_the_host_nor_the_code() {
+    let runtime = runtime("kvik-process-exit-checks").await;
+    let codes = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&codes);
+    kvik_process::set_exit_function(&runtime, move |code| seen.borrow_mut().push(code));
+
+    let result = kvik_core::testing::run_module(
+        &runtime,
+        "kvik-process-exit-checks",
+        r#"
+            import process, { exit } from "kvik:process";
+            const lines = [];
+            const values = [NaN, 1.5, Infinity, 2 ** 31, -(2 ** 31) - 1, "1", null];
+            for (const value of values) {
+              for (const [name, call] of [["exit", () => exit(value)], ["exitCode", () => { process.exitCode = value; }]]) {
+                try {
+                  call();
+                  lines.push(`${name}(${String(value)}) returned`);
+                } catch (error) {
+                  lines.push(`${name}(${String(value)}) ${error.name}`);
+                }
+              }
+            }
+            lines.push(process.exitCode);
+            for (const value of [2 ** 31 - 1, -(2 ** 31)]) {
+              process.exitCode = value;
+              lines.push(process.exitCode);
+            }
+            try { exit(2 ** 31 - 1); } catch {}
+            globalThis.result = lines.join("\n");
+        "#,
+    )
+    .await;
+
+    let mut expected = Vec::new();
+    for (value, class) in [
+        ("NaN", "RangeError"),
+        ("1.5", "RangeError"),
+        ("Infinity", "RangeError"),
+        ("2147483648", "RangeError"),
+        ("-2147483649", "RangeError"),
+        ("1", "TypeError"),
+        ("null", "TypeError"),
+    ] {
+        expected.push(format!("exit({value}) {class}"));
+        expected.push(format!("exitCode({value}) {class}"));
+    }
+    expected.extend(["0", "2147483647", "-2147483648"].map(str::to_owned));
+    assert_eq!(result.lines().map(str::to_owned).collect::<Vec<_>>(), expected);
+    assert_eq!(*codes.borrow(), [i32::MAX]);
+}

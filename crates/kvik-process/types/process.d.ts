@@ -95,8 +95,8 @@ declare module "kvik:process" {
   export const args: readonly string[];
 
   /**
-   * End the process now with `code`, as `Deno.exit`. Without `code`, the code is `exitCode`. Work that waits does not
-   * run. A host that does not end the process makes `exit` throw.
+   * End the process now with `code`, as `Deno.exit`. Without `code`, the code is `exitCode`. A `code` that `exitCode`
+   * refuses throws the same error. Work that waits does not run. A host that does not end the process makes `exit` throw.
    */
   export function exit(code?: number): never;
 
@@ -108,7 +108,8 @@ declare module "kvik:process" {
     readonly Command: typeof Command;
     /**
      * The exit code at the normal end of the program, as `Deno.exitCode`. It is 0 until a set. A value that is not a
-     * number throws a `TypeError`, and a number that is not an integer throws a `RangeError`.
+     * number throws a `TypeError`, and a number that is not an integer, or outside the range of an `i32`, throws a
+     * `RangeError`.
      */
     exitCode: number;
   };
@@ -139,7 +140,8 @@ declare module "kvik:process" {
     /**
      * Start the program, and give its child. A program that does not start throws the error of `kvik:errors` that Deno
      * throws, with the text `Failed to spawn '<command>': …`: `NotFound` for a missing program or working folder, and
-     * `PermissionDenied` for a file that is not executable. The getter `stdout` or `stderr` throws a `TypeError` when
+     * `PermissionDenied` for a file that is not executable. An `args` item or an `env` value that is no string, and a
+     * `cwd` that is no string, throw a `TypeError`. The getter `stdout` or `stderr` throws a `TypeError` when
      * that stream is `"null"`.
      */
     spawn(): ChildProcess;

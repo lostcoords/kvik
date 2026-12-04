@@ -24,19 +24,46 @@ export const env = { get: (name: string): string | undefined => processEnv(name)
 
 export const args: readonly string[] = Object.freeze(processArgs());
 
+/** The least and the greatest exit code: the range of an `i32`, which the host takes. */
+const MIN_EXIT_CODE = -(2 ** 31);
+const MAX_EXIT_CODE = 2 ** 31 - 1;
+
+/**
+ * `value` when it is an exit code, with the checks of `Deno.exitCode`: a `TypeError` for a value that is no number, and
+ * a `RangeError` for NaN, a fraction, or a number out of the range of an `i32`.
+ *
+ * @param value The value to check.
+ * @returns `value`.
+ */
+function exitCodeOf(value: unknown): number {
+  if (typeof value !== "number") {
+    throw new TypeError(`Exit code must be a number, got: ${String(value)} (${typeof value})`);
+  }
+  if (!Number.isInteger(value)) throw new RangeError(`Exit code must be an integer, got: ${value}`);
+  if (value < MIN_EXIT_CODE || value > MAX_EXIT_CODE) {
+    throw new RangeError(`Exit code must be from ${MIN_EXIT_CODE} to ${MAX_EXIT_CODE}, got: ${value}`);
+  }
+  return value;
+}
+
 export function exit(code?: number): never {
-  const exitCode = typeof code === "number" ? code : processExitCode();
-  processExit(exitCode);
+  processExit(code === undefined ? processExitCode() : exitCodeOf(code));
   throw new Error("The host did not end the process");
 }
 
-/** `exitCode` of the default export, with the checks of `Deno.exitCode`. */
-function setExitCode(value: number): void {
-  if (typeof value !== "number") {
-    throw new TypeError(`Exit code must be a number, got: ${value} (${typeof value})`);
+/** Throw a `TypeError` when a field of `request` has a wrong type, as Deno does at the start. */
+function checkRequest(request: ProcessRequest): void {
+  if (typeof request.command !== "string") throw new TypeError("The command must be a string");
+  if (!Array.isArray(request.args) || request.args.some((arg) => typeof arg !== "string")) {
+    throw new TypeError("The option args must be an array of strings");
   }
-  if (!Number.isInteger(value)) throw new RangeError(`Exit code must be an integer, got: ${value}`);
-  processSetExitCode(value);
+  if (request.cwd !== undefined && typeof request.cwd !== "string") {
+    throw new TypeError("The option cwd must be a string");
+  }
+  const env: unknown = request.env;
+  if (typeof env !== "object" || env === null || Object.values(env).some((value) => typeof value !== "string")) {
+    throw new TypeError("The option env must be an object with string values");
+  }
 }
 
 export class Command {
@@ -62,6 +89,7 @@ export class Command {
 
   spawn(): ChildProcess {
     this.#signal?.throwIfAborted();
+    checkRequest(this.#request);
     let spawned: ReturnType<typeof processSpawn>;
     try {
       spawned = processSpawn(this.#request);
@@ -176,7 +204,7 @@ const process = {
     return processExitCode();
   },
   set exitCode(value: number) {
-    setExitCode(value);
+    processSetExitCode(exitCodeOf(value));
   },
 };
 

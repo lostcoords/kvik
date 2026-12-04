@@ -1,12 +1,12 @@
 //! The module `kvik:process` of kvik: the arguments and the exit of the process, child programs, and its native module
 //! `kvik:internal/process/native`. A host adds them to a runtime with [`install`], then gives the arguments with
-//! [`set_args`]. [`programs`] starts and stops the programs, also for the natives of a host.
+//! [`set_args`].
 
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }
 mod process;
-pub mod programs;
+mod programs;
 
 use std::cell::{Cell, RefCell};
 use std::io::Write;

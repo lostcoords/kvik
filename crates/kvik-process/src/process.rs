@@ -7,7 +7,7 @@
 //!   and `processSetExitCode` read and set the code of the normal end.
 
 use rquickjs::class::Trace;
-use rquickjs::{Class, Ctx, Function, JsLifetime, Object, Promise, TypedArray, Value};
+use rquickjs::{Class, Ctx, FromJs, Function, JsLifetime, Object, Promise, TypedArray, Value};
 use rustix::process::Pid;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
@@ -53,10 +53,37 @@ impl Child {
         self.status.borrow().is_some()
     }
 
-    /// The pipe of the stream `name`: `stdout`, or else `stderr`. `kvik:process` is the only caller, and it sends no
-    /// other name.
-    fn pipe(&mut self, name: &str) -> &mut Pipe {
-        &mut self.pipes[usize::from(name != "stdout")]
+    /// The pipe of `stream`.
+    fn pipe(&mut self, stream: Stream) -> &mut Pipe {
+        &mut self.pipes[stream as usize]
+    }
+}
+
+/// An output stream of a program. The name in JavaScript is `stdout` or `stderr`.
+#[derive(Clone, Copy)]
+enum Stream {
+    /// The index of its pipe is 0.
+    Stdout = 0,
+    /// The index of its pipe is 1.
+    Stderr = 1,
+}
+
+impl Stream {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Stdout => "stdout",
+            Self::Stderr => "stderr",
+        }
+    }
+}
+
+impl<'js> FromJs<'js> for Stream {
+    fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Self> {
+        match String::from_js(ctx, value)?.as_str() {
+            "stdout" => Ok(Self::Stdout),
+            "stderr" => Ok(Self::Stderr),
+            other => Err(throw(ctx, ErrorClass::TypeError, &format!("Invalid stream: {other}"))),
+        }
     }
 }
 
@@ -201,10 +228,10 @@ fn add_pipes<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> 
         "processRead",
         Function::new(
             ctx.clone(),
-            |ctx: Ctx<'js>, child: Class<'js, Child>, stream: String| {
+            |ctx: Ctx<'js>, child: Class<'js, Child>, stream: Stream| {
                 let (reader, closed) = {
                     let mut state = child.borrow_mut();
-                    let pipe = state.pipe(&stream);
+                    let pipe = state.pipe(stream);
                     (pipe.reader.take(), pipe.closed.clone())
                 };
                 Promise::wrap_future(&ctx.clone(), async move {
@@ -214,14 +241,14 @@ fn add_pipes<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> 
                     let mut buffer = vec![0; CHUNK];
                     let count = tokio::select! {
                         read = reader.read(&mut buffer) => read.map_err(|error| {
-                            throw(&ctx, ErrorClass::Error, &format!("could not read the {stream}: {error}"))
+                            throw(&ctx, ErrorClass::Error, &format!("could not read the {}: {error}", stream.name()))
                         })?,
                         () = closed.cancelled() => return Ok(None),
                     };
                     if count == 0 || closed.is_cancelled() {
                         return Ok(None);
                     }
-                    child.borrow_mut().pipe(&stream).reader = Some(reader);
+                    child.borrow_mut().pipe(stream).reader = Some(reader);
                     Ok(Some(TypedArray::<u8>::new(ctx.clone(), &buffer[..count])?))
                 })
             },
@@ -229,9 +256,9 @@ fn add_pipes<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> 
     )?;
     object.set(
         "processClose",
-        Function::new(ctx.clone(), |child: Class<'js, Child>, stream: String| {
+        Function::new(ctx.clone(), |child: Class<'js, Child>, stream: Stream| {
             let mut state = child.borrow_mut();
-            let pipe = state.pipe(&stream);
+            let pipe = state.pipe(stream);
             pipe.reader = None;
             pipe.closed.cancel();
         })?,

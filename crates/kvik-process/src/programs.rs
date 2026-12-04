@@ -16,24 +16,18 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 /// The time between SIGTERM and SIGKILL when a process group stops.
-pub const GRACE: Duration = Duration::from_secs(2);
+const GRACE: Duration = Duration::from_secs(2);
 
 /// The wait between two checks for a process that remains in a stopping group.
 const GROUP_POLL: Duration = Duration::from_millis(20);
 
 /// The home folder for a child when the inherited `HOME` is missing or empty: the home folder of the user in the
 /// system user database. A service or a container can start the process without `HOME`, and many tools need it.
-pub fn recovered_home(inherited: Option<&OsStr>) -> Option<PathBuf> {
+fn recovered_home(inherited: Option<&OsStr>) -> Option<PathBuf> {
     match inherited {
         Some(home) if !home.is_empty() => None,
         _ => std::env::home_dir().filter(|home| home.is_absolute()),
     }
-}
-
-/// The shell that runs each command: bash when it exists, else sh.
-pub fn shell() -> &'static Path {
-    let bash = Path::new("/bin/bash");
-    if bash.exists() { bash } else { Path::new("/bin/sh") }
 }
 
 /// Make the child of `command` lead a new session with no controlling terminal: a prompt such as the password of
@@ -42,7 +36,7 @@ pub fn shell() -> &'static Path {
     unsafe_code,
     reason = "the hook runs between fork and exec, where only async-signal-safe calls are sound"
 )]
-pub fn new_session(command: &mut Command) {
+fn new_session(command: &mut Command) {
     // SAFETY: the hook makes one system call, `setsid`, which POSIX lists as async-signal-safe, and it allocates nothing.
     unsafe {
         command.pre_exec(|| match rustix::process::setsid() {
@@ -97,7 +91,7 @@ pub(crate) struct Spawned {
 /// # Errors
 ///
 /// Returns an error when the child has no process id.
-pub fn group_of(child: &Child) -> io::Result<Pid> {
+fn group_of(child: &Child) -> io::Result<Pid> {
     child
         .id()
         .and_then(|id| i32::try_from(id).ok())
@@ -110,7 +104,7 @@ pub fn group_of(child: &Child) -> io::Result<Pid> {
 /// # Errors
 ///
 /// Returns the error of the signal, other than a group with no process left.
-pub fn signal_group(group: Pid, signal: Signal) -> io::Result<()> {
+pub(crate) fn signal_group(group: Pid, signal: Signal) -> io::Result<()> {
     match kill_process_group(group, signal) {
         Ok(()) => Ok(()),
         Err(error) if error == rustix::io::Errno::SRCH => Ok(()),
@@ -124,7 +118,7 @@ pub fn signal_group(group: Pid, signal: Signal) -> io::Result<()> {
 /// # Errors
 ///
 /// Returns the error of a signal or of the wait for the leader.
-pub async fn stop_group(group: Pid, child: &mut Child) -> io::Result<ExitStatus> {
+async fn stop_group(group: Pid, child: &mut Child) -> io::Result<ExitStatus> {
     signal_group(group, Signal::TERM)?;
     let deadline = tokio::time::Instant::now() + GRACE;
     let Ok(status) = tokio::time::timeout_at(deadline, child.wait()).await else {
@@ -139,7 +133,7 @@ pub async fn stop_group(group: Pid, child: &mut Child) -> io::Result<ExitStatus>
 }
 
 /// Kill each process that remains in `group` after the wait reaped its leader. A refused kill is no failure.
-pub fn kill_rest_of_group(group: Pid) {
+pub(crate) fn kill_rest_of_group(group: Pid) {
     // External: macOS can refuse this kill with `EPERM` although no process of the group remains.
     _ = signal_group(group, Signal::KILL);
 }
