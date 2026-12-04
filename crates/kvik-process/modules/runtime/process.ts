@@ -1,6 +1,5 @@
 /** The code of the public module `kvik:process`. Its declaration is `types/process.d.ts`, and `type-tests/modules.ts` compares the two. */
 
-import { addAbortStep } from "kvik:internal/events";
 import {
   type ProcessChild,
   type ProcessRequest,
@@ -12,7 +11,8 @@ import {
   processStatus,
   processStop,
 } from "kvik:internal/process/native";
-import { isDisturbed, ReadableStream, readAll } from "kvik:internal/streams";
+import { addAbortStep } from "kvik:internal/web/events";
+import { isDisturbed, ReadableStream, readAll } from "kvik:internal/web/streams";
 import type { ChildProcess, CommandOptions, CommandOutput, CommandStatus, Signal } from "kvik:process";
 
 export const env = { get: (name: string): string | undefined => processEnv(name) };

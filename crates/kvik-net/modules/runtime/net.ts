@@ -1,8 +1,8 @@
 /** The code of the public module `kvik:net`. Its declaration is `types/net.d.ts`, and `type-tests/modules.ts` compares the two. */
 
-import { underSignal } from "kvik:internal/events";
 import { Connection, ConnectionError, connectionFailure, Listener } from "kvik:internal/net/connection";
 import { type NetConnection, netClose, netConnect } from "kvik:internal/net/native";
+import { underSignal } from "kvik:internal/web/events";
 import type { UnixConn, UnixConnectOptions, UnixListener, UnixListenOptions } from "kvik:net";
 
 export { ConnectionError };

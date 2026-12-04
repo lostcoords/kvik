@@ -3,7 +3,7 @@
  * tree. `kvik:internal/web` installs them as globals.
  */
 import type { Operation } from "kvik:internal/native";
-import { dictionary, domString, webClass } from "kvik:internal/webidl";
+import { dictionary, domString, webClass } from "kvik:internal/web/webidl";
 
 interface EventState {
   readonly type: string;

@@ -9,7 +9,6 @@ import type {
   RemoveOptions,
   WriteFileOptions,
 } from "kvik:fs";
-import { underSignal } from "kvik:internal/events";
 import {
   fsMkdir,
   fsReadDir,
@@ -21,7 +20,8 @@ import {
   fsWriteFile,
 } from "kvik:internal/fs/native";
 import type { Operation } from "kvik:internal/native";
-import { usvString } from "kvik:internal/webidl";
+import { underSignal } from "kvik:internal/web/events";
+import { usvString } from "kvik:internal/web/webidl";
 
 export class FileSystemError extends Error {
   readonly code: string;

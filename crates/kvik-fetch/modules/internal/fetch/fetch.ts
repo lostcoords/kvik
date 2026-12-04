@@ -4,13 +4,13 @@
  * no `FormData`, and no `clone`. `kvik:internal/web` installs the globals.
  */
 
-import { TextDecoder, TextEncoder } from "kvik:internal/encoding";
-import { AbortController, AbortSignal, addAbortStep, underSignal } from "kvik:internal/events";
 import { Headers, headerList, headersOf, isHeaders, isToken } from "kvik:internal/fetch/headers";
 import { type HttpBody, type HttpHead, httpClose, httpRead, httpSend } from "kvik:internal/fetch/native";
-import { isDisturbed, isReadableStream, ReadableStream, readAll } from "kvik:internal/streams";
-import { queryOf, URL } from "kvik:internal/url";
-import { byteString, bytesOf, dictionary, usvString, webClass } from "kvik:internal/webidl";
+import { TextDecoder, TextEncoder } from "kvik:internal/web/encoding";
+import { AbortController, AbortSignal, addAbortStep, underSignal } from "kvik:internal/web/events";
+import { isDisturbed, isReadableStream, ReadableStream, readAll } from "kvik:internal/web/streams";
+import { queryOf, URL } from "kvik:internal/web/url";
+import { byteString, bytesOf, dictionary, usvString, webClass } from "kvik:internal/web/webidl";
 
 interface BodyState {
   /** The stream of the body, or `null` for no body. */

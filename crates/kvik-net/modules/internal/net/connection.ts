@@ -1,6 +1,5 @@
 /** The connections and the listener of `kvik:net`. */
 
-import { addAbortStep } from "kvik:internal/events";
 import {
   type NetConnection,
   type NetListener,
@@ -11,7 +10,8 @@ import {
   netUnlisten,
   netWrite,
 } from "kvik:internal/net/native";
-import { ReadableStream } from "kvik:internal/streams";
+import { addAbortStep } from "kvik:internal/web/events";
+import { ReadableStream } from "kvik:internal/web/streams";
 import type { UnixAddr, UnixConn, UnixListener } from "kvik:net";
 
 export class ConnectionError extends Error {

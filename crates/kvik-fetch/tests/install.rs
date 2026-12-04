@@ -22,6 +22,7 @@ async fn types(runtime: &kvik::Runtime) -> String {
 #[tokio::test(flavor = "local")]
 async fn the_native_module_exports_what_it_declares() {
     let runtime = kvik::testing::runtime("kvik-fetch-natives").await;
+    kvik_web::install(&runtime).await.unwrap();
     kvik_fetch::install(&runtime, client()).await.unwrap();
     kvik::testing::assert_native_declaration(&runtime, kvik_fetch::NATIVE, include_str!("../types/native.d.ts")).await;
 }
@@ -29,6 +30,7 @@ async fn the_native_module_exports_what_it_declares() {
 #[tokio::test(flavor = "local")]
 async fn the_install_adds_the_globals_of_fetch() {
     let runtime = kvik::testing::runtime("kvik-fetch-globals").await;
+    kvik_web::install(&runtime).await.unwrap();
     assert_eq!(types(&runtime).await, "undefined undefined undefined undefined");
 
     kvik_fetch::install(&runtime, client()).await.unwrap();

@@ -9,8 +9,8 @@ import {
   type UrlComponent,
   type UrlParts,
   updateUrl,
-} from "kvik:internal/native";
-import { pairIterable, pairsOf, usvString, webClass } from "kvik:internal/webidl";
+} from "kvik:internal/web/native";
+import { pairIterable, pairsOf, usvString, webClass } from "kvik:internal/web/webidl";
 
 type Pair = [name: string, value: string];
 

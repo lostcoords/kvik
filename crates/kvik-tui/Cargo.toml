@@ -22,6 +22,8 @@ tokio = { version = "1.53", features = ["macros", "rt", "sync", "time"] }
 base64 = "0.23.1"
 # A test reads the names of the native declaration.
 kvik-build = { path = "../kvik-build" }
+# The scripts of the tests use the web globals.
+kvik-web = { path = "../kvik-web" }
 tokio = { version = "1.53", features = ["macros", "rt", "sync", "test-util", "time"] }
 
 [build-dependencies]

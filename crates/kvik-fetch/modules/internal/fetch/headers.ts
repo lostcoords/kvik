@@ -1,5 +1,5 @@
 /** The web class `Headers` of the Fetch Standard. `kvik:internal/web` installs it as a global. */
-import { byteString, pairIterable, pairsOf, webClass } from "kvik:internal/webidl";
+import { byteString, pairIterable, pairsOf, webClass } from "kvik:internal/web/webidl";
 
 /** A header list: the names keep the case of their first use, and a name can repeat. */
 type HeaderList = [name: string, value: string][];

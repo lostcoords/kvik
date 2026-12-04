@@ -49,7 +49,7 @@ fn folder(name: &str) -> PathBuf {
     folder
 }
 
-/// A runtime with its cache in `folder`, which sends its faults to `faults`.
+/// A runtime with the web globals and its cache in `folder`, which sends its faults to `faults`.
 async fn runtime(folder: &Path, faults: mpsc::UnboundedSender<ScriptError>) -> Runtime {
     let runtime = Runtime::new_with(Options {
         cache: Some(folder.join("cache")),
@@ -57,6 +57,7 @@ async fn runtime(folder: &Path, faults: mpsc::UnboundedSender<ScriptError>) -> R
     })
     .await
     .unwrap();
+    kvik_web::install(&runtime).await.unwrap();
     runtime.set_fault_function(move |fault| {
         // A test that reads no faults drops the receiver.
         _ = faults.send(fault);

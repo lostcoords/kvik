@@ -1,0 +1,26 @@
+[package]
+name = "kvik-web"
+version.workspace = true
+description = "The web globals of kvik: console, events, streams, text encoding, and URL."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+kvik = { path = "../kvik" }
+rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
+# url gives `URL` and `URLSearchParams` the WHATWG parser. Its IDNA back end is ICU4X (idna_adapter 1.2).
+url = "2.5.8"
+
+[dev-dependencies]
+kvik = { path = "../kvik", features = ["testing"] }
+tokio = { version = "1.53", features = ["macros", "rt"] }
+
+[build-dependencies]
+# build.rs strips and compiles the built-in modules with the stripper of the runtime.
+kvik-build = { path = "../kvik-build" }
+
+[lints]
+workspace = true

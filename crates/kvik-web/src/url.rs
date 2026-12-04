@@ -1,14 +1,14 @@
-//! The URL functions of the native module for `URL` and `URLSearchParams`, on the WHATWG parser of the `url` crate.
-//! The text that reaches them is well formed: the classes convert each argument as a `USVString` first.
+//! The URL functions of `kvik:internal/web/native` for `URL` and `URLSearchParams`, on the WHATWG parser of the `url`
+//! crate. The text that reaches them is well formed: the classes convert each argument as a `USVString` first.
 
 use rquickjs::convert::List;
 use rquickjs::{Ctx, Function, IntoJs, Object};
 use url::{Url, form_urlencoded, quirks};
 
-use crate::error::{ErrorClass, throw};
+use kvik::error::{ErrorClass, throw};
 
 /// Add `parseUrl`, `updateUrl`, `parseQuery`, and `serializeQuery` to `object`, the export object of the native module.
-pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
+pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
     object.set(
         "parseUrl",
         Function::new(ctx.clone(), |input: String, base: Option<String>| {

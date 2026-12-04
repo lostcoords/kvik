@@ -1,8 +1,8 @@
-import { console } from "kvik:internal/console";
-import * as encoding from "kvik:internal/encoding";
-import * as events from "kvik:internal/events";
-import * as streams from "kvik:internal/streams";
-import * as url from "kvik:internal/url";
+import { console } from "kvik:internal/web/console";
+import * as encoding from "kvik:internal/web/encoding";
+import * as events from "kvik:internal/web/events";
+import * as streams from "kvik:internal/web/streams";
+import * as url from "kvik:internal/web/url";
 
 const classes = {
   AbortController: events.AbortController,

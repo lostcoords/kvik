@@ -3,7 +3,7 @@
  * no byte stream, no BYOB reader, no `tee`, no pipe, and no `ReadableStream.from`. `kvik:internal/web` installs the
  * classes as globals.
  */
-import { dictionary, webClass } from "kvik:internal/webidl";
+import { dictionary, webClass } from "kvik:internal/web/webidl";
 
 interface StreamState {
   state: "readable" | "closed" | "errored";

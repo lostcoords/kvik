@@ -29,9 +29,6 @@ const THREAD_HEADROOM: usize = 2 << 20;
 /// The stack of a thread that runs an engine: the stack of the engine and the room for the Rust frames.
 pub const THREAD_STACK: usize = STACK + THREAD_HEADROOM;
 
-/// The built-in module that adds the web globals, such as `AbortController`. It runs before any other module.
-const WEB: &str = "kvik:internal/web";
-
 /// A native group: it puts its functions on the export object of the native module, and reads its state from the
 /// context.
 pub type NativeGroup = for<'js> fn(&Ctx<'js>, &Object<'js>) -> rquickjs::Result<()>;
@@ -488,15 +485,6 @@ impl Engine {
             })
             .await
             .map_err(engine_error)?;
-        engine
-            .context
-            .with(|ctx| {
-                let promise = caught(&ctx, Module::import(&ctx, WEB))?;
-                caught(&ctx, promise.finish::<Value<'_>>())?;
-                Ok(())
-            })
-            .await?;
-
         Ok(engine)
     }
 }
