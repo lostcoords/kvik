@@ -25,7 +25,7 @@ export class IsADirectory extends Error {}
 export class NetworkUnreachable extends Error {}
 export class NotADirectory extends Error {}
 
-/** The classes by name, with the classes of the language that a native can name. */
+/** The classes of this module by name. */
 const classes: Readonly<Record<string, new (message: string) => Error>> = {
   AddrInUse,
   AddrNotAvailable,
@@ -35,7 +35,6 @@ const classes: Readonly<Record<string, new (message: string) => Error>> = {
   ConnectionAborted,
   ConnectionRefused,
   ConnectionReset,
-  Error,
   FilesystemLoop,
   Interrupted,
   InvalidData,
@@ -46,31 +45,32 @@ const classes: Readonly<Record<string, new (message: string) => Error>> = {
   NotFound,
   PermissionDenied,
   TimedOut,
-  TypeError,
   UnexpectedEof,
   WouldBlock,
   WriteZero,
 };
 
-for (const [name, type] of Object.entries(classes)) {
-  if (type !== Error && type !== TypeError) type.prototype.name = name;
-}
+for (const [name, type] of Object.entries(classes)) type.prototype.name = name;
 
 /** The record of an error of the operating system that a native rejects with (`kvik_core::os::OsError`). */
-export interface OsErrorRecord {
+interface OsErrorRecord {
   readonly name: string;
   readonly code: string | undefined;
   readonly message: string;
 }
 
 /**
- * The error of `record`: an instance of the class of its name, with its `code`.
+ * What a native rejected with, as the script gets it: an error stays, and a record becomes an instance of the class of
+ * its name, with its `code`. The name `TypeError` gives a `TypeError`, and a name without a class gives an `Error`.
  *
- * @param record The record of a native.
- * @returns The error that the script gets.
+ * @param failure The rejection of a native.
+ * @returns The value that the script gets.
  */
-export function osError(record: OsErrorRecord): Error {
-  const error = new (classes[record.name] ?? Error)(record.message);
+export function osError(failure: unknown): unknown {
+  if (failure instanceof Error) return failure;
+  const record = failure as OsErrorRecord;
+  const type = record.name === "TypeError" ? TypeError : (classes[record.name] ?? Error);
+  const error = new type(record.message);
   if (record.code !== undefined) Object.assign(error, { code: record.code });
   return error;
 }

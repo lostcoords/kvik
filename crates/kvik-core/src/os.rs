@@ -8,7 +8,7 @@ use rquickjs::IntoJs;
 use rustix::io::Errno;
 
 /// The record of an error of the operating system.
-#[derive(Debug, Clone, PartialEq, Eq, IntoJs)]
+#[derive(Debug, IntoJs)]
 pub struct OsError {
     /// The class of the error, such as `NotFound`, `TypeError`, or `Error`.
     pub name: &'static str,
