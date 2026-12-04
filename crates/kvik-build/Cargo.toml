@@ -15,7 +15,7 @@ oxc_ast = "=0.153.0"
 oxc_ast_visit = "=0.153.0"
 oxc_parser = "=0.153.0"
 oxc_span = "=0.153.0"
-rquickjs = { version = "0.15.0", default-features = false, features = ["std", "loader"] }
+rquickjs = { workspace = true, features = ["loader"] }
 
 [lints]
 workspace = true

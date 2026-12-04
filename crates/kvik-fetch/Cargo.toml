@@ -9,20 +9,20 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-kvik-core = { path = "../kvik-core" }
-kvik-http = { path = "../kvik-http" }
-rquickjs = { version = "0.15.0", default-features = false, features = ["std", "classes", "futures", "macro"] }
-tokio = { version = "1.53", features = ["macros"] }
+kvik-core.workspace = true
+kvik-http.workspace = true
+rquickjs = { workspace = true, features = ["classes", "futures", "macro"] }
+tokio = { workspace = true, features = ["macros"] }
 
 [dev-dependencies]
-kvik-core = { path = "../kvik-core", features = ["testing"] }
+kvik-core = { workspace = true, features = ["testing"] }
 # The modules of fetch build on the web globals.
-kvik-web = { path = "../kvik-web" }
-tokio = { version = "1.53", features = ["macros", "rt"] }
+kvik-web.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [build-dependencies]
 # build.rs strips and compiles the built-in modules with the stripper of the runtime.
-kvik-build = { path = "../kvik-build" }
+kvik-build.workspace = true
 
 [lints]
 workspace = true

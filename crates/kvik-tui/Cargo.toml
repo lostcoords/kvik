@@ -11,24 +11,24 @@ publish = false
 [dependencies]
 # image reads the images of the terminal interface. The formats are the four that a terminal image takes.
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
-kvik-core = { path = "../kvik-core" }
-kvik-term = { path = "../kvik-term" }
-rquickjs = { version = "0.15.0", default-features = false, features = ["std", "classes", "futures", "macro"] }
-serde_json = "1.0.151"
-tokio = { version = "1.53", features = ["macros", "rt", "sync", "time"] }
+kvik-core.workspace = true
+kvik-term.workspace = true
+rquickjs = { workspace = true, features = ["classes", "futures", "macro"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 # The image tests write their images in base64.
-base64 = "0.23.1"
+base64.workspace = true
 # A test reads the names of the native declaration.
-kvik-build = { path = "../kvik-build" }
+kvik-build.workspace = true
 # The scripts of the tests use the web globals.
-kvik-web = { path = "../kvik-web" }
-tokio = { version = "1.53", features = ["macros", "rt", "sync", "test-util", "time"] }
+kvik-web.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
 
 [build-dependencies]
 # build.rs strips and compiles the built-in modules with the stripper of the runtime.
-kvik-build = { path = "../kvik-build" }
+kvik-build.workspace = true
 
 [lints]
 workspace = true

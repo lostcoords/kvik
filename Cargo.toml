@@ -9,6 +9,26 @@ rust-version = "1.100"
 license = "MIT"
 repository = "https://github.com/lostcoords/kvik"
 
+# The dependencies that more than one crate uses. A crate adds its features to them.
+[workspace.dependencies]
+kvik-build = { path = "crates/kvik-build" }
+kvik-core = { path = "crates/kvik-core" }
+kvik-fetch = { path = "crates/kvik-fetch" }
+kvik-fs = { path = "crates/kvik-fs" }
+kvik-http = { path = "crates/kvik-http" }
+kvik-net = { path = "crates/kvik-net" }
+kvik-process = { path = "crates/kvik-process" }
+kvik-term = { path = "crates/kvik-term" }
+kvik-tui = { path = "crates/kvik-tui" }
+kvik-web = { path = "crates/kvik-web" }
+base64 = "0.23.1"
+rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
+rustix = { version = "1.1", default-features = false, features = ["std"] }
+serde_json = "1.0.151"
+tokio = "1.53"
+tokio-util = "0.7.19"
+url = "2.5.8"
+
 # Smaller binary; symbol names stay for backtraces.
 [profile.release]
 lto = "fat"

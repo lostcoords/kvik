@@ -10,8 +10,8 @@ publish = false
 
 [dependencies]
 # The upload of a kitty image and an OSC 52 copy carry their bytes in base64.
-base64 = "0.23.1"
-rustix = { version = "1.1", default-features = false, features = ["std", "event", "fs", "process", "termios"] }
+base64.workspace = true
+rustix = { workspace = true, features = ["event", "fs", "process", "termios"] }
 # A resize and a resume write to a pipe that the reader polls.
 signal-hook = { version = "0.4.6", default-features = false }
 unicode-segmentation = "1.13"
@@ -23,7 +23,7 @@ libc = "0.2"
 
 [dev-dependencies]
 # The tests open a pseudo-terminal pair.
-rustix = { version = "1.1", default-features = false, features = ["pty"] }
+rustix = { workspace = true, features = ["pty"] }
 
 [lints]
 workspace = true

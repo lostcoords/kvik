@@ -9,14 +9,14 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-kvik-core = { path = "../kvik-core" }
-kvik-fetch = { path = "../kvik-fetch", optional = true }
-kvik-fs = { path = "../kvik-fs", optional = true }
-kvik-http = { path = "../kvik-http", optional = true }
-kvik-net = { path = "../kvik-net", optional = true }
-kvik-process = { path = "../kvik-process", optional = true }
-kvik-tui = { path = "../kvik-tui", optional = true }
-kvik-web = { path = "../kvik-web" }
+kvik-core.workspace = true
+kvik-fetch = { workspace = true, optional = true }
+kvik-fs = { workspace = true, optional = true }
+kvik-http = { workspace = true, optional = true }
+kvik-net = { workspace = true, optional = true }
+kvik-process = { workspace = true, optional = true }
+kvik-tui = { workspace = true, optional = true }
+kvik-web.workspace = true
 
 [features]
 default = ["fetch"]
@@ -32,9 +32,9 @@ process = ["dep:kvik-process"]
 tui = ["dep:kvik-tui"]
 
 [dev-dependencies]
-kvik-core = { path = "../kvik-core", features = ["testing"] }
-rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
-tokio = { version = "1.53", features = ["macros", "rt"] }
+kvik-core = { workspace = true, features = ["testing"] }
+rquickjs.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]
 workspace = true

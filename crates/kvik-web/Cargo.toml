@@ -9,18 +9,18 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-kvik-core = { path = "../kvik-core" }
-rquickjs = { version = "0.15.0", default-features = false, features = ["std"] }
+kvik-core.workspace = true
+rquickjs.workspace = true
 # url gives `URL` and `URLSearchParams` the WHATWG parser. Its IDNA back end is ICU4X (idna_adapter 1.2).
-url = "2.5.8"
+url.workspace = true
 
 [dev-dependencies]
-kvik-core = { path = "../kvik-core", features = ["testing"] }
-tokio = { version = "1.53", features = ["macros", "rt"] }
+kvik-core = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["macros", "rt"] }
 
 [build-dependencies]
 # build.rs strips and compiles the built-in modules with the stripper of the runtime.
-kvik-build = { path = "../kvik-build" }
+kvik-build.workspace = true
 
 [lints]
 workspace = true
