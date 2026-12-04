@@ -18,6 +18,7 @@ use crate::extension::Extension;
 use crate::loader::{ModuleLoader, Modules, NameResolver};
 use crate::native;
 use crate::native::{AppData, ContextAppData};
+use crate::program::Program;
 use crate::strip::Cache;
 use crate::timers::{self, Timers};
 
@@ -44,6 +45,8 @@ pub struct Options {
     /// Let every module import the `<prefix>:internal/` modules. Only a test runner of the host sets it; a
     /// user module can never import them.
     pub internal_imports: bool,
+    /// A compiled program: the loader takes each file module from it, and reads no module file.
+    pub program: Option<Program>,
 }
 
 /// The cache folder of the default [`Options`].
@@ -491,7 +494,11 @@ impl Engine {
     ) -> Result<Self, Error> {
         let engine_error = |error: rquickjs::Error| Error::Script(ScriptError::from_engine(&error));
         let runtime = AsyncRuntime::new().map_err(engine_error)?;
-        let modules = Rc::new(RefCell::new(Modules::new(crate::baked::MODULES)));
+        let mut modules = Modules::new(crate::baked::MODULES);
+        if let Some(program) = &options.program {
+            modules.insert_program(program);
+        }
+        let modules = Rc::new(RefCell::new(modules));
         runtime.set_max_stack_size(STACK).await;
         runtime
             .set_loader(

@@ -1,0 +1,510 @@
+//! A compiled program: the modules of a program as QuickJS bytecode, which `kvik compile` appends to a copy of the
+//! `kvik` binary. A start of the binary finds the program at its end and runs it from memory.
+//!
+//! The appended block is `padding | payload | stamp | stamp length (u32) | payload length (u64) | MAGIC`, little-endian.
+//! The padding ends the block at an offset that is a multiple of 16, where `codesign` puts the signature. The payload is the entry, then the count of modules and each module: its name,
+//! its path below the folder of the program, and its bytecode. The name of a module is the absolute path of its file at
+//! the compile, so each import in its bytecode resolves as it did then. On macOS the code signature comes after the
+//! block, inside `__LINKEDIT`.
+
+use std::collections::BTreeMap;
+use std::error::Error;
+use std::fmt;
+use std::fs::File;
+use std::io::{self, Read, Seek, SeekFrom};
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+/// The last bytes of a compiled program.
+const MAGIC: &[u8; 8] = b"KVIKPROG";
+
+/// The engine that wrote the bytecode. QuickJS reads only bytecode of its own build, so a start checks it.
+const STAMP: &str = concat!(
+    "kvik ",
+    env!("CARGO_PKG_VERSION"),
+    " rquickjs ",
+    env!("KVIK_RQUICKJS_VERSION"),
+    " le"
+);
+
+/// The bytes after the stamp: its length, the length of the payload, and [`MAGIC`].
+const TAIL: usize = 4 + 8 + MAGIC.len();
+
+/// The magic number of a 64-bit Mach-O file, and of a universal one in its two byte orders.
+const MACH_O_64: u32 = 0xfeed_facf;
+const MACH_O_FAT: [u32; 2] = [0xcafe_babe, 0xbeba_feca];
+/// The load commands of a Mach-O file that `kvik compile` reads.
+const LC_SEGMENT_64: u32 = 0x19;
+const LC_CODE_SIGNATURE: u32 = 0x1d;
+/// The page of a segment of an arm64 Mach-O file.
+const MACH_O_PAGE: u64 = 0x4000;
+
+/// One module of a compiled program.
+#[derive(Debug, Clone)]
+struct CompiledModule {
+    /// The absolute path of the file at the compile.
+    name: String,
+    /// The path below the folder of the program, with `/`.
+    path: String,
+    bytecode: Vec<u8>,
+}
+
+/// The modules of a program as bytecode, and its entry. [`Program::compile`] makes one from files, and
+/// [`Program::read`] from the end of an executable. A runtime with it in [`crate::Options::program`] loads each module
+/// of the program from memory.
+#[derive(Debug, Clone)]
+pub struct Program {
+    entry: String,
+    modules: Vec<CompiledModule>,
+    /// The folder below which the modules are: the folder of the executable, or the common folder of the files.
+    folder: PathBuf,
+}
+
+/// A failure of [`Program::compile`] or [`Program::write_executable`]: one line for the user.
+#[derive(Debug)]
+pub struct CompileError(String);
+
+impl fmt::Display for CompileError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl Error for CompileError {}
+
+impl Program {
+    /// Compile the program of `entry`, with the modules of `includes` that no static import reaches. It follows each
+    /// static `import`, each `export ... from`, and each `import()` of a literal with a relative or an absolute path, as
+    /// `deno compile` does, strips each `.ts` file, and compiles each module to bytecode. A built-in name such as
+    /// `kvik:fs` stays out: the binary has it.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CompileError`] when a file cannot be read, is not a `.ts` or `.js` file, or does not compile.
+    pub fn compile(entry: &Path, includes: &[PathBuf]) -> Result<Self, CompileError> {
+        let canonical = |path: &Path| {
+            std::fs::canonicalize(path)
+                .map_err(|error| CompileError(format!("cannot read {}: {error}", path.display())))
+        };
+        let entry = canonical(entry)?;
+        let mut queue = vec![entry.clone()];
+        for include in includes {
+            queue.push(canonical(include)?);
+        }
+
+        let mut compiled = BTreeMap::new();
+        while let Some(path) = queue.pop() {
+            if compiled.contains_key(&path) {
+                continue;
+            }
+            let (javascript, names) = javascript_of(&path)?;
+            for name in names {
+                if let Some(imported) = imported_path(&path, &name) {
+                    if !imported.is_file() {
+                        return Err(CompileError(format!(
+                            "{} imports {name}, and {} is no file",
+                            path.display(),
+                            imported.display()
+                        )));
+                    }
+                    queue.push(imported);
+                }
+            }
+            let name = text_of(&path)?;
+            let bytecode = kvik_build::bytecode(name, &javascript)
+                .map_err(|error| CompileError(format!("{}: {error}", path.display())))?;
+            compiled.insert(path, bytecode);
+        }
+
+        let folder = common_folder(compiled.keys());
+        let mut modules = Vec::with_capacity(compiled.len());
+        for (path, bytecode) in compiled {
+            let below = path.strip_prefix(&folder).unwrap_or(&path);
+            modules.push(CompiledModule {
+                name: text_of(&path)?.to_owned(),
+                path: text_of(below)?.replace('\\', "/"),
+                bytecode,
+            });
+        }
+        Ok(Self {
+            entry: text_of(&entry)?.to_owned(),
+            modules,
+            folder,
+        })
+    }
+
+    /// The program at the end of the executable `executable`, or `None` for a file with no program, such as `kvik`
+    /// itself. The modules are below the folder of `executable`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of a read, and an error of the kind [`io::ErrorKind::InvalidData`] for a program that another
+    /// build of kvik compiled, or a broken one.
+    pub fn read(executable: &Path) -> io::Result<Option<Self>> {
+        let mut file = File::open(executable)?;
+        let end = block_end(&mut file)?;
+        let Some(tail_start) = end.checked_sub(TAIL as u64) else {
+            return Ok(None);
+        };
+        let mut tail = [0; TAIL];
+        file.seek(SeekFrom::Start(tail_start))?;
+        file.read_exact(&mut tail)?;
+        if &tail[12..] != MAGIC {
+            return Ok(None);
+        }
+        let stamp_length = u64::from(u32::from_le_bytes(tail[..4].try_into().unwrap_or_default()));
+        let payload_length = u64::from_le_bytes(tail[4..12].try_into().unwrap_or_default());
+        let broken = || io::Error::new(io::ErrorKind::InvalidData, "the compiled program is broken");
+        let stamp_start = tail_start.checked_sub(stamp_length).ok_or_else(broken)?;
+        let payload_start = stamp_start.checked_sub(payload_length).ok_or_else(broken)?;
+
+        let mut stamp = vec![0; usize::try_from(stamp_length).map_err(|_| broken())?];
+        file.seek(SeekFrom::Start(stamp_start))?;
+        file.read_exact(&mut stamp)?;
+        if stamp != STAMP.as_bytes() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "the program was compiled by {}, and this is {STAMP}: compile it again",
+                    String::from_utf8_lossy(&stamp)
+                ),
+            ));
+        }
+
+        let mut payload = vec![0; usize::try_from(payload_length).map_err(|_| broken())?];
+        file.seek(SeekFrom::Start(payload_start))?;
+        file.read_exact(&mut payload)?;
+        let folder = executable.parent().map_or_default(Path::to_path_buf);
+        decode(&payload, folder).ok_or_else(broken).map(Some)
+    }
+
+    /// The name of the entry module, for [`crate::Runtime::import_main`].
+    pub fn entry(&self) -> &str {
+        &self.entry
+    }
+
+    /// Each module: its name, the path that `import.meta` shows for it, and its bytecode.
+    pub(crate) fn modules(&self) -> impl Iterator<Item = (&str, PathBuf, &[u8])> {
+        self.modules.iter().map(|module| {
+            (
+                module.name.as_str(),
+                self.folder.join(&module.path),
+                module.bytecode.as_slice(),
+            )
+        })
+    }
+
+    /// Write to `output` a copy of the executable `binary` with this program at its end. On macOS the copy gets an
+    /// ad-hoc signature, as `deno compile` gives: the program goes inside `__LINKEDIT`, and `codesign` signs the copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`CompileError`] when a file cannot be read or written, when `binary` is a universal Mach-O file, and
+    /// when `codesign` fails.
+    pub fn write_executable(&self, binary: &Path, output: &Path) -> Result<(), CompileError> {
+        let written = |error: io::Error| CompileError(format!("cannot write {}: {error}", output.display()));
+        let mut bytes = std::fs::read(binary)
+            .map_err(|error| CompileError(format!("cannot read {}: {error}", binary.display())))?;
+        let magic = bytes
+            .get(..4)
+            .map(|magic| u32::from_le_bytes(magic.try_into().unwrap_or_default()));
+        if magic.is_some_and(|magic| MACH_O_FAT.contains(&magic)) {
+            return Err(CompileError(format!(
+                "{} is a universal binary: compile with a binary of one architecture",
+                binary.display()
+            )));
+        }
+        let mach_o = magic == Some(MACH_O_64);
+        if mach_o {
+            std::fs::write(output, &bytes).map_err(written)?;
+            codesign(&["--remove-signature"], output)?;
+            bytes = std::fs::read(output).map_err(written)?;
+        }
+        let block = self.encode(bytes.len());
+        bytes.extend_from_slice(&block);
+        if mach_o {
+            grow_link_edit(&mut bytes)?;
+        }
+        std::fs::write(output, &bytes).map_err(written)?;
+        executable(output).map_err(written)?;
+        if mach_o {
+            codesign(&["--force", "--sign", "-"], output)?;
+        }
+        Ok(())
+    }
+
+    /// The block that goes at the end of an executable of `start` bytes.
+    fn encode(&self, start: usize) -> Vec<u8> {
+        let mut payload = Vec::new();
+        put_text(&mut payload, &self.entry);
+        put_count(&mut payload, self.modules.len());
+        for module in &self.modules {
+            put_text(&mut payload, &module.name);
+            put_text(&mut payload, &module.path);
+            payload.extend_from_slice(&(module.bytecode.len() as u64).to_le_bytes());
+            payload.extend_from_slice(&module.bytecode);
+        }
+        let end = start + payload.len() + STAMP.len() + TAIL;
+        let mut block = vec![0; end.next_multiple_of(16) - end];
+        block.extend_from_slice(&payload);
+        block.extend_from_slice(STAMP.as_bytes());
+        put_count(&mut block, STAMP.len());
+        block.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+        block.extend_from_slice(MAGIC);
+        block
+    }
+}
+
+/// The JavaScript of the module file `path`, and the names that it imports.
+fn javascript_of(path: &Path) -> Result<(String, Vec<String>), CompileError> {
+    let source = std::fs::read_to_string(path)
+        .map_err(|error| CompileError(format!("cannot read {}: {error}", path.display())))?;
+    let javascript = match path.extension().and_then(|extension| extension.to_str()) {
+        Some("ts") => kvik_build::strip(path, &source).map_err(CompileError)?,
+        Some("js") => source,
+        _ => {
+            return Err(CompileError(format!(
+                "cannot compile {}: a module is a .ts or .js file",
+                path.display()
+            )));
+        }
+    };
+    let names =
+        kvik_build::imports(&javascript).map_err(|error| CompileError(format!("{}: {error}", path.display())))?;
+    Ok((javascript, names))
+}
+
+/// The file that `importer` imports as `name`, as the resolver of a runtime finds it, or `None` for a built-in name.
+fn imported_path(importer: &Path, name: &str) -> Option<PathBuf> {
+    if Path::new(name).is_absolute() {
+        Some(normal(Path::new(name)))
+    } else if name.starts_with("./") || name.starts_with("../") {
+        importer.parent().map(|folder| normal(&folder.join(name)))
+    } else {
+        None
+    }
+}
+
+/// The path without `.` and `..` parts, as the resolver of a runtime gives it.
+pub(crate) fn normal(path: &Path) -> PathBuf {
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normal.pop();
+            }
+            other => normal.push(other),
+        }
+    }
+    normal
+}
+
+/// The deepest folder that holds each of `paths`.
+fn common_folder<'p>(mut paths: impl Iterator<Item = &'p PathBuf>) -> PathBuf {
+    let Some(first) = paths.next() else {
+        return PathBuf::new();
+    };
+    let mut folder = first.parent().map_or_default(Path::to_path_buf);
+    for path in paths {
+        while !path.starts_with(&folder) {
+            if !folder.pop() {
+                break;
+            }
+        }
+    }
+    folder
+}
+
+/// The text of `path`. A module name is UTF-8.
+fn text_of(path: &Path) -> Result<&str, CompileError> {
+    path.to_str()
+        .ok_or_else(|| CompileError(format!("the path {} is not valid UTF-8", path.display())))
+}
+
+/// Put `count` as a little-endian `u32`. A count past `u32::MAX` cannot come from one program.
+fn put_count(bytes: &mut Vec<u8>, count: usize) {
+    bytes.extend_from_slice(&u32::try_from(count).unwrap_or(u32::MAX).to_le_bytes());
+}
+
+fn put_text(bytes: &mut Vec<u8>, text: &str) {
+    put_count(bytes, text.len());
+    bytes.extend_from_slice(text.as_bytes());
+}
+
+/// The program of `payload`, below `folder`, or `None` for a broken payload.
+fn decode(payload: &[u8], folder: PathBuf) -> Option<Program> {
+    let mut reader = Reader(payload);
+    let entry = reader.text()?;
+    let count = reader.count()?;
+    let mut modules = Vec::with_capacity(count.min(payload.len()));
+    for _ in 0..count {
+        let name = reader.text()?;
+        let path = reader.text()?;
+        let length = usize::try_from(u64::from_le_bytes(reader.take(8)?.try_into().ok()?)).ok()?;
+        modules.push(CompiledModule {
+            name,
+            path,
+            bytecode: reader.take(length)?.to_vec(),
+        });
+    }
+    Some(Program { entry, modules, folder })
+}
+
+/// Reads the parts of a payload from its start.
+struct Reader<'b>(&'b [u8]);
+
+impl<'b> Reader<'b> {
+    fn take(&mut self, length: usize) -> Option<&'b [u8]> {
+        let (taken, rest) = self.0.split_at_checked(length)?;
+        self.0 = rest;
+        Some(taken)
+    }
+
+    fn count(&mut self) -> Option<usize> {
+        usize::try_from(u32::from_le_bytes(self.take(4)?.try_into().ok()?)).ok()
+    }
+
+    fn text(&mut self) -> Option<String> {
+        let length = self.count()?;
+        String::from_utf8(self.take(length)?.to_vec()).ok()
+    }
+}
+
+/// The offset where the block of a program ends in `file`: the start of the code signature of a Mach-O file, else the
+/// end of the file.
+fn block_end(file: &mut File) -> io::Result<u64> {
+    let length = file.seek(SeekFrom::End(0))?;
+    let mut header = [0; 32];
+    file.seek(SeekFrom::Start(0))?;
+    if file.read_exact(&mut header).is_err() || u32_at(&header, 0) != Some(MACH_O_64) {
+        return Ok(length);
+    }
+    let (count, size) = (u32_at(&header, 16).unwrap_or(0), u32_at(&header, 20).unwrap_or(0));
+    let mut commands = vec![0; usize::try_from(size).unwrap_or(0)];
+    file.read_exact(&mut commands)?;
+    let signature = load_commands(&commands, count)
+        .find(|(command, _)| *command == LC_CODE_SIGNATURE)
+        .and_then(|(_, at)| u32_at(&commands, at + 8));
+    Ok(signature.map_or(length, u64::from))
+}
+
+/// Grow the segment `__LINKEDIT` of the unsigned Mach-O file `bytes` to its end, so it holds the block of the program
+/// and `codesign` takes the file.
+fn grow_link_edit(bytes: &mut [u8]) -> Result<(), CompileError> {
+    let refused = || CompileError("the binary has no __LINKEDIT segment at its end".to_owned());
+    let count = u32_at(bytes, 16).ok_or_else(refused)?;
+    let size = usize::try_from(u32_at(bytes, 20).ok_or_else(refused)?).map_err(|_| refused())?;
+    let commands = bytes.get(32..32 + size).ok_or_else(refused)?;
+    let at = load_commands(commands, count)
+        .find(|(command, at)| {
+            *command == LC_SEGMENT_64
+                && commands
+                    .get(at + 8..at + 24)
+                    .is_some_and(|name| name.starts_with(b"__LINKEDIT\0"))
+        })
+        .map(|(_, at)| 32 + at)
+        .ok_or_else(refused)?;
+    let file_offset = u64_at(bytes, at + 40).ok_or_else(refused)?;
+    let file_size = (bytes.len() as u64).checked_sub(file_offset).ok_or_else(refused)?;
+    let vm_size = file_size.next_multiple_of(MACH_O_PAGE);
+    bytes[at + 32..at + 40].copy_from_slice(&vm_size.to_le_bytes());
+    bytes[at + 48..at + 56].copy_from_slice(&file_size.to_le_bytes());
+    Ok(())
+}
+
+/// Each load command of `commands`: its kind and its offset.
+fn load_commands(commands: &[u8], count: u32) -> impl Iterator<Item = (u32, usize)> {
+    let mut at = 0;
+    (0..count).map_while(move |_| {
+        let command = u32_at(commands, at)?;
+        let size = usize::try_from(u32_at(commands, at + 4)?)
+            .ok()
+            .filter(|size| *size > 0)?;
+        let found = (command, at);
+        at += size;
+        Some(found)
+    })
+}
+
+fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
+    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
+}
+
+fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
+    Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
+}
+
+/// Run `codesign` with `arguments` on `file`.
+fn codesign(arguments: &[&str], file: &Path) -> Result<(), CompileError> {
+    let output = Command::new("codesign")
+        .args(arguments)
+        .arg(file)
+        .output()
+        .map_err(|error| CompileError(format!("cannot run codesign: {error}")))?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(CompileError(format!(
+            "codesign {} {} failed: {}",
+            arguments.join(" "),
+            file.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )))
+    }
+}
+
+/// Let each user run `file`.
+fn executable(file: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o755))?;
+    }
+    #[cfg(not(unix))]
+    let _ = file;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::{Path, PathBuf};
+
+    use super::{Program, common_folder};
+
+    #[test]
+    fn the_common_folder_holds_each_path() {
+        let paths = [
+            PathBuf::from("/a/b/main.ts"),
+            PathBuf::from("/a/b/lib/x.ts"),
+            PathBuf::from("/a/c/y.ts"),
+        ];
+
+        assert_eq!(common_folder(paths.iter()), Path::new("/a"));
+    }
+
+    #[test]
+    fn a_program_comes_back_from_the_end_of_a_file() {
+        let folder = crate::testing::folder("a_program_comes_back_from_the_end_of_a_file");
+        std::fs::write(
+            folder.join("main.ts"),
+            "import { x } from './lib/x.ts';\nconsole.log(x);\n",
+        )
+        .unwrap();
+        std::fs::create_dir(folder.join("lib")).unwrap();
+        std::fs::write(folder.join("lib/x.ts"), "export const x: number = 1;\n").unwrap();
+        let program = Program::compile(&folder.join("main.ts"), &[]).unwrap();
+        let file = folder.join("bin/program");
+        std::fs::create_dir(folder.join("bin")).unwrap();
+        let mut bytes = b"not a binary".to_vec();
+        bytes.extend_from_slice(&program.encode(bytes.len()));
+        std::fs::write(&file, bytes).unwrap();
+
+        let read = Program::read(&file).unwrap().unwrap();
+
+        let paths: Vec<PathBuf> = read.modules().map(|(_, path, _)| path).collect();
+        assert_eq!(paths, [folder.join("bin/lib/x.ts"), folder.join("bin/main.ts")]);
+        assert_eq!(read.entry(), program.entry());
+        assert!(Program::read(&folder.join("main.ts")).unwrap().is_none());
+    }
+}

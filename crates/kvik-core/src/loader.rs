@@ -3,7 +3,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
@@ -13,6 +13,7 @@ use url::Url;
 
 use crate::error::{ErrorClass, throw};
 use crate::native;
+use crate::program::{Program, normal};
 use crate::strip::{Cache, StripError};
 
 /// The bytecode of the built-in modules of a host, which `kvik_build::bake` wrote.
@@ -44,6 +45,13 @@ enum Source {
     Native,
 }
 
+/// A module of a compiled program: its bytecode, and the path that its `import.meta` shows.
+#[derive(Debug)]
+struct Compiled {
+    bytecode: Vec<u8>,
+    path: PathBuf,
+}
+
 /// The built-in modules by name, and their prefixes. Only a built-in module imports a module of
 /// `<prefix>:internal/`.
 #[derive(Debug)]
@@ -52,6 +60,10 @@ pub(crate) struct Modules {
     prefixes: HashSet<&'static str>,
     /// The name of the main module, whose `import.meta.main` is `true`.
     pub(crate) main: Option<String>,
+    /// The modules of a compiled program by name. With a program, the loader reads no module file.
+    program: Option<HashMap<String, Compiled>>,
+    /// The name of each module of the program by the path that its `import.meta` shows.
+    shown: HashMap<PathBuf, String>,
 }
 
 impl Modules {
@@ -61,6 +73,8 @@ impl Modules {
             table: HashMap::new(),
             prefixes: HashSet::new(),
             main: None,
+            program: None,
+            shown: HashMap::new(),
         };
         for (name, bytes) in baked.0 {
             modules.insert(name, Source::Bytecode(bytes));
@@ -72,6 +86,22 @@ impl Modules {
     /// Add the native module `name`.
     pub(crate) fn insert_native(&mut self, name: &'static str) {
         self.insert(name, Source::Native);
+    }
+
+    /// Take each file module from `program`.
+    pub(crate) fn insert_program(&mut self, program: &Program) {
+        let mut table = HashMap::new();
+        for (name, path, bytecode) in program.modules() {
+            self.shown.insert(path.clone(), name.to_owned());
+            table.insert(
+                name.to_owned(),
+                Compiled {
+                    bytecode: bytecode.to_vec(),
+                    path,
+                },
+            );
+        }
+        self.program = Some(table);
     }
 
     /// Add each module of `baked`.
@@ -167,23 +197,12 @@ impl Resolver for NameResolver {
             ));
         };
 
-        Ok(normal(&path).to_string_lossy().into_owned())
-    }
-}
-
-/// The path without `.` and `..` parts, so two names of one file give one module. Symbolic links stay.
-fn normal(path: &Path) -> PathBuf {
-    let mut normal = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::CurDir => {}
-            Component::ParentDir => {
-                normal.pop();
-            }
-            other => normal.push(other),
+        let path = normal(&path);
+        if let Some(name) = modules.shown.get(&path) {
+            return Ok(name.clone());
         }
+        Ok(path.to_string_lossy().into_owned())
     }
-    normal
 }
 
 /// Load a native module, the bytecode of a built-in module, a `.ts` file through the strip cache, or a `.js` file as
@@ -228,6 +247,24 @@ impl Loader for ModuleLoader {
             ));
         }
 
+        if let Some(program) = &self.modules.borrow().program {
+            let Some(compiled) = program.get(name) else {
+                return Err(throw(
+                    ctx,
+                    ErrorClass::TypeError,
+                    &format!("the compiled program has no module {name}: give it to kvik compile with --include"),
+                ));
+            };
+            let module = load_compiled(ctx, &compiled.bytecode)?;
+            set_file_meta(
+                ctx,
+                &module,
+                &compiled.path,
+                self.modules.borrow().main.as_deref() == Some(name),
+            )?;
+            return Ok(module);
+        }
+
         let path = Path::new(name);
         let source = std::fs::read_to_string(path)
             .map_err(|error| throw(ctx, ErrorClass::Error, &format!("cannot read {name}: {error}")))?;
@@ -251,15 +288,34 @@ impl Loader for ModuleLoader {
         };
 
         let module = Module::declare(ctx.clone(), name, code)?;
-        let url = Url::from_file_path(path)
-            .map_err(|()| throw(ctx, ErrorClass::TypeError, &format!("{name} has no file URL")))?;
-        let meta = module.meta()?;
-        meta.set("url", url.as_str())?;
-        meta.set("filename", name)?;
-        meta.set("dirname", path.parent().and_then(Path::to_str))?;
-        meta.set("main", self.modules.borrow().main.as_deref() == Some(name))?;
+        set_file_meta(ctx, &module, path, self.modules.borrow().main.as_deref() == Some(name))?;
         Ok(module)
     }
+}
+
+/// Give the file module `module` of `path` its `import.meta`: its `file:` URL, its `filename`, its `dirname`, and `main`.
+fn set_file_meta<'js>(ctx: &Ctx<'js>, module: &Module<'js, Declared>, path: &Path, main: bool) -> rquickjs::Result<()> {
+    let url = Url::from_file_path(path).map_err(|()| {
+        throw(
+            ctx,
+            ErrorClass::TypeError,
+            &format!("{} has no file URL", path.display()),
+        )
+    })?;
+    let meta = module.meta()?;
+    meta.set("url", url.as_str())?;
+    meta.set("filename", path.to_str())?;
+    meta.set("dirname", path.parent().and_then(Path::to_str))?;
+    meta.set("main", main)?;
+    Ok(())
+}
+
+/// Declare the module of `bytes`, a bytecode of a compiled program.
+#[expect(unsafe_code, reason = "the engine reads bytecode without checks")]
+fn load_compiled<'js>(ctx: &Ctx<'js>, bytes: &[u8]) -> rquickjs::Result<Module<'js, Declared>> {
+    // SAFETY: `Program::read` checks the stamp of the program, so a kvik of this version and this rquickjs version
+    // wrote the bytecode, and `Program::compile` wrote it in this process otherwise.
+    unsafe { Module::load(ctx.clone(), bytes) }
 }
 
 #[cfg(test)]

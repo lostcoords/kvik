@@ -6,6 +6,7 @@ async fn inspect_gives_the_text_of_deno_inspect() {
     let runtime = kvik_core::Runtime::new_with(kvik_core::Options {
         cache: Some(kvik_core::testing::folder("kvik-web-inspect-cache")),
         internal_imports: true,
+        ..kvik_core::Options::default()
     })
     .await
     .unwrap();
