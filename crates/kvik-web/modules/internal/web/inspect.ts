@@ -16,15 +16,13 @@ export interface InspectOptions {
   /** Put a comma after the last entry of a value on many lines. */
   trailingComma?: boolean;
   /** Join up to this count of inner levels on one line, or put each entry on its own line with `false`. */
-  compact?: boolean | number;
+  compact?: number | false;
   /** The most items of an array, a map, or a set. The default is 100. */
   iterableLimit?: number;
   /** Show the value of each getter. */
   getters?: boolean;
   /** The most characters of a string. The default is 10000. */
   strAbbreviateSize?: number;
-  /** The width of a line. The default is 80. */
-  breakLength?: number;
 }
 
 /** The state of one call of `inspect`. */
@@ -32,25 +30,33 @@ interface Context {
   readonly depth: number;
   readonly sorted: boolean;
   readonly trailingComma: boolean;
-  readonly compact: boolean | number;
+  readonly compact: number;
   readonly iterableLimit: number;
   readonly getters: boolean;
   readonly strAbbreviateSize: number;
-  readonly breakLength: number;
   indentationLevel: number;
   currentDepth: number;
   readonly seen: unknown[];
   readonly circular: Map<unknown, number>;
 }
 
-/** How the entries of a value join: as the properties of an object, or as the items of an array. */
-type Kind = "object" | "array" | "arrayExtras";
-
 /** The quotes of a string, in the order of their choice. */
 const QUOTES = ['"', "'", "`"];
 
 /** The shortest string that `inspect` can split at its line breaks. */
 const MIN_LINE_LENGTH = 16;
+
+/** The width of a line. */
+const BREAK_LENGTH = 80;
+
+/** The type of the primitive in each kind of box, such as `new Number(1)`. */
+const BOXED_TYPES: Readonly<Record<string, string>> = {
+  number: "Number",
+  string: "String",
+  boolean: "Boolean",
+  bigint: "BigInt",
+  symbol: "Symbol",
+};
 
 /**
  * The text of `value`, as `Deno.inspect` gives it.
@@ -64,11 +70,10 @@ export function inspect(value: unknown, options: InspectOptions = {}): string {
     depth: options.depth ?? 4,
     sorted: options.sorted ?? false,
     trailingComma: options.trailingComma ?? false,
-    compact: options.compact ?? 3,
+    compact: options.compact === false ? 0 : (options.compact ?? 3),
     iterableLimit: options.iterableLimit ?? 100,
     getters: options.getters ?? false,
     strAbbreviateSize: options.strAbbreviateSize ?? 10_000,
-    breakLength: options.breakLength ?? 80,
     indentationLevel: 0,
     currentDepth: 0,
     seen: [],
@@ -104,14 +109,15 @@ function formatValue(context: Context, value: unknown, recurseTimes: number): st
  *
  * @param context The state of the call.
  * @param value The value.
+ * @param split Let a long string go on many lines.
  * @returns The text.
  */
-function formatPrimitive(context: Context, value: unknown): string {
+function formatPrimitive(context: Context, value: unknown, split = true): string {
   switch (typeof value) {
     case "string":
-      return formatString(context, value);
+      return formatString(context, value, split);
     case "number":
-      return formatNumber(value);
+      return Object.is(value, -0) ? "-0" : String(value);
     case "bigint":
       return `${value}n`;
     case "symbol":
@@ -122,24 +128,15 @@ function formatPrimitive(context: Context, value: unknown): string {
 }
 
 /**
- * The text of a number. `-0` keeps its sign.
- *
- * @param value The number.
- * @returns The text.
- */
-function formatNumber(value: number): string {
-  return Object.is(value, -0) ? "-0" : String(value);
-}
-
-/**
  * A quoted string. A string past `strAbbreviateSize` gets cut, and a long string with line breaks gets one part on each
  * line.
  *
  * @param context The state of the call.
  * @param value The string.
+ * @param split Let a long string go on many lines.
  * @returns The text.
  */
-function formatString(context: Context, value: string): string {
+function formatString(context: Context, value: string, split: boolean): string {
   let text = value;
   let trailer = "";
   if (text.length > context.strAbbreviateSize) {
@@ -147,11 +144,7 @@ function formatString(context: Context, value: string): string {
     text = text.slice(0, context.strAbbreviateSize);
     trailer = `... ${remaining} more character${remaining > 1 ? "s" : ""}`;
   }
-  if (
-    context.compact !== true &&
-    text.length > MIN_LINE_LENGTH &&
-    text.length > context.breakLength - context.indentationLevel - 4
-  ) {
+  if (split && text.length > MIN_LINE_LENGTH && text.length > BREAK_LENGTH - context.indentationLevel - 4) {
     const parts = text.split(/(?<=\n)/);
     return parts.map(quote).join(` +\n${" ".repeat(context.indentationLevel + 2)}`) + trailer;
   }
@@ -265,11 +258,15 @@ function keysOf(value: object, skipIndexes = false): (string | symbol)[] {
 
 /** The text of a value before its entries, and the entries that its kind gives. */
 interface Shape {
-  base: string;
-  braces: [string, string];
-  kind: Kind;
+  /** The text before the opening brace. */
+  base?: string;
+  /** The opening brace, with the prefix. */
+  open: string;
+  /** The items of an array or a typed array, which close with `]` and go in columns. */
+  items?: ArrayLike<unknown>;
+  /** The keys of the properties that follow the entries. */
   keys: (string | symbol)[];
-  entries: (recurseTimes: number) => string[];
+  entries?: (depth: number) => string[];
 }
 
 /**
@@ -294,25 +291,16 @@ function formatRaw(context: Context, value: object, recurseTimes: number): strin
   const depth = recurseTimes + 1;
   context.seen.push(value);
   context.currentDepth = depth;
-  const output = shape.entries(depth);
-  for (const key of shape.keys) output.push(formatProperty(context, value, depth, key, shape.kind));
+  const output = shape.entries?.(depth) ?? [];
+  for (const key of shape.keys) output.push(formatProperty(context, value, depth, key, false));
   context.seen.pop();
 
+  const base = shape.base ?? "";
   const reference = context.circular.get(value);
-  let base = shape.base;
-  const braces: [string, string] = [...shape.braces];
-  if (reference !== undefined) {
-    if (context.compact !== true) base = base === "" ? `<ref *${reference}>` : `<ref *${reference}> ${base}`;
-    else braces[0] = `<ref *${reference}> ${braces[0]}`;
-  }
-  if (context.sorted) {
-    if (shape.kind === "object") output.sort();
-    else if (shape.keys.length > 1) {
-      const tail = output.splice(output.length - shape.keys.length).sort();
-      output.push(...tail);
-    }
-  }
-  return reduceToSingleString(context, output, base, braces, shape.kind, depth, value);
+  const marked = reference === undefined ? base : `<ref *${reference}> ${base}`.trimEnd();
+  const head = shape.items === undefined ? 0 : output.length - shape.keys.length;
+  const lines = context.sorted ? [...output.slice(0, head), ...output.slice(head).sort()] : output;
+  return reduceToSingleString(context, lines, marked, shape.open, shape.items, depth);
 }
 
 /**
@@ -332,66 +320,37 @@ function shapeOf(
   tag: string,
   recurseTimes: number,
 ): Shape | string {
-  const none = (): string[] => [];
-  if (Array.isArray(value)) {
-    const prefix = className !== "Array" || tag !== "" ? prefixOf(className, tag, "Array", `(${value.length})`) : "";
-    const keys = keysOf(value, true);
-    if (value.length === 0 && keys.length === 0) return `${prefix}[]`;
-    return {
-      base: "",
-      braces: [`${prefix}[`, "]"],
-      kind: "arrayExtras",
-      keys,
-      entries: (depth) => formatArray(context, value, depth),
-    };
-  }
-  if (value instanceof Set || value instanceof Map) {
-    const type = value instanceof Set ? "Set" : "Map";
-    const prefix = prefixOf(className, tag, type, `(${value.size})`);
-    const keys = keysOf(value);
-    if (value.size === 0 && keys.length === 0) return `${prefix}{}`;
-    return {
-      base: "",
-      braces: [`${prefix}{`, "}"],
-      kind: "object",
-      keys,
-      entries: (depth) => formatCollection(context, value, depth),
-    };
-  }
-  if (ArrayBuffer.isView(value) && !(value instanceof DataView)) {
-    const items = value as unknown as ArrayLike<number | bigint>;
-    const prefix = prefixOf(className, tag, "", `(${items.length})`);
+  const isArray = Array.isArray(value);
+  if (isArray || (ArrayBuffer.isView(value) && !(value instanceof DataView))) {
+    const items = value as ArrayLike<unknown>;
+    const plain = isArray && className === "Array" && tag === "";
+    const prefix = plain ? "" : prefixOf(className, tag, isArray ? "Array" : "", `(${items.length})`);
     const keys = keysOf(value, true);
     if (items.length === 0 && keys.length === 0) return `${prefix}[]`;
-    return {
-      base: "",
-      braces: [`${prefix}[`, "]"],
-      kind: "arrayExtras",
-      keys,
-      entries: () => formatTypedArray(context, items),
-    };
+    return { open: `${prefix}[`, items, keys, entries: (depth) => formatArray(context, items, depth) };
+  }
+  if (value instanceof Set || value instanceof Map) {
+    const prefix = prefixOf(className, tag, value instanceof Set ? "Set" : "Map", `(${value.size})`);
+    const keys = keysOf(value);
+    if (value.size === 0 && keys.length === 0) return `${prefix}{}`;
+    return { open: `${prefix}{`, keys, entries: (depth) => formatCollection(context, value, depth) };
   }
 
   let keys = keysOf(value);
-  const braces: [string, string] = ["{", "}"];
   if (className === "Object") {
-    if (tag !== "") braces[0] = `${prefixOf(className, tag, "Object")}{`;
-    if (keys.length === 0) return `${braces[0]}}`;
-    return { base: "", braces, kind: "object", keys, entries: none };
+    const open = tag === "" ? "{" : `${prefixOf(className, tag, "Object")}{`;
+    return keys.length === 0 ? `${open}}` : { open, keys };
   }
   let base = "";
+  let open = "{";
   if (typeof value === "function") {
     base = functionBase(value, className, tag);
     if (keys.length === 0) return base;
   } else if (value instanceof RegExp) {
-    base = String(value);
-    const prefix = prefixOf(className, tag, "RegExp");
-    if (prefix !== "RegExp ") base = `${prefix}${base}`;
+    base = withPrefix(String(value), className, tag, "RegExp");
     if (keys.length === 0 || recurseTimes > context.depth) return base;
   } else if (value instanceof Date) {
-    base = Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString();
-    const prefix = prefixOf(className, tag, "Date");
-    if (prefix !== "Date ") base = `${prefix}${base}`;
+    base = withPrefix(Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString(), className, tag, "Date");
     if (keys.length === 0) return base;
   } else if (value instanceof Error) {
     base = errorBase(value);
@@ -403,31 +362,47 @@ function shapeOf(
     if (keys.length === 0) return base;
   } else if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) {
     const prefix = prefixOf(className, tag, value instanceof ArrayBuffer ? "ArrayBuffer" : "SharedArrayBuffer");
-    braces[0] = `${prefix}{`;
-    keys = ["byteLength", ...keys];
-    return { base, braces, kind: "object", keys, entries: () => [formatBufferBytes(context, value)] };
+    return { open: `${prefix}{`, keys: ["byteLength", ...keys], entries: () => [formatBufferBytes(context, value)] };
   } else if (value instanceof DataView) {
-    braces[0] = `${prefixOf(className, tag, "DataView")}{`;
+    open = `${prefixOf(className, tag, "DataView")}{`;
     keys = ["byteLength", "byteOffset", "buffer", ...keys];
   } else if (value instanceof Promise) {
-    braces[0] = `${prefixOf(className, tag, "Promise")}{`;
-    return { base, braces, kind: "object", keys, entries: (depth) => [formatPromise(context, value, depth)] };
+    return {
+      open: `${prefixOf(className, tag, "Promise")}{`,
+      keys,
+      entries: (depth) => [formatPromise(context, value, depth)],
+    };
   } else if (value instanceof WeakSet || value instanceof WeakMap) {
-    braces[0] = `${prefixOf(className, tag, value instanceof WeakSet ? "WeakSet" : "WeakMap")}{`;
-    return { base, braces, kind: "object", keys, entries: () => ["<items unknown>"] };
+    const prefix = prefixOf(className, tag, value instanceof WeakSet ? "WeakSet" : "WeakMap");
+    return { open: `${prefix}{`, keys, entries: () => ["<items unknown>"] };
   } else if (isBoxed(value)) {
     const primitive: unknown = value.valueOf();
     if (typeof primitive === "string") keys = keys.slice(primitive.length);
-    const type = boxedType(primitive);
-    base = `[${type}${type === className ? "" : className === null ? " (null prototype)" : ` (${className})`}: ${formatPrimitive({ ...context, compact: true }, primitive)}]`;
+    const type = BOXED_TYPES[typeof primitive];
+    const owner = type === className ? "" : className === null ? " (null prototype)" : ` (${className})`;
+    base = `[${type}${owner}: ${formatPrimitive(context, primitive, false)}]`;
     if (tag !== "" && tag !== className) base += ` [${tag}]`;
     if (keys.length === 0) return base;
   } else {
     const style = styleOf(value, className, tag);
     if (keys.length === 0) return `${style}{}`;
-    braces[0] = `${style}{`;
+    open = `${style}{`;
   }
-  return { base, braces, kind: "object", keys, entries: none };
+  return { base, open, keys };
+}
+
+/**
+ * `text` of a value of the type `type`, with the prefix of its constructor and its tag when they are not the usual ones.
+ *
+ * @param text The text.
+ * @param className The name of its constructor, or `null`.
+ * @param tag Its tag, or `""`.
+ * @param type The type, such as `Date`.
+ * @returns The text with its prefix.
+ */
+function withPrefix(text: string, className: string | null, tag: string, type: string): string {
+  const prefix = prefixOf(className, tag, type);
+  return prefix === `${type} ` ? text : `${prefix}${text}`;
 }
 
 /**
@@ -453,7 +428,7 @@ function styleOf(value: object, className: string | null, tag: string): string {
  * @param value The object.
  * @returns Whether it is one.
  */
-function isBoxed(value: object): value is { valueOf: () => unknown } {
+function isBoxed(value: object): boolean {
   return (
     value instanceof Number ||
     value instanceof String ||
@@ -461,27 +436,6 @@ function isBoxed(value: object): value is { valueOf: () => unknown } {
     value instanceof BigInt ||
     value instanceof Symbol
   );
-}
-
-/**
- * The type of a boxed primitive.
- *
- * @param primitive The primitive in the box.
- * @returns The name of its type.
- */
-function boxedType(primitive: unknown): string {
-  switch (typeof primitive) {
-    case "number":
-      return "Number";
-    case "string":
-      return "String";
-    case "boolean":
-      return "Boolean";
-    case "bigint":
-      return "BigInt";
-    default:
-      return "Symbol";
-  }
 }
 
 /**
@@ -525,19 +479,19 @@ function errorBase(error: Error): string {
 }
 
 /**
- * The items of an array, with the holes as `<n empty items>`, up to `iterableLimit`.
+ * The items of an array or a typed array, with the holes as `<n empty items>`, up to `iterableLimit`.
  *
  * @param context The state of the call.
  * @param value The array.
  * @param depth The depth of the items.
  * @returns The texts of the items.
  */
-function formatArray(context: Context, value: readonly unknown[], depth: number): string[] {
+function formatArray(context: Context, value: ArrayLike<unknown>, depth: number): string[] {
   const output: string[] = [];
   let index = 0;
   while (index < value.length && output.length < context.iterableLimit) {
     if (Object.hasOwn(value, index)) {
-      output.push(formatProperty(context, value, depth, String(index), "array"));
+      output.push(formatProperty(context, value, depth, String(index), true));
       index += 1;
       continue;
     }
@@ -562,33 +516,16 @@ function formatArray(context: Context, value: readonly unknown[], depth: number)
 function formatCollection(context: Context, value: Set<unknown> | Map<unknown, unknown>, depth: number): string[] {
   context.indentationLevel += 2;
   const output: string[] = [];
-  for (const entry of value instanceof Set ? value : value.entries()) {
+  for (const [key, item] of value.entries()) {
     if (output.length === context.iterableLimit) break;
     output.push(
-      value instanceof Set
-        ? formatValue(context, entry, depth)
-        : `${formatValue(context, (entry as [unknown, unknown])[0], depth)} => ${formatValue(context, (entry as [unknown, unknown])[1], depth)}`,
+      value instanceof Map
+        ? `${formatValue(context, key, depth)} => ${formatValue(context, item, depth)}`
+        : formatValue(context, key, depth),
     );
   }
   if (value.size > output.length) output.push(moreItems(value.size - output.length));
   context.indentationLevel -= 2;
-  return output;
-}
-
-/**
- * The numbers of a typed array, up to `iterableLimit`.
- *
- * @param context The state of the call.
- * @param items The typed array.
- * @returns The texts of the numbers.
- */
-function formatTypedArray(context: Context, items: ArrayLike<number | bigint>): string[] {
-  const count = Math.min(context.iterableLimit, items.length);
-  const output = Array.from({ length: count }, (_, index) => {
-    const item = items[index];
-    return typeof item === "bigint" ? `${item}n` : formatNumber(Number(item));
-  });
-  if (items.length > count) output.push(moreItems(items.length - count));
   return output;
 }
 
@@ -642,35 +579,32 @@ function moreItems(remaining: number): string {
  * @param value The object.
  * @param depth The depth of the property.
  * @param key The key.
- * @param kind How the entries of the object join.
+ * @param item Whether it is an item of an array, which shows without its key.
  * @returns The text.
  */
-function formatProperty(context: Context, value: object, depth: number, key: string | symbol, kind: Kind): string {
+function formatProperty(context: Context, value: object, depth: number, key: string | symbol, item: boolean): string {
   const descriptor = Object.getOwnPropertyDescriptor(value, key) ?? {
     value: Reflect.get(value, key),
     enumerable: true,
   };
-  let separator = " ";
   let text: string;
   if (descriptor.value !== undefined) {
-    const step = context.compact !== true || kind !== "object" ? 2 : 3;
-    context.indentationLevel += step;
+    context.indentationLevel += 2;
     text = formatValue(context, descriptor.value, depth);
-    if (step === 3 && context.breakLength < text.length) separator = `\n${" ".repeat(context.indentationLevel)}`;
-    context.indentationLevel -= step;
+    context.indentationLevel -= 2;
   } else if (descriptor.get !== undefined) {
     const label = descriptor.set === undefined ? "Getter" : "Getter/Setter";
     text = context.getters ? formatGetter(context, value, descriptor.get, label, depth) : `[${label}]`;
   } else {
     text = descriptor.set === undefined ? "undefined" : "[Setter]";
   }
-  if (kind === "array") return text;
+  if (item) return text;
 
   let name: string;
   if (typeof key === "symbol") name = escapeSequences(key.toString().replace(/['\\]/g, "\\$&"));
   else if (key === "__proto__") name = "['__proto__']";
   else name = /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? key : quote(key);
-  return `${descriptor.enumerable === false ? `[${name}]` : name}:${separator}${text}`;
+  return `${descriptor.enumerable === false ? `[${name}]` : name}: ${text}`;
 }
 
 /**
@@ -703,20 +637,19 @@ function formatGetter(context: Context, value: object, getter: () => unknown, la
 /**
  * Whether `output` fits on one line from the column `start`.
  *
- * @param context The state of the call.
  * @param output The texts of the entries.
  * @param start The column of the first entry.
  * @param base The text before the entries.
  * @returns Whether it fits.
  */
-function isBelowBreakLength(context: Context, output: readonly string[], start: number, base: string): boolean {
+function isBelowBreakLength(output: readonly string[], start: number, base: string): boolean {
   let total = output.length + start;
-  if (total + output.length > context.breakLength) return false;
+  if (total + output.length > BREAK_LENGTH) return false;
   for (const entry of output) {
     total += entry.length;
-    if (total > context.breakLength) return false;
+    if (total > BREAK_LENGTH) return false;
   }
-  return base === "" || !base.includes("\n");
+  return !base.includes("\n");
 }
 
 /**
@@ -724,46 +657,36 @@ function isBelowBreakLength(context: Context, output: readonly string[], start: 
  *
  * @param context The state of the call.
  * @param output The texts of the entries.
- * @param base The text before the braces.
- * @param braces The opening and the closing brace.
- * @param kind How the entries join.
+ * @param base The text before the opening brace.
+ * @param open The opening brace, with its prefix.
+ * @param items The items of an array, whose long list goes in columns.
  * @param depth The depth of the entries.
- * @param value The value, whose number items align on the right in columns.
  * @returns The text.
  */
 function reduceToSingleString(
   context: Context,
   output: string[],
   base: string,
-  braces: [string, string],
-  kind: Kind,
+  open: string,
+  items: ArrayLike<unknown> | undefined,
   depth: number,
-  value: object,
 ): string {
+  const close = items === undefined ? "}" : "]";
   const basePart = base === "" ? "" : `${base} `;
-  if (context.compact !== true) {
-    if (typeof context.compact === "number" && context.compact >= 1) {
-      const entries = output.length;
-      const lines = kind === "arrayExtras" && entries > 6 ? groupArrayElements(context, output, value) : output;
-      if (context.currentDepth - depth < context.compact && entries === lines.length) {
-        const start = lines.length + context.indentationLevel + braces[0].length + base.length + 10;
-        if (isBelowBreakLength(context, lines, start, base)) {
-          const joined = lines.join(", ");
-          if (!joined.includes("\n")) return `${basePart}${braces[0]} ${joined} ${braces[1]}`;
-        }
+  let lines = output;
+  if (context.compact >= 1) {
+    if (items !== undefined && output.length > 6) lines = groupArrayElements(context, output, items);
+    if (context.currentDepth - depth < context.compact && output.length === lines.length) {
+      const start = lines.length + context.indentationLevel + open.length + base.length + 10;
+      if (isBelowBreakLength(lines, start, base)) {
+        const joined = lines.join(", ");
+        if (!joined.includes("\n")) return `${basePart}${open} ${joined} ${close}`;
       }
-      output = lines;
     }
-    const indentation = `\n${" ".repeat(context.indentationLevel)}`;
-    const trailing = context.trailingComma ? "," : "";
-    return `${basePart}${braces[0]}${indentation}  ${output.join(`,${indentation}  `)}${trailing}${indentation}${braces[1]}`;
   }
-  if (isBelowBreakLength(context, output, 0, base)) {
-    return `${braces[0]}${base === "" ? "" : ` ${base}`} ${output.join(", ")} ${braces[1]}`;
-  }
-  const indentation = " ".repeat(context.indentationLevel);
-  const start = base === "" && braces[0].length === 1 ? " " : `${base === "" ? "" : ` ${base}`}\n${indentation}  `;
-  return `${braces[0]}${start}${output.join(`,\n${indentation}  `)} ${braces[1]}`;
+  const indentation = `\n${" ".repeat(context.indentationLevel)}`;
+  const trailing = context.trailingComma ? "," : "";
+  return `${basePart}${open}${indentation}  ${lines.join(`,${indentation}  `)}${trailing}${indentation}${close}`;
 }
 
 /**
@@ -771,57 +694,46 @@ function reduceToSingleString(
  *
  * @param context The state of the call.
  * @param output The texts of the items.
- * @param value The array. Its items align on the right when each one is a number or a bigint.
+ * @param items The items. They align on the right when each one is a number or a bigint.
  * @returns The lines of the columns, or `output` when the items are too long.
  */
-function groupArrayElements(context: Context, output: readonly string[], value: object): string[] {
-  let totalLength = 0;
-  let maxLength = 0;
-  const outputLength = output.length > context.iterableLimit ? output.length - 1 : output.length;
+function groupArrayElements(context: Context, output: string[], items: ArrayLike<unknown>): string[] {
   const separatorSpace = 2;
-  const lengths: number[] = [];
-  for (const entry of output.slice(0, outputLength)) {
-    lengths.push(entry.length);
-    totalLength += entry.length + separatorSpace;
-    maxLength = Math.max(maxLength, entry.length);
-  }
+  const count = output.length > context.iterableLimit ? output.length - 1 : output.length;
+  const entries = output.slice(0, count);
+  const lengths = entries.map((entry) => entry.length);
+  const totalLength = lengths.reduce((total, length) => total + length + separatorSpace, 0);
+  const maxLength = lengths.reduce((most, length) => Math.max(most, length), 0);
   const actualMax = maxLength + separatorSpace;
-  if (actualMax * 3 + context.indentationLevel >= context.breakLength) return [...output];
-  if (!(totalLength / actualMax > 5 || maxLength <= 6)) return [...output];
+  if (actualMax * 3 + context.indentationLevel >= BREAK_LENGTH) return output;
+  if (totalLength / actualMax <= 5 && maxLength > 6) return output;
 
   const averageBias = Math.sqrt(actualMax - totalLength / output.length);
   const biasedMax = Math.max(actualMax - 3 - averageBias, 1);
-  const compact = typeof context.compact === "number" ? context.compact : 0;
   const columns = Math.min(
-    Math.round(Math.sqrt(2.5 * biasedMax * outputLength) / biasedMax),
-    Math.floor((context.breakLength - context.indentationLevel) / actualMax),
-    compact * 4,
+    Math.round(Math.sqrt(2.5 * biasedMax * count) / biasedMax),
+    Math.floor((BREAK_LENGTH - context.indentationLevel) / actualMax),
+    context.compact * 4,
     15,
   );
-  if (columns <= 1) return [...output];
+  if (columns <= 1) return output;
 
-  const maxLineLength: number[] = [];
-  for (let column = 0; column < columns; column += 1) {
-    let lineLength = 0;
-    for (let index = column; index < outputLength; index += columns)
-      lineLength = Math.max(lineLength, lengths[index] ?? 0);
-    maxLineLength.push(lineLength + separatorSpace);
-  }
-  const items = ArrayBuffer.isView(value) ? Array.from(value as unknown as ArrayLike<unknown>) : (value as unknown[]);
-  const numeric = items.every((item) => typeof item === "number" || typeof item === "bigint");
-  const lines: string[] = [];
-  for (let start = 0; start < outputLength; start += columns) {
-    const end = Math.min(start + columns, outputLength);
-    let line = "";
-    for (let index = start; index < end - 1; index += 1) {
-      const cell = `${output[index]}, `;
-      const width = maxLineLength[index - start] ?? 0;
-      line += numeric ? cell.padStart(width) : cell.padEnd(width);
-    }
-    const last = output[end - 1] ?? "";
-    line += numeric ? last.padStart((maxLineLength[end - 1 - start] ?? 0) - separatorSpace) : last;
-    lines.push(line);
-  }
-  if (output.length > outputLength) lines.push(output[outputLength] ?? "");
+  const rows: string[][] = [];
+  for (let start = 0; start < count; start += columns) rows.push(entries.slice(start, start + columns));
+  const widths = Array.from(
+    { length: columns },
+    (_, column) => rows.reduce((most, row) => Math.max(most, row[column]?.length ?? 0), 0) + separatorSpace,
+  );
+  const numeric = Array.prototype.every.call(items, (item) => typeof item === "number" || typeof item === "bigint");
+  const lines = rows.map((row) =>
+    row
+      .map((entry, column) => {
+        const width = widths[column] ?? 0;
+        if (column < row.length - 1) return numeric ? `${entry}, `.padStart(width) : `${entry}, `.padEnd(width);
+        return numeric ? entry.padStart(width - separatorSpace) : entry;
+      })
+      .join(""),
+  );
+  if (output.length > count) lines.push(output[count] ?? "");
   return lines;
 }
