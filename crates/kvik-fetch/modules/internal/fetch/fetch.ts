@@ -17,7 +17,7 @@ interface BodyState {
   readonly stream: ReadableStream<Uint8Array> | null;
   /** The bytes of a body from a string, bytes, or a `URLSearchParams`, or `null` for a stream body. */
   readonly bytes: Uint8Array | null;
-  /** A new `Request` took the body, so the body is used. */
+  /** A new `Request` took the body. */
   taken: boolean;
 }
 
@@ -52,13 +52,11 @@ function extractBody(init: unknown, forRequest: boolean): ExtractedBody {
     if (init.locked || isDisturbed(init)) throw new TypeError("the body stream is locked or disturbed");
     return { body: { stream: init as ReadableStream<Uint8Array>, bytes: null, taken: false }, contentType: null };
   }
-  // The body takes the pairs of the object, so a subclass that changes `toString` has no effect.
   const query = queryOf(init);
   if (query !== undefined) {
     return byteBody(new TextEncoder().encode(query), "application/x-www-form-urlencoded;charset=UTF-8");
   }
   if (ArrayBuffer.isView(init) || init instanceof ArrayBuffer || init instanceof SharedArrayBuffer) {
-    // The body keeps a copy, so a later change of the buffer does not change the body.
     return byteBody(new Uint8Array(bytesOf(init, "the body")), null);
   }
   return byteBody(new TextEncoder().encode(usvString(init)), "text/plain;charset=UTF-8");
@@ -164,14 +162,12 @@ function redirectOf(value: unknown): Redirect {
 
 export class Request {
   constructor(inputValue: string | URL | Request, initValue?: RequestInit) {
-    // Web IDL converts the arguments before the steps: the input, then the members of the init in the order of
-    // their names.
+    // External: Web IDL converts the input first, then the members of the init in the order of their names.
     const base = requests.get(inputValue as Request);
     const input = base === undefined ? usvString(inputValue) : undefined;
     const init = dictionary(initValue, "the request init");
     const initBody = init.body;
     const extracted = initBody === undefined || initBody === null ? undefined : extractBody(initBody, true);
-    // A `Headers` gives its header list as it is, without the combined values of its iteration.
     const initHeaders =
       init.headers === undefined
         ? undefined
@@ -205,12 +201,10 @@ export class Request {
       body = extracted.body;
     } else if (baseBody !== undefined && baseBody.bytes !== null) {
       if (bodyUsed(baseBody) || baseBody.stream?.locked === true) throw new TypeError("the body is used or locked");
-      // The new request takes the body, so the body of the input is used.
       baseBody.taken = true;
       body = byteBody(baseBody.bytes, null).body;
     } else body = noBody();
 
-    // The signal of a request follows the signal of the init or of the input.
     const signal = parent === undefined ? new AbortController().signal : AbortSignal.any([parent]);
     requests.set(this, { method, url, headers, redirect, signal, body });
   }
@@ -275,7 +269,6 @@ function responseOf(state: ResponseState): Response {
 
 /** The state of a `Response` of `body` and `init`, as the constructor and `Response.json` make it. */
 function initialize(body: ExtractedBody | null, init: unknown): ResponseState {
-  // Web IDL reads the members of a dictionary in the order of their names.
   const fields = dictionary(init, "the response init");
   const headers = fields.headers === undefined ? new Headers() : new Headers(fields.headers);
   const status = fields.status === undefined ? 200 : Number(fields.status);
@@ -378,17 +371,16 @@ interface BodyWork {
   stopRead: (() => void) | undefined;
 }
 
-/** Remove the abort step of a body that the collector freed, so a long-lived signal keeps no step of it. */
+/** Remove the abort step of a body that the collector freed. */
 const freedBodies = new FinalizationRegistry<() => void>((remove) => remove());
 
 /**
- * The stream of a fetched body. Each read pulls one chunk from the connection, so nothing waits in a queue. An abort of
+ * The stream of a fetched body. Each read pulls one chunk from the connection. An abort of
  * `signal` stops the read, closes the body, and errors the stream with the reason. A cancel stops the read and closes
  * the body.
  */
 function bodyStream(native: HttpBody, signal: AbortSignal): ReadableStream<Uint8Array> {
   const work: BodyWork = { native, controller: undefined, stopRead: undefined };
-  // The step holds the body weakly, so a signal that outlives an unread response does not keep its connection.
   const weak = new WeakRef(work);
   const remove = addAbortStep(signal, () => {
     const held = weak.deref();
@@ -397,7 +389,7 @@ function bodyStream(native: HttpBody, signal: AbortSignal): ReadableStream<Uint8
     httpClose(held.native);
     held.controller?.error(signal.reason);
   });
-  // QuickJS keeps an unregister token alive, so the token is its own object and not the body.
+  // External: QuickJS keeps an unregister token alive, so the token is its own object and not the body.
   const token = {};
   freedBodies.register(work, remove, token);
   const end = (): void => {
@@ -445,7 +437,6 @@ function fetchedResponse(
   redirected: boolean,
   signal: AbortSignal,
 ): Response {
-  // A response to `HEAD` and a response with a null body status have no body.
   const empty = method === "HEAD" || NULL_BODY_STATUSES.includes(head.status);
   if (empty) httpClose(head.body);
   return responseOf({
@@ -469,13 +460,11 @@ export async function fetch(input: RequestInfo | URL, init?: RequestInit): Promi
   let headers = headerList(state.headers).map(([name, value]): [string, string] => [name, value]);
   let body = state.body.bytes ?? new Uint8Array(0);
   if (!state.headers.has("accept")) headers.push(["accept", "*/*"]);
-  // The runtime decodes no content encoding, so it asks for none.
   if (!state.headers.has("accept-encoding")) headers.push(["accept-encoding", "identity"]);
   let redirected = false;
   for (let redirects = 0; ; redirects++) {
     let head: HttpHead;
     try {
-      // The client sends the path and the query, so the fragment never leaves.
       head = await underSignal(signal, () => httpSend(method, url, headers, body));
     } catch (error) {
       throw requestFailure(signal, error);
@@ -499,8 +488,6 @@ export async function fetch(input: RequestInfo | URL, init?: RequestInit): Promi
     if (next === null || (next.protocol !== "http:" && next.protocol !== "https:")) {
       throw networkError(`the redirect location '${location}' is not an http or https URL`, "redirect");
     }
-    // A 303 changes each method except GET and HEAD to GET. A 301 or a 302 changes POST to GET. Each change drops the
-    // body.
     if (
       (head.status === 303 && method !== "GET" && method !== "HEAD") ||
       ((head.status === 301 || head.status === 302) && method === "POST")
@@ -509,7 +496,6 @@ export async function fetch(input: RequestInfo | URL, init?: RequestInit): Promi
       body = new Uint8Array(0);
       headers = headers.filter((pair) => !BODY_HEADERS.includes(pair[0].toLowerCase()));
     }
-    // A redirect to another origin drops the `authorization` header.
     if (new URL(url).origin !== next.origin) {
       headers = headers.filter((pair) => pair[0].toLowerCase() !== "authorization");
     }

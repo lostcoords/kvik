@@ -75,7 +75,6 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
         "httpRead",
         Function::new(ctx.clone(), |ctx: Ctx<'js>, body: Class<'js, HttpBody>| {
             Operation::start(&ctx, move |ctx, stop| async move {
-                // The read holds the body across the wait, so no borrow of the class lives across it.
                 let taken = body.borrow().body.borrow_mut().take();
                 let Some(mut inner) = taken else {
                     return Ok(None);

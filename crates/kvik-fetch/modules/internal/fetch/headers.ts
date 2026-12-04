@@ -82,7 +82,6 @@ export class Headers {
     if ((typeof init !== "object" && typeof init !== "function") || init === null) {
       throw new TypeError("the headers init is not an object");
     }
-    // A `Headers` init is an iterable too, so its pairs come in lower case and combined, as the standard says.
     for (const [name, value] of pairsOf(init, (value) => `${value as string}`)) {
       appendHeader(state.list, headerNameOf(name), headerValueOf(value));
     }
@@ -138,7 +137,6 @@ export class Headers {
       state.list.push([name, value]);
       return;
     }
-    // The first header keeps the case of its name.
     state.list[first] = [pair[0], value];
     state.list = state.list.filter((pair, index) => index <= first || pair[0].toLowerCase() !== lower);
   }

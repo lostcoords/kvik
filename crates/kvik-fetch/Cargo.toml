@@ -16,12 +16,10 @@ tokio = { workspace = true, features = ["macros"] }
 
 [dev-dependencies]
 kvik-core = { workspace = true, features = ["testing"] }
-# The modules of fetch build on the web globals.
 kvik-web.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [build-dependencies]
-# build.rs strips and compiles the built-in modules with the stripper of the runtime.
 kvik-build.workspace = true
 
 [lints]

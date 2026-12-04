@@ -2,7 +2,6 @@
 //! native module `kvik:internal/fetch/native` and the modules `kvik:internal/fetch/*`. A host adds them to a runtime
 //! with [`install`].
 
-// `MODULES`: the built-in modules that `build.rs` baked from `modules/`.
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }
@@ -25,8 +24,7 @@ const EXTENSION: Extension = Extension {
     globals: Some("kvik:internal/fetch/globals"),
 };
 
-/// Add the globals of `fetch` to `runtime`, before the first script. `fetch` sends each request with `client`, so a host
-/// shares its own client and its user agent.
+/// Add the globals of `fetch` to `runtime`, before the first script. `fetch` sends each request with `client`.
 ///
 /// # Errors
 ///

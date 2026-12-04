@@ -1,5 +1,3 @@
-// The globals of the Fetch Standard that crates/kvik-fetch/modules/internal/fetch/globals.ts installs.
-
 /** The headers of a new `Headers`: a `Headers`, pairs of a name and a value, or a record of names and values. */
 type HeadersInit = Headers | Iterable<Iterable<string>> | Record<string, string>;
 
