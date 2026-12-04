@@ -169,7 +169,7 @@ fn add_connections<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Resul
     Ok(())
 }
 
-/// Add `netListen`, `netAccept`, `netUnlisten`, and `testSocketPath`.
+/// Add `netListen`, `netAccept`, and `netUnlisten`.
 fn add_listeners<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
     object.set(
         "netListen",

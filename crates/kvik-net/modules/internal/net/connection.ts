@@ -1,6 +1,7 @@
 /** The connections and the listener of `kvik:net`, with the close rules of Deno. */
 
-import { BadResource, osError } from "kvik:internal/errors";
+import { BadResource } from "kvik:errors";
+import { osError } from "kvik:internal/errors";
 import {
   type NetConnection,
   type NetListener,
@@ -24,7 +25,8 @@ export class Connection implements UnixConn {
   readonly #native: NetConnection;
   /** The last write in the order of the calls. */
   #writing: Promise<unknown> = Promise.resolve();
-  #controller: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>> | undefined;
+  /** The controller of `readable`, which the constructor sets because `start` runs in the `ReadableStream` constructor. */
+  #controller!: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>;
   #closed = false;
 
   constructor(native: NetConnection) {
@@ -69,7 +71,7 @@ export class Connection implements UnixConn {
   close(): void {
     if (this.#closed) throw badResource();
     this.#release();
-    this.#controller?.error(new BadResource("The stream's underlying resource was closed or consumed"));
+    this.#controller.error(new BadResource("The stream's underlying resource was closed or consumed"));
   }
 
   [Symbol.dispose](): void {
