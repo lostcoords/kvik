@@ -199,7 +199,7 @@ fn add_live<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
 
 /// Draw the image `id` in `area` of the next frame of `display`. The first draw of an image starts its decode, and the
 /// frame after the decode shows it. A live image shows its next frame when it has one.
-fn draw(display: &Arc<Display>, id: u32, area: &Area) {
+pub(super) fn draw(display: &Arc<Display>, id: u32, area: &Area) {
     let mut images = lock(&display.images);
     let Some(image) = images.get_mut(&id) else {
         return;

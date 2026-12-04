@@ -3,7 +3,7 @@
 import { startCore } from "kvik:internal/tui/boot";
 import { DEFAULT_THEME } from "kvik:internal/tui/default-theme";
 import { TextEditor } from "kvik:internal/tui/editor";
-import { box, column, paint, row, spacer, text } from "kvik:internal/tui/elements";
+import { box, column, image, paint, row, spacer, text } from "kvik:internal/tui/elements";
 import { fuzzyMatch } from "kvik:internal/tui/fuzzy";
 import { parseKeys, strokeOf } from "kvik:internal/tui/keys";
 import { stack } from "kvik:internal/tui/layout";
@@ -23,6 +23,7 @@ export {
   fit,
   fuzzyMatch,
   graphemes,
+  image,
   Markdown,
   measure,
   Picker,

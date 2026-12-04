@@ -1468,3 +1468,39 @@ async fn render_gives_equal_styles_one_cell_and_different_styles_their_own() {
         "{text:?}"
     );
 }
+
+#[tokio::test(flavor = "local")]
+async fn an_image_element_draws_its_bitmap_in_the_rows_of_its_aspect() {
+    let folder = folder("an_image_element_draws_its_bitmap_in_the_rows_of_its_aspect");
+    let output = Output::default();
+    let (display, _requests) =
+        Display::new(Size { columns: 20, rows: 4 }, Box::new(output.clone()), TRUECOLOR).unwrap();
+    let (faults, mut reports) = mpsc::unbounded_channel();
+    let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), faults).await;
+    evaluate::<()>(
+        &runtime,
+        &format!(
+            "const {{ Terminal, column, image, text }} = await import('kvik:tui');
+             const terminal = await Terminal.open({{
+               onDraw: (screen) => screen.render(column([image(globalThis.bitmap, {{ width: 4 }}), text('below')])),
+             }});
+             globalThis.bitmap = await terminal.createImageBitmap(Uint8Array.from([{PNG}]));
+             terminal.requestFrame();"
+        ),
+    )
+    .await
+    .unwrap();
+    tui.show(None);
+    output.until("▀", 2).await;
+
+    let written = output.text(&display);
+    assert!(reports.try_recv().is_err(), "the render reported a fault");
+    assert!(
+        written.contains("\x1b[1;1H\x1b[0;38;2;255;0;0;48;2;0;0;255m▀▀▀▀\x1b[0m"),
+        "{written:?}"
+    );
+    assert!(
+        written.contains("\x1b[2;1Hbelow"),
+        "the text is not on the row below the image: {written:?}"
+    );
+}

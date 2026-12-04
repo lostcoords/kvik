@@ -8,6 +8,9 @@ import type {
   BoxOptions,
   Element,
   ElementSizing,
+  ImageBitmap,
+  ImageElement,
+  LiveImage,
   PaintElement,
   StackElement,
   StackOptions,
@@ -37,4 +40,8 @@ export function spacer(options: ElementSizing = {}): Element {
 
 export function paint(draw: PaintElement["draw"], options: ElementSizing = {}): PaintElement {
   return { kind: "paint", draw, ...options };
+}
+
+export function image(bitmap: ImageBitmap | LiveImage, options: ElementSizing = {}): ImageElement {
+  return { kind: "image", image: bitmap, ...options };
 }

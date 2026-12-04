@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use kvik_term::{Screen, Style, graphemes};
 use rquickjs::{Ctx, Function, Object, Value};
@@ -77,6 +78,20 @@ enum Node {
         index: usize,
         sizing: Sizing,
     },
+    /// An image of the terminal: its id, or `None` after a close, its size in pixels, and the pixels of a cell.
+    Picture {
+        id: Option<u32>,
+        pixels: (u32, u32),
+        cell: (u32, u32),
+        sizing: Sizing,
+    },
+}
+
+/// What the draw of a tree leaves for after the grid: the rect of each paint element, and each image with its rect.
+#[derive(Debug, Default)]
+struct Drawn {
+    canvases: Vec<Area>,
+    images: Vec<(u32, Area)>,
 }
 
 /// A rect of cells on the screen.
@@ -124,6 +139,8 @@ struct Reader<'js> {
     resolve: Function<'js>,
     resolved: HashMap<(StyleKey, StyleKey), Style>,
     draws: Vec<Value<'js>>,
+    /// The pixels of a cell: width, then height.
+    cell: (u32, u32),
 }
 
 impl<'js> Reader<'js> {
@@ -215,6 +232,19 @@ impl<'js> Reader<'js> {
                 }
             }
             "spacer" => Node::Spacer { sizing },
+            "image" => {
+                let image: Object<'js> = object.get("image")?;
+                let side = |name: &str| -> rquickjs::Result<u32> { Ok(cells(image.get(name)?).map_or(0, u32::from)) };
+                Node::Picture {
+                    id: image
+                        .get::<_, Option<f64>>("id")?
+                        .and_then(|id| cells(Some(id)))
+                        .map(u32::from),
+                    pixels: (side("width")?, side("height")?),
+                    cell: self.cell,
+                    sizing,
+                }
+            }
             "paint" => {
                 self.draws.push(object.get("draw")?);
                 Node::Paint {
@@ -348,7 +378,8 @@ impl Node {
             | Self::Stack { sizing, .. }
             | Self::Frame { sizing, .. }
             | Self::Spacer { sizing }
-            | Self::Paint { sizing, .. } => *sizing,
+            | Self::Paint { sizing, .. }
+            | Self::Picture { sizing, .. } => *sizing,
         }
     }
 
@@ -368,7 +399,9 @@ impl Node {
                 ..
             } => {
                 let inner = cross.saturating_sub(2 * padding);
-                let sizes = children.iter().map(|child| child.size(axis, inner, 0));
+                let sizes = children
+                    .iter()
+                    .map(|child| child.size(axis, child.across(axis, inner), 0));
                 let content = if *own == axis {
                     let gaps = gap.saturating_mul(count(children.len().saturating_sub(1)));
                     sizes.fold(gaps, u16::saturating_add)
@@ -383,10 +416,27 @@ impl Node {
                 let edge = 2 * (u16::from(border.is_some()) + padding);
                 child
                     .as_ref()
-                    .map_or(0, |child| child.size(axis, cross.saturating_sub(edge), 0))
+                    .map_or(0, |child| {
+                        let inner = cross.saturating_sub(edge);
+                        child.size(axis, child.across(axis, inner), 0)
+                    })
                     .saturating_add(edge)
             }
             Self::Spacer { .. } | Self::Paint { .. } => 0,
+            Self::Picture {
+                pixels: (width, height),
+                cell: (cell_width, cell_height),
+                ..
+            } => {
+                if *width == 0 || *height == 0 {
+                    return 0;
+                }
+                let (along, across, other) = match axis {
+                    Axis::Vertical => (cell_width * height, width * cell_height, u32::from(cross)),
+                    Axis::Horizontal => (cell_height * width, height * cell_width, u32::from(cross)),
+                };
+                count(usize::try_from((other * along).div_ceil(across).max(1)).unwrap_or(usize::MAX))
+            }
         }
     }
 
@@ -406,8 +456,24 @@ impl Node {
         }
     }
 
-    /// Draw the element in `area` of `screen`. A canvas element keeps its area in `canvases`.
-    fn draw(&self, screen: &mut Screen, canvases: &mut [Area], area: Area) {
+    /// The cells on the axis across `axis`: the width or the height on that axis, cut to `cross`, else `cross`, as a
+    /// child with no size fills its parent on that axis.
+    fn across(&self, axis: Axis, cross: u16) -> u16 {
+        let sizing = self.sizing();
+        let fixed = if axis == Axis::Vertical {
+            sizing.width
+        } else {
+            sizing.height
+        };
+        match fixed {
+            Some(Dimension::Cells(cells)) => cells.min(cross),
+            Some(Dimension::Percent(percent)) => count(usize::from(cross) * usize::from(percent) / 100),
+            None => cross,
+        }
+    }
+
+    /// Draw the element in `area` of `screen`. A paint element and an image keep their areas in `drawn`.
+    fn draw(&self, screen: &mut Screen, drawn: &mut Drawn, area: Area) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -426,7 +492,7 @@ impl Node {
                 gap,
                 padding,
                 ..
-            } => draw_stack(screen, canvases, area, *axis, children, *gap, *padding),
+            } => draw_stack(screen, drawn, area, *axis, children, *gap, *padding),
             Self::Frame {
                 child,
                 title,
@@ -439,19 +505,28 @@ impl Node {
                 draw_frame(screen, area, title.as_deref(), border.as_ref(), *style, *title_style);
                 if let Some(child) = child {
                     let edge = u16::from(border.is_some()) + padding;
+                    let (width, height) = (
+                        area.width.saturating_sub(2 * edge),
+                        area.height.saturating_sub(2 * edge),
+                    );
                     let inner = Area {
                         column: area.column + edge,
                         row: area.row + edge,
-                        width: area.width.saturating_sub(2 * edge),
-                        height: area.height.saturating_sub(2 * edge),
+                        width: child.across(Axis::Vertical, width),
+                        height: child.across(Axis::Horizontal, height),
                     };
-                    child.draw(screen, canvases, inner);
+                    child.draw(screen, drawn, inner);
                 }
             }
             Self::Spacer { .. } => {}
             Self::Paint { index, .. } => {
-                if let Some(slot) = canvases.get_mut(*index) {
+                if let Some(slot) = drawn.canvases.get_mut(*index) {
                     *slot = area;
+                }
+            }
+            Self::Picture { id, .. } => {
+                if let Some(id) = id {
+                    drawn.images.push((*id, area));
                 }
             }
         }
@@ -479,7 +554,7 @@ fn draw_text(screen: &mut Screen, area: Area, content: &str, wrap: bool, scroll:
 
 fn draw_stack(
     screen: &mut Screen,
-    canvases: &mut [Area],
+    drawn: &mut Drawn,
     area: Area,
     axis: Axis,
     children: &[Node],
@@ -503,7 +578,7 @@ fn draw_stack(
             if child.sizing().grow > 0 {
                 0
             } else {
-                child.size(axis, cross, length)
+                child.size(axis, child.across(axis, cross), length)
             }
         })
         .collect();
@@ -534,19 +609,22 @@ fn draw_stack(
     };
     for (child, size) in children.iter().zip(sizes) {
         let size = size.min(end.saturating_sub(at));
+        let across = child.across(axis, cross);
         let part = match axis {
             Axis::Vertical => Area {
                 row: at,
                 height: size,
+                width: across,
                 ..inner
             },
             Axis::Horizontal => Area {
                 column: at,
                 width: size,
+                height: across,
                 ..inner
             },
         };
-        child.draw(screen, canvases, part);
+        child.draw(screen, drawn, part);
         at = at.saturating_add(size).saturating_add(gap);
         if at >= end {
             break;
@@ -617,21 +695,40 @@ fn draw_frame(
 /// element, in the order of the tree.
 fn draw<'js>(
     ctx: &Ctx<'js>,
-    display: &Display,
+    display: &Arc<Display>,
     tree: Value<'js>,
     resolve: Function<'js>,
     area: Area,
 ) -> rquickjs::Result<Vec<(Value<'js>, Area)>> {
+    let cell = display.frame().cell_pixels.map_or((1, 2), |pixels| {
+        (u32::from(pixels.width.max(1)), u32::from(pixels.height.max(1)))
+    });
     let mut reader = Reader {
         ctx: ctx.clone(),
         resolve,
         resolved: HashMap::new(),
         draws: Vec::new(),
+        cell,
     };
     let tree = reader.node(tree)?;
-    let mut canvases = vec![Area::default(); reader.draws.len()];
-    tree.draw(&mut display.frame().screen, &mut canvases, area);
-    Ok(reader.draws.into_iter().zip(canvases).collect())
+    let mut drawn = Drawn {
+        canvases: vec![Area::default(); reader.draws.len()],
+        images: Vec::new(),
+    };
+    tree.draw(&mut display.frame().screen, &mut drawn, area);
+    for (id, part) in drawn.images {
+        let clip = [
+            f64::from(part.column),
+            f64::from(part.row),
+            f64::from(part.column + part.width),
+            f64::from(part.row + part.height),
+        ];
+        let at = (f64::from(part.column), f64::from(part.row));
+        if let Some(image) = super::image::Area::of(at.0, at.1, f64::from(part.width), f64::from(part.height), &clip) {
+            super::image::draw(display, id, &image);
+        }
+    }
+    Ok(reader.draws.into_iter().zip(drawn.canvases).collect())
 }
 
 /// Add `termDrawTree` to `object`, the export object of the native module.
@@ -711,14 +808,18 @@ mod tests {
     /// The rows of the screen after `tree` draws on a screen of `columns` × `rows` cells, and the canvas areas.
     fn drawn(tree: &Node, columns: u16, rows: u16, canvases: usize) -> (Vec<String>, Vec<Area>) {
         let mut screen = Screen::new(Size { columns, rows });
-        let mut areas = vec![Area::default(); canvases];
+        let mut drawn = Drawn {
+            canvases: vec![Area::default(); canvases],
+            images: Vec::new(),
+        };
         let area = Area {
             column: 0,
             row: 0,
             width: columns,
             height: rows,
         };
-        tree.draw(&mut screen, &mut areas, area);
+        tree.draw(&mut screen, &mut drawn, area);
+        let areas = drawn.canvases;
         let lines = (0..rows)
             .map(|row| {
                 (0..columns)
@@ -839,5 +940,138 @@ mod tests {
 
         let rows: Vec<_> = areas.iter().map(|area| (area.row, area.height)).collect();
         assert_eq!(rows, [(0, 3), (3, 2), (0, 0)]);
+    }
+
+    #[test]
+    fn an_image_takes_the_rows_of_its_aspect_at_its_width() {
+        let width = Sizing {
+            width: Some(Dimension::Cells(10)),
+            ..Sizing::default()
+        };
+        let picture = |id| Node::Picture {
+            id,
+            pixels: (100, 50),
+            cell: (10, 20),
+            sizing: Sizing::default(),
+        };
+        let tree = stack(
+            Axis::Horizontal,
+            vec![stack(Axis::Vertical, vec![picture(Some(7)), picture(None)], 0)],
+            0,
+        );
+        let tree = match tree {
+            Node::Stack {
+                axis,
+                mut children,
+                gap,
+                padding,
+                ..
+            } => {
+                if let Some(Node::Stack { sizing, .. }) = children.first_mut() {
+                    *sizing = width;
+                }
+                Node::Stack {
+                    axis,
+                    children,
+                    gap,
+                    padding,
+                    sizing: Sizing::default(),
+                }
+            }
+            other => other,
+        };
+        let mut screen = Screen::new(Size { columns: 20, rows: 10 });
+        let mut drawn = Drawn::default();
+
+        tree.draw(
+            &mut screen,
+            &mut drawn,
+            Area {
+                column: 0,
+                row: 0,
+                width: 20,
+                height: 10,
+            },
+        );
+
+        assert_eq!(
+            drawn.images,
+            [(
+                7,
+                Area {
+                    column: 0,
+                    row: 0,
+                    width: 10,
+                    height: 3
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn a_child_with_a_width_keeps_it_in_a_column_and_a_child_without_one_fills_it() {
+        let sized = |width| Sizing {
+            width: Some(width),
+            height: Some(Dimension::Cells(1)),
+            ..Sizing::default()
+        };
+        let tree = stack(
+            Axis::Vertical,
+            vec![
+                Node::Paint {
+                    index: 0,
+                    sizing: sized(Dimension::Cells(4)),
+                },
+                Node::Paint {
+                    index: 1,
+                    sizing: sized(Dimension::Percent(50)),
+                },
+                Node::Paint {
+                    index: 2,
+                    sizing: grow(1),
+                },
+            ],
+            0,
+        );
+
+        let (_, areas) = drawn(&tree, 20, 3, 3);
+
+        let widths: Vec<_> = areas.iter().map(|area| area.width).collect();
+        assert_eq!(widths, [4, 10, 20]);
+    }
+
+    #[test]
+    fn a_box_gives_its_child_the_size_of_the_child_and_its_own_size_from_it() {
+        let child = Node::Paint {
+            index: 0,
+            sizing: Sizing {
+                width: Some(Dimension::Cells(4)),
+                height: Some(Dimension::Cells(2)),
+                grow: 0,
+            },
+        };
+        let frame = Node::Frame {
+            child: Some(Box::new(child)),
+            title: None,
+            border: Some(border(None)),
+            padding: 0,
+            style: Style::default(),
+            title_style: Style::default(),
+            sizing: Sizing::default(),
+        };
+        let tree = stack(Axis::Vertical, vec![frame], 0);
+
+        let (lines, areas) = drawn(&tree, 10, 6, 1);
+
+        assert_eq!(
+            areas[0],
+            Area {
+                column: 1,
+                row: 1,
+                width: 4,
+                height: 2
+            }
+        );
+        assert_eq!(lines[3], "└────────┘", "the box takes the rows of its child: {lines:?}");
     }
 }

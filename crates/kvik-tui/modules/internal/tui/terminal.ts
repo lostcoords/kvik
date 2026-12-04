@@ -7,7 +7,8 @@
 import { type TermEvent, term } from "kvik:internal/term";
 import { createCanvas, type Screen } from "kvik:internal/tui/canvas";
 import { DEFAULT_THEME } from "kvik:internal/tui/default-theme";
-import { termImage, termImages, termOpen } from "kvik:internal/tui/native";
+import { ImageBitmap } from "kvik:internal/tui/image";
+import { termCreateImage, termDeleteImage, termImage, termImages, termOpen } from "kvik:internal/tui/native";
 import { Styles } from "kvik:internal/tui/styles";
 import type { Cursor, KeyEvent, Size, TerminalKeyEvent, TerminalOptions } from "kvik:tui";
 
@@ -80,6 +81,10 @@ export class Terminal implements Disposable {
 
   copy(text: string): void {
     term.copy(text);
+  }
+
+  async createImageBitmap(bytes: Uint8Array): Promise<ImageBitmap> {
+    return new ImageBitmap(await termCreateImage(bytes), termDeleteImage);
   }
 
   suspend(): void {

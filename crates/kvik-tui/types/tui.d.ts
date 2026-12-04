@@ -1287,7 +1287,8 @@ declare module "kvik:tui" {
   /**
    * The size of an element. `width` and `height` are cells, or a percent of the parent such as `"50%"`; without one,
    * the element takes the cells of its content. `grow` shares the cells that are left in its parent by weight, as
-   * `flex-grow`. On the other axis, a child fills its parent.
+   * `flex-grow`. On the other axis, a child takes its width or height there, else it fills its parent, as
+   * `align-items: stretch`.
    */
   export interface ElementSizing {
     readonly width?: number | `${number}%` | undefined;
@@ -1359,7 +1360,17 @@ declare module "kvik:tui" {
   }
 
   /** A part of a screen. Each frame builds a new tree, and `canvas.render` lays it out and draws it in Rust. */
-  export type Element = TextElement | StackElement | BoxElement | SpacerElement | PaintElement;
+  /**
+   * An image of the terminal: kitty images where the terminal has them, else half-blocks. Without a `height`, it takes
+   * the rows of its aspect at its width, as `tui.imageRows` gives them; without a `width`, the columns of its aspect at
+   * its height. The terminal fits the image in its cells and keeps the aspect.
+   */
+  export interface ImageElement extends ElementSizing {
+    readonly kind: "image";
+    readonly image: ImageBitmap | LiveImage;
+  }
+
+  export type Element = TextElement | StackElement | BoxElement | SpacerElement | PaintElement | ImageElement;
 
   /** Text that wraps at the width of its rect. Rust wraps and measures it. */
   export function text(content: string, options?: TextOptions): TextElement;
@@ -1371,6 +1382,8 @@ declare module "kvik:tui" {
   export function box(child?: Element, options?: BoxOptions): BoxElement;
   /** An empty element that takes the cells that are left. */
   export function spacer(options?: ElementSizing): Element;
+  /** An element that draws `bitmap`, from `Terminal.createImageBitmap` or `tui.createImageBitmap`. */
+  export function image(bitmap: ImageBitmap | LiveImage, options?: ElementSizing): ImageElement;
   /** An element that paints itself on a canvas of its rect. */
   export function paint(draw: (canvas: Canvas) => void, options?: ElementSizing): PaintElement;
 
@@ -1443,6 +1456,11 @@ declare module "kvik:tui" {
     readonly requestFrame: (delay?: number) => void;
     /** Send `text` to the clipboard of the terminal. */
     readonly copy: (text: string) => void;
+    /**
+     * Read the image of `bytes` (PNG, JPEG, GIF, or WebP), as `createImageBitmap` of the web. The size comes from the
+     * header at once; the first draw decodes the image, and a later frame shows it. Rejects when the bytes are no image.
+     */
+    readonly createImageBitmap: (bytes: Uint8Array) => Promise<ImageBitmap>;
     /** Give the terminal to the shell until the shell resumes the program, as ctrl+z in a shell. */
     readonly suspend: () => void;
     /** Restore the terminal, then write `text` to stdout. The program goes on. A second call does nothing. */

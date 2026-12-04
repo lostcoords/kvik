@@ -151,8 +151,9 @@ once: it takes the view tree and the plugin model from the history of kvik into 
    `borderStyle` (`single`, `double`, `rounded`, `heavy`). The names are the words of CSS flexbox and of OpenTUI, not
    of Swift. `Layout`, `Block`, and `Paragraph` leave the public API.
    Rust resolves the styles while it reads the tree, once for each different style in a render.
-6. `image(bitmap, options)`: an element that draws an `ImageBitmap` (kitty images, else half-blocks), and takes the
-   rows of its aspect at its width, as `tui.imageRows` gives them.
+6. Done: `image(bitmap, options)`: an element that draws an `ImageBitmap` (kitty images, else half-blocks), and
+   takes the rows of its aspect at its width, as `tui.imageRows` gives them. `Terminal.createImageBitmap` makes one.
+   A width or a height of a child counts on both axes now, in a stack and in a box, as in CSS.
 7. `list(items, { state })` with `ListState`, as ratatui: the program owns the state, and Rust reads only the rows that
    fit, so a list of 100,000 items costs what its shown rows cost.
 8. `input` and `textarea` with their state, then `table`, `tabs`, `progress`, `spinner`, `markdown`, `layers` for
