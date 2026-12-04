@@ -1,0 +1,412 @@
+[
+  {
+    "name": "undefined",
+    "default": "undefined",
+    "std": "undefined"
+  },
+  {
+    "name": "null",
+    "default": "null",
+    "std": "null"
+  },
+  {
+    "name": "true",
+    "default": "true",
+    "std": "true"
+  },
+  {
+    "name": "number",
+    "default": "1.5",
+    "std": "1.5"
+  },
+  {
+    "name": "negative zero",
+    "default": "-0",
+    "std": "-0"
+  },
+  {
+    "name": "NaN",
+    "default": "NaN",
+    "std": "NaN"
+  },
+  {
+    "name": "infinity",
+    "default": "-Infinity",
+    "std": "-Infinity"
+  },
+  {
+    "name": "bigint",
+    "default": "10n",
+    "std": "10n"
+  },
+  {
+    "name": "string",
+    "default": "\"text\"",
+    "std": "\"text\""
+  },
+  {
+    "name": "string with a double quote",
+    "default": "'say \"hi\"'",
+    "std": "'say \"hi\"'"
+  },
+  {
+    "name": "string with both quotes",
+    "default": "`it's \"x\"`",
+    "std": "`it's \"x\"`"
+  },
+  {
+    "name": "string with all quotes",
+    "default": "\"a\\\"b'c`d\"",
+    "std": "\"a\\\"b'c`d\""
+  },
+  {
+    "name": "string with escapes",
+    "default": "\"tab\\there\\nnew\\x01\\x7f\\\\\"",
+    "std": "\"tab\\there\\nnew\\x01\\x7f\\\\\""
+  },
+  {
+    "name": "long string",
+    "default": "\"word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word \"",
+    "std": "\"word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word \""
+  },
+  {
+    "name": "long string with lines",
+    "default": "\"first line of text\\nsecond line of text\\nthird line of some more text here ok\"",
+    "std": "\"first line of text\\nsecond line of text\\nthird line of some more text here ok\""
+  },
+  {
+    "name": "symbol",
+    "default": "Symbol(desc)",
+    "std": "Symbol(desc)"
+  },
+  {
+    "name": "symbol with a space",
+    "default": "Symbol(\"two words\")",
+    "std": "Symbol(\"two words\")"
+  },
+  {
+    "name": "symbol without a description",
+    "default": "Symbol()",
+    "std": "Symbol()"
+  },
+  {
+    "name": "well-known symbol",
+    "default": "Symbol(Symbol.iterator)",
+    "std": "Symbol(Symbol.iterator)"
+  },
+  {
+    "name": "empty object",
+    "default": "{}",
+    "std": "{}"
+  },
+  {
+    "name": "object",
+    "default": "{ a: 1, b: \"two\", c: [ 3 ] }",
+    "std": "{\n  a: 1,\n  b: \"two\",\n  c: [\n    3,\n  ],\n}"
+  },
+  {
+    "name": "nested object",
+    "default": "{\n  a: {\n    b: { c: { d: { e: [Object] } } }\n  }\n}",
+    "std": "{\n  a: {\n    b: {\n      c: {\n        d: {\n          e: {\n            f: 1,\n          },\n        },\n      },\n    },\n  },\n}"
+  },
+  {
+    "name": "keys that need quotes",
+    "default": "{ \"a-b\": 1, \"2x\": 2, ok_1: 3, __proto__x: 4, \"\": 5 }",
+    "std": "{\n  \"\": 5,\n  \"2x\": 2,\n  \"a-b\": 1,\n  __proto__x: 4,\n  ok_1: 3,\n}"
+  },
+  {
+    "name": "number keys",
+    "default": "{ \"1\": \"a\", \"2\": \"b\", x: \"x\" }",
+    "std": "{\n  \"1\": \"a\",\n  \"2\": \"b\",\n  x: \"x\",\n}"
+  },
+  {
+    "name": "long object",
+    "default": "{\n  alpha: \"aaaaaaaaaa\",\n  beta: \"bbbbbbbbbb\",\n  gamma: \"cccccccccc\",\n  delta: \"dddddddddd\",\n  epsilon: 1\n}",
+    "std": "{\n  alpha: \"aaaaaaaaaa\",\n  beta: \"bbbbbbbbbb\",\n  delta: \"dddddddddd\",\n  epsilon: 1,\n  gamma: \"cccccccccc\",\n}"
+  },
+  {
+    "name": "empty array",
+    "default": "[]",
+    "std": "[]"
+  },
+  {
+    "name": "array",
+    "default": "[ 1, \"two\", null, undefined ]",
+    "std": "[\n  1,\n  \"two\",\n  null,\n  undefined,\n]"
+  },
+  {
+    "name": "nested array",
+    "default": "[\n  [\n    1,\n    [ 2, [ 3, [ 4, [Array] ] ] ]\n  ]\n]",
+    "std": "[\n  [\n    1,\n    [\n      2,\n      [\n        3,\n        [\n          4,\n          [\n            5,\n            [\n              6,\n            ],\n          ],\n        ],\n      ],\n    ],\n  ],\n]"
+  },
+  {
+    "name": "number array of 7",
+    "default": "[\n  1, 2, 3, 4,\n  5, 6, 7\n]",
+    "std": "[\n  1,\n  2,\n  3,\n  4,\n  5,\n  6,\n  7,\n]"
+  },
+  {
+    "name": "number array of 30",
+    "default": "[\n    0,   7,  14,  21,  28,  35,  42,  49,\n   56,  63,  70,  77,  84,  91,  98, 105,\n  112, 119, 126, 133, 140, 147, 154, 161,\n  168, 175, 182, 189, 196, 203\n]",
+    "std": "[\n  0,\n  7,\n  14,\n  21,\n  28,\n  35,\n  42,\n  49,\n  56,\n  63,\n  70,\n  77,\n  84,\n  91,\n  98,\n  105,\n  112,\n  119,\n  126,\n  133,\n  140,\n  147,\n  154,\n  161,\n  168,\n  175,\n  182,\n  189,\n  196,\n  203,\n]"
+  },
+  {
+    "name": "string array of 26",
+    "default": "[\n  \"a\",     \"bb\",    \"ccc\",   \"dddd\",\n  \"eeeee\", \"f\",     \"gg\",    \"hhh\",\n  \"iiii\",  \"jjjjj\", \"k\",     \"ll\",\n  \"mmm\",   \"nnnn\",  \"ooooo\", \"p\",\n  \"qq\",    \"rrr\",   \"ssss\",  \"ttttt\",\n  \"u\",     \"vv\",    \"www\",   \"xxxx\",\n  \"yyyyy\", \"z\"\n]",
+    "std": "[\n  \"a\",\n  \"bb\",\n  \"ccc\",\n  \"dddd\",\n  \"eeeee\",\n  \"f\",\n  \"gg\",\n  \"hhh\",\n  \"iiii\",\n  \"jjjjj\",\n  \"k\",\n  \"ll\",\n  \"mmm\",\n  \"nnnn\",\n  \"ooooo\",\n  \"p\",\n  \"qq\",\n  \"rrr\",\n  \"ssss\",\n  \"ttttt\",\n  \"u\",\n  \"vv\",\n  \"www\",\n  \"xxxx\",\n  \"yyyyy\",\n  \"z\",\n]"
+  },
+  {
+    "name": "array of 120",
+    "default": "[\n   0,  1,  2,  3,  4,  5,  6,  7,  8,  9, 10, 11,\n  12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23,\n  24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35,\n  36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,\n  48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59,\n  60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71,\n  72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83,\n  84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95,\n  96, 97, 98, 99,\n  ... 20 more items\n]",
+    "std": "[\n  0,\n  1,\n  2,\n  3,\n  4,\n  5,\n  6,\n  7,\n  8,\n  9,\n  10,\n  11,\n  12,\n  13,\n  14,\n  15,\n  16,\n  17,\n  18,\n  19,\n  20,\n  21,\n  22,\n  23,\n  24,\n  25,\n  26,\n  27,\n  28,\n  29,\n  30,\n  31,\n  32,\n  33,\n  34,\n  35,\n  36,\n  37,\n  38,\n  39,\n  40,\n  41,\n  42,\n  43,\n  44,\n  45,\n  46,\n  47,\n  48,\n  49,\n  50,\n  51,\n  52,\n  53,\n  54,\n  55,\n  56,\n  57,\n  58,\n  59,\n  60,\n  61,\n  62,\n  63,\n  64,\n  65,\n  66,\n  67,\n  68,\n  69,\n  70,\n  71,\n  72,\n  73,\n  74,\n  75,\n  76,\n  77,\n  78,\n  79,\n  80,\n  81,\n  82,\n  83,\n  84,\n  85,\n  86,\n  87,\n  88,\n  89,\n  90,\n  91,\n  92,\n  93,\n  94,\n  95,\n  96,\n  97,\n  98,\n  99,\n  100,\n  101,\n  102,\n  103,\n  104,\n  105,\n  106,\n  107,\n  108,\n  109,\n  110,\n  111,\n  112,\n  113,\n  114,\n  115,\n  116,\n  117,\n  118,\n  119,\n]"
+  },
+  {
+    "name": "sparse array",
+    "default": "[ 1, <1 empty item>, 3, <3 empty items> ]",
+    "std": "[\n  1,\n  <1 empty item>,\n  3,\n  <3 empty items>,\n]"
+  },
+  {
+    "name": "array with a property",
+    "default": "[ 1, 2, extra: true ]",
+    "std": "[\n  1,\n  2,\n  extra: true,\n]"
+  },
+  {
+    "name": "array of objects",
+    "default": "[\n  { id: 1, name: \"one\" },\n  { id: 2, name: \"two\" },\n  { id: 3, name: \"three\" }\n]",
+    "std": "[\n  {\n    id: 1,\n    name: \"one\",\n  },\n  {\n    id: 2,\n    name: \"two\",\n  },\n  {\n    id: 3,\n    name: \"three\",\n  },\n]"
+  },
+  {
+    "name": "class instance",
+    "default": "Point { x: 1, y: 2 }",
+    "std": "Point {\n  x: 1,\n  y: 2,\n}"
+  },
+  {
+    "name": "empty class instance",
+    "default": "Empty {}",
+    "std": "Empty {}"
+  },
+  {
+    "name": "null prototype",
+    "default": "[Object: null prototype] { a: 1 }",
+    "std": "[Object: null prototype] {\n  a: 1,\n}"
+  },
+  {
+    "name": "hidden property",
+    "default": "{ shown: 1 }",
+    "std": "{\n  shown: 1,\n}"
+  },
+  {
+    "name": "accessors",
+    "default": "{ value: [Getter/Setter], only: [Getter], write: [Setter] }",
+    "std": "{\n  only: [Getter] {\n    nested: true,\n  },\n  value: [Getter/Setter: 42],\n  write: [Setter],\n}"
+  },
+  {
+    "name": "tagged object",
+    "default": "Object [Tag] { a: 1, Symbol(Symbol.toStringTag): \"Tag\" }",
+    "std": "Object [Tag] {\n  Symbol(Symbol.toStringTag): \"Tag\",\n  a: 1,\n}"
+  },
+  {
+    "name": "symbol keys",
+    "default": "{ normal: 3, Symbol(key): 1, Symbol(Symbol.iterator): 2 }",
+    "std": "{\n  Symbol(Symbol.iterator): 2,\n  Symbol(key): 1,\n  normal: 3,\n}"
+  },
+  {
+    "name": "cycle",
+    "default": "<ref *1> { name: \"self\", self: [Circular *1] }",
+    "std": "<ref *1> {\n  name: \"self\",\n  self: [Circular *1],\n}"
+  },
+  {
+    "name": "array cycle",
+    "default": "<ref *1> [ 1, [Circular *1] ]",
+    "std": "<ref *1> [\n  1,\n  [Circular *1],\n]"
+  },
+  {
+    "name": "function",
+    "default": "[Function: named]",
+    "std": "[Function: named]"
+  },
+  {
+    "name": "arrow function",
+    "default": "[Function (anonymous)]",
+    "std": "[Function (anonymous)]"
+  },
+  {
+    "name": "anonymous function",
+    "default": "[Function (anonymous)]",
+    "std": "[Function (anonymous)]"
+  },
+  {
+    "name": "async function",
+    "default": "[AsyncFunction: work]",
+    "std": "[AsyncFunction: work]"
+  },
+  {
+    "name": "generator function",
+    "default": "[GeneratorFunction: steps]",
+    "std": "[GeneratorFunction: steps]"
+  },
+  {
+    "name": "async generator function",
+    "default": "[AsyncGeneratorFunction: flow]",
+    "std": "[AsyncGeneratorFunction: flow]"
+  },
+  {
+    "name": "function with a property",
+    "default": "[Function: tool] { version: 2 }",
+    "std": "[Function: tool] {\n  version: 2,\n}"
+  },
+  {
+    "name": "class",
+    "default": "[class Point]",
+    "std": "[class Point]"
+  },
+  {
+    "name": "derived class",
+    "default": "[class Derived extends Base]",
+    "std": "[class Derived extends Base]"
+  },
+  {
+    "name": "map",
+    "default": "Map(2) { \"a\" => 1, { k: 1 } => [ 2 ] }",
+    "std": "Map(2) {\n  \"a\" => 1,\n  {\n    k: 1,\n  } => [\n    2,\n  ],\n}"
+  },
+  {
+    "name": "empty map",
+    "default": "Map(0) {}",
+    "std": "Map(0) {}"
+  },
+  {
+    "name": "set",
+    "default": "Set(3) { 1, \"two\", { three: 3 } }",
+    "std": "Set(3) {\n  \"two\",\n  1,\n  {\n    three: 3,\n  },\n}"
+  },
+  {
+    "name": "empty set",
+    "default": "Set(0) {}",
+    "std": "Set(0) {}"
+  },
+  {
+    "name": "weak map",
+    "default": "WeakMap { <items unknown> }",
+    "std": "WeakMap {\n  <items unknown>,\n}"
+  },
+  {
+    "name": "weak set",
+    "default": "WeakSet { <items unknown> }",
+    "std": "WeakSet {\n  <items unknown>,\n}"
+  },
+  {
+    "name": "date",
+    "default": "1970-01-01T00:00:00.000Z",
+    "std": "1970-01-01T00:00:00.000Z"
+  },
+  {
+    "name": "invalid date",
+    "default": "Invalid Date",
+    "std": "Invalid Date"
+  },
+  {
+    "name": "regexp",
+    "default": "/ab+c/gi",
+    "std": "/ab+c/gi"
+  },
+  {
+    "name": "regexp with a property",
+    "default": "/x/ { extra: 1 }",
+    "std": "/x/ {\n  extra: 1,\n}"
+  },
+  {
+    "name": "boxed number",
+    "default": "[Number: 3]",
+    "std": "[Number: 3]"
+  },
+  {
+    "name": "boxed string",
+    "default": "[String: \"abc\"]",
+    "std": "[String: \"abc\"]"
+  },
+  {
+    "name": "boxed boolean",
+    "default": "[Boolean: false]",
+    "std": "[Boolean: false]"
+  },
+  {
+    "name": "boxed bigint",
+    "default": "[BigInt: 5n]",
+    "std": "[BigInt: 5n]"
+  },
+  {
+    "name": "boxed symbol",
+    "default": "[Symbol: Symbol(s)]",
+    "std": "[Symbol: Symbol(s)]"
+  },
+  {
+    "name": "uint8 array",
+    "default": "Uint8Array(3) [ 1, 2, 3 ]",
+    "std": "Uint8Array(3) [\n  1,\n  2,\n  3,\n]"
+  },
+  {
+    "name": "empty uint8 array",
+    "default": "Uint8Array(0) []",
+    "std": "Uint8Array(0) []"
+  },
+  {
+    "name": "float64 array",
+    "default": "Float64Array(3) [ 1.5, -0, NaN ]",
+    "std": "Float64Array(3) [\n  1.5,\n  -0,\n  NaN,\n]"
+  },
+  {
+    "name": "bigint64 array",
+    "default": "BigInt64Array(2) [ 1n, -2n ]",
+    "std": "BigInt64Array(2) [\n  1n,\n  -2n,\n]"
+  },
+  {
+    "name": "array buffer",
+    "default": "ArrayBuffer { [Uint8Contents]: <00 01 ff>, byteLength: 3 }",
+    "std": "ArrayBuffer {\n  [Uint8Contents]: <00 01 ff>,\n  byteLength: 3,\n}"
+  },
+  {
+    "name": "data view",
+    "default": "DataView {\n  byteLength: 2,\n  byteOffset: 0,\n  buffer: ArrayBuffer { [Uint8Contents]: <00 00>, byteLength: 2 }\n}",
+    "std": "DataView {\n  buffer: ArrayBuffer {\n    [Uint8Contents]: <00 00>,\n    byteLength: 2,\n  },\n  byteLength: 2,\n  byteOffset: 0,\n}"
+  },
+  {
+    "name": "fulfilled promise",
+    "default": "Promise { { ok: 1 } }",
+    "std": "Promise {\n  {\n    ok: 1,\n  },\n}"
+  },
+  {
+    "name": "pending promise",
+    "default": "Promise { <pending> }",
+    "std": "Promise {\n  <pending>,\n}"
+  },
+  {
+    "name": "object with a long array",
+    "default": "{\n  list: [\n    0, 1, 2, 3, 4,\n    5, 6, 7, 8, 9\n  ],\n  name: \"list\"\n}",
+    "std": "{\n  list: [\n    0,\n    1,\n    2,\n    3,\n    4,\n    5,\n    6,\n    7,\n    8,\n    9,\n  ],\n  name: \"list\",\n}"
+  },
+  {
+    "name": "deep mixed",
+    "default": "{\n  users: [ { name: \"Ann\", tags: [ \"a\", \"b\" ], meta: { since: 2020 } } ],\n  total: 1\n}",
+    "std": "{\n  total: 1,\n  users: [\n    {\n      meta: {\n        since: 2020,\n      },\n      name: \"Ann\",\n      tags: [\n        \"a\",\n        \"b\",\n      ],\n    },\n  ],\n}"
+  },
+  {
+    "name": "error without a stack",
+    "default": "[Error: boom]",
+    "std": "[Error: boom]"
+  },
+  {
+    "name": "type error without a stack",
+    "default": "[TypeError: bad type]",
+    "std": "[TypeError: bad type]"
+  },
+  {
+    "name": "named error without a stack",
+    "default": "[Named: custom]",
+    "std": "[Named: custom]"
+  },
+  {
+    "name": "error with a code and without a stack",
+    "default": "[Error: failed] { code: \"ENOENT\" }",
+    "std": "[Error: failed] {\n  code: \"ENOENT\",\n}"
+  }
+]

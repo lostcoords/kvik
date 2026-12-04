@@ -53,4 +53,9 @@ declare module "kvik:internal/web/native" {
 
   /** The `application/x-www-form-urlencoded` string of `pairs`. */
   export function serializeQuery(pairs: readonly (readonly [name: string, value: string])[]): string;
+
+  /** The state of `promise`, and its value or its reason once it settled. A rejected promise stays unhandled. */
+  export function promiseState(
+    promise: Promise<unknown>,
+  ): { readonly state: "pending" } | { readonly state: "fulfilled" | "rejected"; readonly value: unknown };
 }

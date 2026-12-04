@@ -7,6 +7,7 @@ mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }
 mod encoding;
+mod promise;
 mod url;
 
 use kvik_core::{Error, Extension, Runtime};
@@ -20,7 +21,7 @@ const EXTENSION: Extension = Extension {
     dependencies: &[],
     modules: baked::MODULES,
     native: NATIVE,
-    groups: &[encoding::add, url::add],
+    groups: &[encoding::add, promise::add, url::add],
     globals: Some("kvik:internal/web/globals"),
 };
 
