@@ -49,7 +49,6 @@ export async function readTextFile(path: string, options: ReadTextFileOptions = 
 /** The write of `data`, bytes or text, with the options of a write. */
 async function writeData(path: string, data: Uint8Array | string, options: WriteFileOptions = {}): Promise<void> {
   const { folder, signal, append = false, atomic = false, create = true, createNew = false, mode } = options;
-  // A rename replaces the whole file, and it cannot check that the path is new or that it exists.
   if (atomic && append) throw new TypeError("the options atomic and append exclude each other");
   if (atomic && createNew) throw new TypeError("the options atomic and createNew exclude each other");
   if (atomic && !create) throw new TypeError("an atomic write needs create");

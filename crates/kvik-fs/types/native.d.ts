@@ -1,5 +1,7 @@
-// The native module of `kvik:fs`: the file operations of crates/kvik-fs/src/fs.rs. A tuple argument crosses as JSON, so
-// an `undefined` item reaches Rust as `null`, and an optional item can take `undefined`.
+/**
+ * The native module of `kvik:fs`: the file operations. A tuple argument crosses as JSON: an `undefined` item reaches
+ * Rust as `null`, and an optional item can take `undefined`.
+ */
 
 declare module "kvik:internal/fs/native" {
   import type { Operation } from "kvik:internal/native";

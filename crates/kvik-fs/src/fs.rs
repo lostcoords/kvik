@@ -24,7 +24,6 @@ const CHUNK: usize = 1 << 20;
 
 /// Add the file operations to `object`, the export object of the native module.
 pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
-    // Each closure owns the arguments that rquickjs gives, and each operation borrows them.
     let functions: [(&str, Function<'js>); 8] = [
         (
             "fsReadFile",
@@ -168,8 +167,8 @@ enum Creation {
 }
 
 /// `fsWriteFile(path, folder, data, placement, creation, mode)`: write `data`, a `Uint8Array` or a string, to a file.
-/// `placement` is `replace`, `append`, or `atomic`; `creation` is `create`, `existing`, or `new`. `kvik:fs` is the
-/// only caller, so any other text means `replace` and `create`. It sends `atomic` only with `create`.
+/// `placement` is `replace`, `append`, or `atomic`; `creation` is `create`, `existing`, or `new`. Any other
+/// text means `replace` and `create`. It sends `atomic` only with `create`.
 fn write_file<'js>(
     ctx: &Ctx<'js>,
     path: &str,
@@ -190,7 +189,6 @@ fn write_file<'js>(
     };
     let context = format!("writefile '{path}'");
     let path = resolve(path, folder);
-    // A copy at the call, so a later change of the bytes does not reach the file.
     let bytes = match data.as_string() {
         Some(text) => text.to_string()?.into_bytes(),
         None => kvik_core::bytes::copy(&TypedArray::<u8>::from_value(data.clone())?)?,
@@ -307,7 +305,6 @@ fn operation<'js, T: IntoJs<'js> + Send + 'static>(
 ) -> rquickjs::Result<Operation<'js>> {
     Operation::start(ctx, move |ctx, stop| async move {
         let done = tokio::task::spawn_blocking(move || work(&stop)).await;
-        // Each throw comes last, after the await, so no exception waits across it.
         match done {
             Ok(Ok(value)) => Ok(value),
             Ok(Err(failure)) => Err(failure.throw(&ctx, &context)),
@@ -323,14 +320,12 @@ fn operation<'js, T: IntoJs<'js> + Send + 'static>(
 /// The bytes of the file at `path` from `position`, at most `length`, or to the end. A directory and a special file
 /// fail.
 fn read(path: &Path, position: u64, length: Option<u64>, stop: &CancellationToken) -> Result<Vec<u8>, Failure> {
-    // The check before each chunk is the first check too. An open and a seek change nothing.
     let fail = Failure::Io;
     let metadata = fs::metadata(path).map_err(fail)?;
     check_kind(metadata.file_type()).map_err(fail)?;
     let mut file = File::open(path).map_err(fail)?;
     file.seek(SeekFrom::Start(position)).map_err(fail)?;
     let mut reader = file.take(length.unwrap_or(u64::MAX));
-    // The file size sets the capacity, so a small file needs no chunk.
     let size = metadata.len().saturating_sub(position).min(reader.limit());
     let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
     loop {
@@ -342,8 +337,7 @@ fn read(path: &Path, position: u64, length: Option<u64>, stop: &CancellationToke
     }
 }
 
-/// Refuse a directory with `EISDIR` and a special file with `EINVAL`. An open of a FIFO waits for its other end, so
-/// the check comes before each open.
+/// Refuse a directory with `EISDIR` and a special file with `EINVAL`.
 fn check_kind(kind: fs::FileType) -> io::Result<()> {
     if kind.is_dir() {
         Err(io::Error::from(Errno::ISDIR))
@@ -370,7 +364,6 @@ fn write(
 ) -> Result<(), Failure> {
     check(stop)?;
     let fail = Failure::Io;
-    // A rename would replace a special file too, so both forms check the kind. A new file opens nothing that exists.
     let existing = match fs::metadata(path) {
         Ok(_) if creation == Creation::New => None,
         Ok(metadata) => {
@@ -396,21 +389,18 @@ fn write(
         }
         let mut file = options.open(path).map_err(fail)?;
         if let Some(mode) = mode {
-            // `mode` holds for a file that exists too, and the umask does not cut it.
             file.set_permissions(fs::Permissions::from_mode(mode)).map_err(fail)?;
         }
         return write_chunks(&mut file, bytes, stop);
     }
 
     let name = path.file_name().ok_or_else(|| fail(io::Error::from(Errno::ISDIR)))?;
-    // Without `mode`, the new file keeps the permissions of the file that it replaces.
     let wanted = mode.or_else(|| existing.map(|metadata| metadata.permissions().mode() & 0o7777));
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     if let Some(mode) = wanted {
         options.mode(mode);
     }
-    // A name that a crash left, or another process took, gives the next number.
     let (temporary, mut file) = loop {
         let number = TEMPORARY.fetch_add(1, Ordering::Relaxed);
         let temporary = path.with_file_name(format!(
@@ -426,17 +416,14 @@ fn write(
     };
     let written = (|| {
         write_chunks(&mut file, bytes, stop)?;
-        // The rename shows the new file, so its bytes must reach the disk first.
         file.sync_all().map_err(Failure::Io)?;
         if let Some(mode) = wanted {
-            // The umask cuts the mode of a new file, and the mode must hold as it was.
             fs::set_permissions(&temporary, fs::Permissions::from_mode(mode)).map_err(Failure::Io)?;
         }
         check(stop)?;
         fs::rename(&temporary, path).map_err(Failure::Io)
     })();
     if written.is_err() {
-        // The temporary file stays. Its name says that it is one, and the failure still reaches the caller.
         _ = fs::remove_file(&temporary);
     }
     written
@@ -506,7 +493,6 @@ fn stat(path: &Path, follow: bool, stop: &CancellationToken) -> Result<Info, Fai
         fs::symlink_metadata(path)
     }
     .map_err(Failure::Io)?;
-    // A time before the epoch is a negative number of milliseconds.
     let modified = metadata
         .modified()
         .ok()
@@ -584,8 +570,8 @@ mod tests {
 
         let written = std::thread::scope(|scope| {
             let writing = scope.spawn(|| write(&path, &bytes, Placement::Atomic, Creation::Create, None, &stop));
-            // The temporary file shows that the write passed its first check. A write that ends first fails the test.
-            while !writing.is_finished() && fs::read_dir(&folder).unwrap().count() < 2 {
+            let temporary_file_exists = || fs::read_dir(&folder).unwrap().count() > 1;
+            while !writing.is_finished() && !temporary_file_exists() {
                 std::thread::yield_now();
             }
             stop.cancel();

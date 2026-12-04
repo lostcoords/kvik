@@ -1,7 +1,6 @@
 //! The module `kvik:fs` of kvik: files and folders, and its native module `kvik:internal/fs/native`. A host adds them to
 //! a runtime with [`install`].
 
-// `MODULES`: the built-in modules that `build.rs` baked from `modules/`.
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }

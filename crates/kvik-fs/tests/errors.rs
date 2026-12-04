@@ -49,7 +49,6 @@ async fn a_failure_gives_the_class_the_code_and_the_message_of_deno() {
             "class AlreadyExists EEXIST File exists (os error 17): mkdir 'full'",
             "class NotFound ENOENT No such file or directory (os error 2): remove 'none'",
             "class NotFound ENOENT No such file or directory (os error 2): rename 'none' -> 'other'",
-            // A failure without a class of its own is an `Error` with its code.
             "true ENOTEMPTY",
         ]
     );

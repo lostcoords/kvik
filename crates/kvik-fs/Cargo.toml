@@ -11,19 +11,16 @@ publish = false
 [dependencies]
 kvik-core.workspace = true
 rquickjs.workspace = true
-# rustix gives the error numbers of the file errors.
 rustix.workspace = true
 tokio = { workspace = true, features = ["rt"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
 kvik-core = { workspace = true, features = ["testing"] }
-# The modules build on the web globals.
 kvik-web.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [build-dependencies]
-# build.rs strips and compiles the built-in modules with the stripper of the runtime.
 kvik-build.workspace = true
 
 [lints]

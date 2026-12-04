@@ -1,5 +1,3 @@
-// The declaration of the public module `kvik:fs`.
-
 /**
  * Files and directories. Each function gives a promise.
  * - A relative path starts in the `folder` of the options. Without `folder`, it starts in the working folder of the
@@ -48,9 +46,8 @@ declare module "kvik:fs" {
     /** With `createNew`, a path that exists, also a link, rejects with `AlreadyExists`. It wins over `create`. */
     createNew?: boolean | undefined;
     /**
-     * An atomic write writes a temporary file in the same folder and renames it over the path. A reader then sees the
-     * old file or the new one, never a part. A crash right after the rename can still lose it, because the folder is
-     * not synced. An atomic write with `append`, `createNew`, or `create: false` is a misuse. The default is `false`.
+     * An atomic write replaces the file in one step: a reader sees the old file or the new one, never a part. A crash
+     * right after the write can still lose the new file. An atomic write with `append`, `createNew`, or `create: false` is a misuse. The default is `false`.
      */
     atomic?: boolean | undefined;
     /**
