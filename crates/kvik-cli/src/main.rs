@@ -1,15 +1,18 @@
 //! The binary `kvik`. `kvik run <file> [arguments...]` runs a JavaScript or TypeScript program with every module of
-//! kvik, as `deno run` does, and `kvik test` runs test files, as `deno test` does. The spec is `docs/cli.md`.
+//! kvik, as `deno run` does, `kvik test` runs test files, as `deno test` does, and `kvik compile` writes one executable,
+//! as `deno compile` does. A compiled executable runs its program with each of its arguments. The spec is
+//! `docs/cli.md`.
 
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use kvik::Runtime;
+use kvik::{Options, Program, Runtime};
 
 const USAGE: &str = "\
 Usage: kvik run <file> [arguments...]
        kvik test [--filter <text>] [--fail-fast] [paths...]
+       kvik compile [--output <path>] [--include <path>]... <file>
 
 Run a JavaScript or TypeScript program with every module of kvik.
 
@@ -18,6 +21,9 @@ Commands:
   test [paths...]            Run the test files of each path, or of the current folder, as deno test.
                              --filter <text>  Run only the tests whose name has <text>, or matches /<pattern>/.
                              --fail-fast      Stop after the first failure.
+  compile <file>             Write one executable that runs <file>, as deno compile.
+                             -o, --output <path>  The executable. The default is the name of <file>, as Deno infers it.
+                             --include <path>     Add a module that no static import reaches. It can repeat.
 
 Options:
   -h, --help     Print this help.
@@ -35,6 +41,11 @@ enum Command {
         paths: Vec<PathBuf>,
         filter: Option<String>,
         fail_fast: bool,
+    },
+    Compile {
+        file: String,
+        output: Option<PathBuf>,
+        includes: Vec<PathBuf>,
     },
     Help,
     Version,
@@ -70,6 +81,25 @@ fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, String>
                 fail_fast,
             })
         }
+        Some("compile") => {
+            let (mut file, mut output, mut includes) = (None, None, Vec::new());
+            while let Some(argument) = arguments.next() {
+                match argument.as_str() {
+                    "-o" | "--output" => output = Some(PathBuf::from(arguments.next().ok_or("--output needs a path")?)),
+                    flag if flag.starts_with("--output=") => output = Some(PathBuf::from(&flag["--output=".len()..])),
+                    "--include" => includes.push(PathBuf::from(arguments.next().ok_or("--include needs a path")?)),
+                    flag if flag.starts_with("--include=") => includes.push(PathBuf::from(&flag["--include=".len()..])),
+                    flag if flag.starts_with('-') => return Err(format!("compile has no option {flag}")),
+                    path if file.is_none() => file = Some(path.to_owned()),
+                    extra => return Err(format!("compile takes one file, and {extra} is a second one")),
+                }
+            }
+            Ok(Command::Compile {
+                file: file.ok_or("compile needs a file")?,
+                output,
+                includes,
+            })
+        }
         Some(command) => Err(format!("no command has the name {command}")),
         None => Err("give a command".to_owned()),
     }
@@ -101,6 +131,16 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let program = match std::env::current_exe().and_then(|executable| Program::read(&executable)) {
+        Ok(program) => program,
+        Err(error) => {
+            warn(&format!("kvik: {error}"));
+            return ExitCode::FAILURE;
+        }
+    };
+    if let Some(program) = program {
+        return on_engine_thread(async move || run_program(program, arguments).await);
+    }
     let command = match parse(Vec::<String>::into_iter(arguments)) {
         Ok(Command::Help) => {
             _ = io::stdout().write_all(USAGE.as_bytes());
@@ -116,6 +156,20 @@ fn main() -> ExitCode {
         }
         Ok(command) => command,
     };
+    on_engine_thread(async move || match command {
+        Command::Run { file, args } => run(&file, args).await,
+        Command::Test {
+            paths,
+            filter,
+            fail_fast,
+        } => test(paths, kvik_test::Options { filter, fail_fast }).await,
+        Command::Compile { file, output, includes } => compile(&file, output, &includes),
+        Command::Help | Command::Version => 0,
+    })
+}
+
+/// Run `work` on a thread with the stack of the engine and a local event loop, and end the process with its exit code.
+fn on_engine_thread(work: impl AsyncFnOnce() -> i32 + Send + 'static) -> ExitCode {
     let thread = std::thread::Builder::new()
         .name("kvik".to_owned())
         .stack_size(kvik::THREAD_STACK)
@@ -124,17 +178,7 @@ fn main() -> ExitCode {
                 .enable_all()
                 .build_local(tokio::runtime::LocalOptions::default());
             let code = match runtime {
-                Ok(runtime) => runtime.block_on(async {
-                    match command {
-                        Command::Run { file, args } => run(&file, args).await,
-                        Command::Test {
-                            paths,
-                            filter,
-                            fail_fast,
-                        } => test(paths, kvik_test::Options { filter, fail_fast }).await,
-                        Command::Help | Command::Version => 0,
-                    }
-                }),
+                Ok(runtime) => runtime.block_on(work()),
                 Err(error) => {
                     warn(&format!("kvik: the event loop did not start: {error}"));
                     1
@@ -165,7 +209,23 @@ async fn run(file: &str, args: Vec<String>) -> i32 {
         warn(&format!("kvik: the path {} is not valid UTF-8", path.display()));
         return 1;
     };
-    let runtime = match start(args).await {
+    run_main(path, file, args, Options::default()).await
+}
+
+/// Run the compiled `program` with `args`, and give its exit code.
+async fn run_program(program: Program, args: Vec<String>) -> i32 {
+    let entry = program.entry().to_owned();
+    let options = Options {
+        program: Some(program),
+        ..Options::default()
+    };
+    run_main(&entry, &entry, args, options).await
+}
+
+/// Run the main module `path`, which the user knows as `file`, with `args` in a runtime of `options`, and give the exit
+/// code.
+async fn run_main(path: &str, file: &str, args: Vec<String>, options: Options) -> i32 {
+    let runtime = match start(args, options).await {
         Ok(runtime) => runtime,
         Err(error) => {
             warn(&format!("kvik: the runtime did not start: {error}"));
@@ -216,7 +276,14 @@ async fn test(paths: Vec<PathBuf>, options: kvik_test::Options) -> i32 {
         warn("error: No test modules found");
         return 1;
     }
-    let summary = match kvik_test::run(&files, &options, async || start(Vec::new()).await, &mut io::stdout()).await {
+    let summary = match kvik_test::run(
+        &files,
+        &options,
+        async || start(Vec::new(), Options::default()).await,
+        &mut io::stdout(),
+    )
+    .await
+    {
         Ok(summary) => summary,
         Err(error) => {
             warn(&format!("kvik: cannot write the report: {error}"));
@@ -234,9 +301,99 @@ async fn test(paths: Vec<PathBuf>, options: kvik_test::Options) -> i32 {
     }
 }
 
-/// A runtime with every module of kvik, and the arguments of the program.
-async fn start(args: Vec<String>) -> Result<Runtime, kvik::Error> {
-    let runtime = Runtime::new().await?;
+/// Write the executable of the program `file`, with the modules of `includes`, to `output` or to the name that Deno
+/// infers, and give the exit code.
+fn compile(file: &str, output: Option<PathBuf>, includes: &[PathBuf]) -> i32 {
+    let output = match output {
+        Some(output) if output.as_os_str().to_string_lossy().ends_with('/') => output.join(inferred_name(file)),
+        Some(output) => output,
+        None => PathBuf::from(inferred_name(file)),
+    };
+    if let Err(error) = prepare_output(&output) {
+        warn(&format!("kvik: {error}"));
+        return 1;
+    }
+    let written = std::env::current_exe()
+        .map_err(|error| format!("cannot find the kvik binary: {error}"))
+        .and_then(|binary| {
+            let program = Program::compile(Path::new(file), includes).map_err(|error| error.to_string())?;
+            program
+                .write_executable(&binary, &output)
+                .map_err(|error| error.to_string())
+        });
+    match written {
+        Ok(()) => {
+            warn(&format!("Compile {file} to {}", output.display()));
+            0
+        }
+        Err(error) => {
+            _ = std::fs::remove_file(&output);
+            warn(&format!("kvik: {error}"));
+            1
+        }
+    }
+}
+
+/// Make room for the executable `output`, as `deno compile` does: a folder and a file that is no compiled program stay,
+/// an old compiled program goes, so the new one is a new file, and a missing parent folder comes.
+fn prepare_output(output: &Path) -> Result<(), String> {
+    if output.is_dir() {
+        return Err(format!(
+            "cannot compile to {} because a folder of that name exists: give --output another name",
+            output.display()
+        ));
+    }
+    if output.exists() {
+        if !matches!(Program::read(output), Ok(Some(_))) {
+            return Err(format!(
+                "cannot compile to {} because the file exists and is no compiled program: remove it, or give --output \
+                 another name",
+                output.display()
+            ));
+        }
+        return std::fs::remove_file(output).map_err(|error| format!("cannot remove {}: {error}", output.display()));
+    }
+    match output.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        Some(parent) if parent.is_file() => Err(format!(
+            "cannot compile to {} because its parent {} is a file: give --output another name",
+            output.display(),
+            parent.display()
+        )),
+        Some(parent) => {
+            std::fs::create_dir_all(parent).map_err(|error| format!("cannot create {}: {error}", parent.display()))
+        }
+        None => Ok(()),
+    }
+}
+
+/// The name of the executable of `file`, as `deno compile` infers it: the file name without its extension, else the name
+/// of its folder for `main`, `mod`, `index`, and `cli`, and without a version after an `@` that does not start it.
+fn inferred_name(file: &str) -> String {
+    let path = Path::new(file);
+    let stem = path
+        .file_stem()
+        .map_or_default(|stem| stem.to_string_lossy().into_owned());
+    let mut name = if matches!(stem.as_str(), "main" | "mod" | "index" | "cli") {
+        std::path::absolute(path)
+            .ok()
+            .and_then(|path| {
+                path.parent()
+                    .and_then(Path::file_name)
+                    .map(|name| name.to_string_lossy().into_owned())
+            })
+            .unwrap_or(stem)
+    } else {
+        stem
+    };
+    if let Some(at) = name.find('@').filter(|at| *at > 0) {
+        name.truncate(at);
+    }
+    name
+}
+
+/// A runtime of `options` with every module of kvik, and the arguments of the program.
+async fn start(args: Vec<String>, options: Options) -> Result<Runtime, kvik::Error> {
+    let runtime = Runtime::new_with(options).await?;
     kvik::install(&runtime).await?;
     kvik::tui::install(&runtime, kvik::tui::Terminal::Auto).await?;
     kvik::process::set_args(&runtime, args);
@@ -245,7 +402,7 @@ async fn start(args: Vec<String>) -> Result<Runtime, kvik::Error> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, parse};
+    use super::{Command, inferred_name, parse};
 
     fn parsed(line: &[&str]) -> Result<Command, String> {
         parse(line.iter().map(|argument| (*argument).to_owned()))
@@ -259,6 +416,40 @@ mod tests {
                 file: "main.ts".to_owned(),
                 args: vec!["--help".to_owned(), "-V".to_owned(), "x".to_owned()],
             })
+        );
+    }
+
+    #[test]
+    fn the_name_of_an_executable_is_the_one_that_deno_infers() {
+        let names: Vec<String> = [
+            "server.ts",
+            "tools/abc/main.ts",
+            "abc/mod.js",
+            "abc/index.ts",
+            "abc/cli.ts",
+            "abc@0.1.0.ts",
+            "@abc.ts",
+        ]
+        .into_iter()
+        .map(inferred_name)
+        .collect();
+
+        assert_eq!(names, ["server", "abc", "abc", "abc", "abc", "abc", "@abc"]);
+    }
+
+    #[test]
+    fn compile_takes_its_options_in_any_order() {
+        assert_eq!(
+            parsed(&["compile", "--include", "a.ts", "main.ts", "-o", "out", "--include=b.ts"]),
+            Ok(Command::Compile {
+                file: "main.ts".to_owned(),
+                output: Some("out".into()),
+                includes: vec!["a.ts".into(), "b.ts".into()],
+            })
+        );
+        assert_eq!(
+            parsed(&["compile", "main.ts", "other.ts"]),
+            Err("compile takes one file, and other.ts is a second one".to_owned())
         );
     }
 

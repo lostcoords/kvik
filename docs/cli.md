@@ -25,8 +25,11 @@ kvik --help
 
 - `<file>` is a `.ts` or a `.js` file. A path is relative to the current folder.
 - `kvik run` gives each argument after `<file>` to the program, as it is. A flag of kvik comes before `<file>`.
-- `kvik compile` writes one executable. `--output` (`-o`) names it. The default is the name that Deno infers from
-  `<file>`, in the current folder. (Check the rule of Deno in its source before the code.)
+- `kvik compile` writes one executable. `--output` (`-o`) names it; an output that ends with `/` is a folder for it. The
+  default is the name that Deno infers from `<file>`, in the current folder: the file name without its extension, the
+  name of its folder for `main`, `mod`, `index`, and `cli`, and the part before an `@` that does not start the name.
+  As in Deno, a missing parent folder comes, an old compiled program is removed first, and a folder or a file that is
+  no compiled program stops the compile. The line `Compile <file> to <output>` goes to stderr.
 - `--include <path>` adds a module that no static import reaches, as in `deno compile`. It can repeat.
 - A compiled program gives each of its arguments to the program. It has no subcommands and no flags of kvik.
 
@@ -152,9 +155,12 @@ is the one of `node:process`, which Deno also gives.
 2. Strip each `.ts` file, and compile each module to QuickJS bytecode.
 3. Copy the running `kvik` binary to the output, and add the bytecode and a trailer to it.
 
-- The payload is a table of modules: the name of each module, its bytecode, and the name of the entry.
-- The trailer holds a magic text, an engine stamp, and the length of the payload as a little-endian `u64`. A start of
-  `kvik` reads the end of its own file. When it finds the trailer, it runs the payload.
+- The payload is a table of modules: the name of each module, its path below the folder of the program, its bytecode,
+  and the name of the entry. The name of a module is the absolute path of its file at the compile, so each import in
+  its bytecode resolves as it did then, and a stack names the source file. `kvik_core::Program` holds it.
+- The trailer holds the engine stamp, its length, the length of the payload as a little-endian `u64`, and the magic
+  text `KVIKPROG`. A start of `kvik` reads the end of its own file (on macOS, the bytes before the code signature).
+  When it finds the trailer, it runs the payload with each argument, and reads no module file.
 - QuickJS bytecode needs the exact engine build. The stamp holds the version of kvik and the version of rquickjs, and
   a wrong stamp stops the start with an error. quickjs-ng `qjs --compile` and `tjs compile` check only their magic
   text; kvik checks more, because a payload can move to another binary.
@@ -164,9 +170,10 @@ is the one of `node:process`, which Deno also gives.
 - An `import()` of a file that is not in the payload throws. Its error names the file and `--include`.
 - On macOS, the output has an ad-hoc signature, as in `deno compile`: `codesign --verify` passes.
 - The modules `kvik:*` are in the binary already, so the payload holds only the files of the program.
-- A compiled module keeps its path relative to the folder of `<file>`. Its `import.meta.url` is that path below the
-  folder of the executable. The entry has `import.meta.main` set to `true`, as in Deno. (The compiled entry of
-  txiki.js has `false`; kvik does not copy that.)
+- A compiled module keeps its path relative to the deepest folder that holds each module of the program (the folder
+  of `<file>` when no import leaves it). Its `import.meta.url`, `filename`, and `dirname` are that path below the
+  folder of the executable, and an import of such a path finds the module in the program. The entry has
+  `import.meta.main` set to `true`, as in Deno. (The compiled entry of txiki.js has `false`; kvik does not copy that.)
 - The first version copies the full binary, with the TypeScript stripper. A smaller stub with no stripper comes
   later, with `--target`.
 
@@ -193,9 +200,11 @@ is the one of `node:process`, which Deno also gives.
 
 - Copy Deno (the user, 2026-12-04).
 - `exitCode`: the default export of `kvik:process`, as above.
-- macOS: an ad-hoc signature, as `deno compile` gives. First try: append the payload, then `codesign --force -s -`.
-  If `codesign --verify` then fails, put the payload in a Mach-O section, as Deno does with `libsui`. That needs a new
-  dependency, so ask first.
+- macOS: an ad-hoc signature, as `deno compile` gives. `codesign` refuses a file with bytes after `__LINKEDIT`
+  ("main executable failed strict validation"), so `kvik compile` removes the signature of the copy, appends the
+  payload, grows the segment `__LINKEDIT` to the end of the file, and signs with `codesign --force -s -`. `codesign
+  --verify --strict` passes, and no dependency comes (`libsui` of Deno would bring `image`, `object`, and others). A
+  universal binary stops the compile. (2026-12-04)
 - `kvik run` ends at the first fault with exit code 1, as Deno does. A host such as yuke keeps its own choice
   through `set_fault_function`.
 
