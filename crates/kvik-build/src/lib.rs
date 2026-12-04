@@ -16,7 +16,7 @@ use rquickjs::{CatchResultExt, Context, Ctx, Module, Runtime, WriteOptions};
 pub use typescript::strip;
 
 /// The sources that decide the output of [`strip`]: the oxc versions of `Cargo.toml` and the stripper. A cache key
-/// holds them, so a change of either one makes new cache entries.
+/// holds them.
 pub const STRIP_SOURCES: [&str; 2] = [include_str!("../Cargo.toml"), include_str!("typescript.rs")];
 
 /// The constant of `baked.rs` that gives `TABLE` to kvik.
@@ -65,7 +65,6 @@ fn bake(modules: &Path, prefix: &str, output: &Path) -> Result<(), Box<dyn Error
         println!("cargo::rerun-if-changed={}", modules.display());
     }
 
-    // The bytecode holds numbers in the byte order of the build host, and the engine reads it without a check.
     let host = if cfg!(target_endian = "little") {
         "little"
     } else {
@@ -122,15 +121,13 @@ fn collect(
     Ok(())
 }
 
-/// The bytecode of the module `name`. Each module gets its own context, so the empty modules of the imports of one
-/// module do not stand in for another module.
+/// The bytecode of the module `name`.
 fn compile(runtime: &Runtime, name: &str, javascript: &str) -> Result<Vec<u8>, Box<dyn Error>> {
     let context = Context::full(runtime)?;
     context.with(|ctx| {
         let module = Module::declare(ctx.clone(), name, javascript)
             .catch(&ctx)
             .map_err(|error| format!("{name}: {error}"))?;
-        // The source text goes, and the lines stay: a stack names them, and `import()` needs them.
         let options = WriteOptions {
             strip_source: true,
             ..WriteOptions::default()
@@ -154,7 +151,7 @@ impl Resolver for KeepName {
     }
 }
 
-/// An empty module for each import, because the engine loads the imports of a module that it declares.
+/// An empty module for each import.
 struct EmptyModule;
 
 impl Loader for EmptyModule {
@@ -169,8 +166,7 @@ impl Loader for EmptyModule {
 }
 
 /// Check that each module of `modules/runtime/` has a declaration `declare module "<prefix>:<name>"` in `types/`, and
-/// each such declaration has its code. Authors type-check against the declaration, so a module without one, or a
-/// declaration without code, would let the type check and the runtime disagree. A name with a `/`, such as
+/// each such declaration has its code. A name with a `/`, such as
 /// `<prefix>:internal/native`, is not public, and a declaration of another prefix is an augmentation.
 ///
 /// # Errors

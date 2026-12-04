@@ -9,7 +9,7 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# oxc makes a breaking release each week, so each crate pins one exact version. The strip cache key holds this file.
+# External: oxc makes a breaking release each week, so each crate pins one exact version.
 oxc_allocator = "=0.153.0"
 oxc_ast = "=0.153.0"
 oxc_ast_visit = "=0.153.0"
