@@ -2,7 +2,6 @@
 //! `kvik:internal/process/native`. A host adds them to a runtime with [`install`], then gives the arguments with
 //! [`set_args`]. [`programs`] starts and stops the programs, also for the natives of a host.
 
-// `MODULES`: the built-in modules that `build.rs` baked from `modules/`.
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }
@@ -86,7 +85,6 @@ impl Default for Host {
             args: RefCell::default(),
             exit_code: Cell::new(0),
             exit: RefCell::new(Rc::new(|code| {
-                // The process ends with no unwind, so nothing else writes the buffers.
                 _ = std::io::stdout().flush();
                 _ = std::io::stderr().flush();
                 std::process::exit(code);

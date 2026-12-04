@@ -106,7 +106,6 @@ pub(crate) fn add_own<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Re
         Function::new(ctx.clone(), |ctx: Ctx<'js>, code: i32| {
             let host = state::<Rc<Host>>(&ctx)?;
             host.exit_code.set(code);
-            // The clone ends the borrow, so the function of the host can set another one.
             let exit = Rc::clone(&host.exit.borrow());
             exit(code);
             Ok::<_, rquickjs::Error>(())
@@ -118,7 +117,6 @@ pub(crate) fn add_own<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Re
 /// Add the functions of `kvik:process` to `object`, the export object of the native module: `processEnv`,
 /// `processSpawn`, `processStatus`, `processKill`, and `processStop` here, and the functions of the pipes.
 pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
-    // A missing variable and a value that is not valid Unicode both give `undefined`.
     object.set(
         "processEnv",
         Function::new(ctx.clone(), |name: String| std::env::var(name).ok())?,
@@ -138,7 +136,6 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
             )?;
             let answer = Object::new(ctx)?;
             answer.set("child", child)?;
-            // The leader of the group has the id of the group.
             answer.set("pid", spawned.group.as_raw_nonzero().get())?;
             Ok::<_, rquickjs::Error>(answer)
         })?,
@@ -148,20 +145,17 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
         Function::new(ctx.clone(), |ctx: Ctx<'js>, child: Class<'js, Child>| {
             let mut status = child.borrow().status.clone();
             Promise::wrap_future(&ctx.clone(), async move {
-                // The future holds the child, so the program runs until its exit without a reference of the script.
                 let exited = status
                     .wait_for(Option::is_some)
                     .await
                     .ok()
                     .and_then(|status| status.clone());
                 drop(child);
-                // The wait task ends without a status only when the host runtime shuts down.
                 let status = exited
                     .unwrap_or_else(|| Err("the wait of the program ended".to_owned()))
                     .map_err(|message| throw(&ctx, ErrorClass::Error, &message))?;
                 let object = Object::new(ctx.clone())?;
                 object.set("code", status.code)?;
-                // `null` as the type says: a `None` alone would be `undefined`.
                 match status.signal {
                     Some(name) => object.set("signal", name)?,
                     None => object.set("signal", Value::new_null(ctx.clone()))?,
@@ -192,7 +186,6 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
         Function::new(ctx.clone(), |child: Class<'js, Child>| {
             let state = child.borrow();
             if state.exited() {
-                // A process that the program left can still hold a pipe open.
                 kill_rest_of_group(state.group);
             } else {
                 state.stop.cancel();
@@ -209,7 +202,6 @@ fn add_pipes<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> 
         Function::new(
             ctx.clone(),
             |ctx: Ctx<'js>, child: Class<'js, Child>, stream: String| {
-                // The future owns the reader during the read, so no borrow of the child lasts across a poll.
                 let (reader, closed) = {
                     let mut state = child.borrow_mut();
                     let pipe = state.pipe(&stream);
@@ -226,7 +218,6 @@ fn add_pipes<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> 
                         })?,
                         () = closed.cancelled() => return Ok(None),
                     };
-                    // At the end, the reader drops, so a later read gives the end too. After a close, the pipe stays closed.
                     if count == 0 || closed.is_cancelled() {
                         return Ok(None);
                     }

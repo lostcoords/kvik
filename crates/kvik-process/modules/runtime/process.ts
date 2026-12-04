@@ -25,7 +25,6 @@ export const env = { get: (name: string): string | undefined => processEnv(name)
 export const args: readonly string[] = Object.freeze(processArgs());
 
 export function exit(code?: number): never {
-  // As in Deno: a number sets the code first, and no number takes the code that the script set.
   const exitCode = typeof code === "number" ? code : processExitCode();
   processExit(exitCode);
   throw new Error("The host did not end the process");
@@ -57,7 +56,6 @@ export class Command {
     this.#signal = options.signal;
   }
 
-  // A run until the end is a spawn and its output. `async` turns a failed start into a rejection.
   async output(): Promise<CommandOutput> {
     return this.spawn().output();
   }
@@ -89,7 +87,6 @@ function outputStream(
   const stream = new ReadableStream<Uint8Array<ArrayBuffer>>(
     {
       pull: async (controller: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>) => {
-        // After a cancel, `enqueue` and `close` throw, and the stream ignores that failure.
         const chunk = await processRead(child, name).catch((error: unknown) => {
           ended.resolve();
           throw error;
@@ -103,7 +100,6 @@ function outputStream(
         processClose(child, name);
       },
     },
-    // Each read pulls one chunk from the pipe, so nothing waits in a queue.
     { highWaterMark: 0 },
   );
   return { stream, ended: ended.promise };
@@ -119,7 +115,6 @@ class Child implements ChildProcess {
   constructor(native: ProcessChild, pid: number, request: ProcessRequest, signal: AbortSignal | undefined) {
     this.#native = native;
     this.pid = pid;
-    // The status holds the native child, so the program runs until its end without a reference to this object.
     this.status = processStatus(native).then((status) => Object.freeze({ success: status.code === 0, ...status }));
     const stdout = request.stdout ? outputStream(native, "stdout") : undefined;
     const stderr = request.stderr ? outputStream(native, "stderr") : undefined;
@@ -127,8 +122,6 @@ class Child implements ChildProcess {
     this.#stderr = stderr?.stream;
     if (signal !== undefined) {
       const removeStep = addAbortStep(signal, () => processStop(native));
-      // A process that the program left can hold a stream open after the exit, so the step waits for each stream that
-      // a read started. A stream without a read ends the step at the exit, so a caller that reads only `status` holds none.
       const settled = () =>
         Promise.all(
           [stdout, stderr].map((output) => (output && isDisturbed(output.stream) ? output.ended : undefined)),

@@ -1,5 +1,7 @@
-// The native module of `kvik:process`: the programs of crates/kvik-process/src/process.rs. A tuple argument crosses as
-// JSON, so an `undefined` item reaches Rust as `null`, and an optional item can take `undefined`.
+/**
+ * The native module of `kvik:process`: the programs. A tuple argument crosses as JSON: an `undefined` item reaches
+ * Rust as `null`, and an optional item can take `undefined`.
+ */
 
 declare module "kvik:internal/process/native" {
   /** What `processSpawn` starts: a program with its arguments, without a shell. */

@@ -1,5 +1,3 @@
-// The declaration of the public module `kvik:process`.
-
 /**
  * The process, as the namespace `Deno`: `args`, `exit`, and `exitCode`.
  * - `env` reads the environment of the process, as `Deno.env.get` does. It does not change the environment.

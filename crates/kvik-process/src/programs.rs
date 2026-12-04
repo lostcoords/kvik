@@ -36,8 +36,8 @@ pub fn shell() -> &'static Path {
     if bash.exists() { bash } else { Path::new("/bin/sh") }
 }
 
-/// Make the child of `command` lead a new session with no controlling terminal, so a prompt such as the password of
-/// `ssh` fails at once instead of a read of the terminal of the process. The new session is a new process group too.
+/// Make the child of `command` lead a new session with no controlling terminal: a prompt such as the password of
+/// `ssh` fails at once. The new session is a new process group too.
 #[expect(
     unsafe_code,
     reason = "the hook runs between fork and exec, where only async-signal-safe calls are sound"
@@ -131,7 +131,6 @@ pub async fn stop_group(group: Pid, child: &mut Child) -> io::Result<ExitStatus>
         signal_group(group, Signal::KILL)?;
         return child.wait().await;
     };
-    // The wait reaped the leader, so a check finds only the other processes. They get the rest of the grace.
     while group_has_processes(group) && tokio::time::Instant::now() < deadline {
         tokio::time::sleep(GROUP_POLL).await;
     }
@@ -139,15 +138,14 @@ pub async fn stop_group(group: Pid, child: &mut Child) -> io::Result<ExitStatus>
     status
 }
 
-/// Kill each process that remains in `group` after the wait reaped its leader. macOS can refuse this kill with `EPERM`
-/// although no process of the group remains, so a refusal is no failure: a process that the kill misses ends by itself.
+/// Kill each process that remains in `group` after the wait reaped its leader. A refused kill is no failure.
 pub fn kill_rest_of_group(group: Pid) {
-    // A refused kill leaves nothing that the caller can do.
+    // External: macOS can refuse this kill with `EPERM` although no process of the group remains.
     _ = signal_group(group, Signal::KILL);
 }
 
 /// Whether `group` still holds a process. Only `ESRCH` says that it holds none. A refused check, for example of a
-/// process that changed its user, still counts as a process, so the kill after the grace comes.
+/// process that changed its user, still counts as a process.
 pub(crate) fn group_has_processes(group: Pid) -> bool {
     rustix::process::test_kill_process_group(group) != Err(rustix::io::Errno::SRCH)
 }
@@ -172,14 +170,12 @@ pub(crate) fn spawn_program(program: &Program) -> Result<Spawned, OsError> {
     }
     command.envs(&program.env);
     new_session(&mut command);
-    // Deno puts the program before the text of the error.
     let fail = |error: &io::Error| {
         let mut failure = OsError::new(error);
         failure.message = format!("Failed to spawn '{}': {}", program.command, failure.message);
         failure
     };
     let mut child = command.spawn().map_err(|error| {
-        // Deno names a missing working folder, and gives a missing program the text of its kind.
         let missing_cwd = program.cwd.as_ref().filter(|cwd| !Path::new(cwd).is_dir());
         let error = match (error.kind(), missing_cwd) {
             (io::ErrorKind::NotFound, Some(cwd)) => {
@@ -190,7 +186,7 @@ pub(crate) fn spawn_program(program: &Program) -> Result<Spawned, OsError> {
         };
         fail(&error)
     })?;
-    // The command keeps copies of the pipe write ends, so a read sees the end only after this drop.
+    // External: the command keeps copies of the pipe write ends, so a read sees the end only after this drop.
     drop(command);
     let group = group_of(&child).map_err(|error| fail(&error))?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
@@ -202,7 +198,6 @@ pub(crate) fn spawn_program(program: &Program) -> Result<Spawned, OsError> {
             status = child.wait() => status,
             () = stopped.cancelled() => stop_group(group, &mut child).await,
         };
-        // No receiver is left when the runtime ended first.
         _ = sender.send(Some(status.map(status_of).map_err(|error| error.to_string())));
     });
     Ok(Spawned {
