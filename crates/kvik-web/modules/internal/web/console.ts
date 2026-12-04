@@ -3,12 +3,10 @@
  * function of the host. `kvik:internal/web` installs the object.
  */
 import { writeConsole } from "kvik:internal/native";
+import { inspect } from "kvik:internal/web/inspect";
 
 /** The level of an entry, as the host shows it. */
 type ConsoleLevel = "debug" | "info" | "warn" | "error";
-
-/** The depth of nested objects that a line shows. A deeper object shows as `[Object]`. */
-const DEPTH = 4;
 
 /**
  * The text of `args` with the directives of the Console Standard: `%s` (`String`), `%d` and `%i` (`parseInt`), `%f`
@@ -36,75 +34,13 @@ function format(args: readonly unknown[]): string {
           case "%c":
             return "";
           default:
-            return view(value);
+            return inspect(value);
         }
       }),
     );
   }
-  for (const value of rest) parts.push(typeof value === "string" ? value : view(value));
+  for (const value of rest) parts.push(typeof value === "string" ? value : inspect(value));
   return parts.join(" ");
-}
-
-/** The object view of `value`. */
-function view(value: unknown): string {
-  return inspect(value, new Set(), 0);
-}
-
-/** A readable text of `value` with a bounded depth. A cycle shows as `[Circular]`, and an accessor as `[Getter]`. */
-function inspect(value: unknown, seen: Set<object>, depth: number): string {
-  switch (typeof value) {
-    case "string":
-      return JSON.stringify(value);
-    case "bigint":
-      return `${value}n`;
-    case "symbol":
-      return value.toString();
-    case "function":
-      return `[Function ${value.name || "(anonymous)"}]`;
-    case "object":
-      break;
-    default:
-      return String(value);
-  }
-  if (value === null) return "null";
-  if (value instanceof Error) {
-    // External: QuickJS gives only the frames in `stack`, so the line names the error first.
-    const head = `${value.name}: ${value.message}`;
-    return typeof value.stack === "string" && value.stack.length > 0 ? `${head}\n${value.stack.trimEnd()}` : head;
-  }
-  if (value instanceof Date) return Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString();
-  if (seen.has(value)) return "[Circular]";
-  if (depth >= DEPTH) return Array.isArray(value) ? "[Array]" : "[Object]";
-  seen.add(value);
-  try {
-    const nested = (item: unknown) => inspect(item, seen, depth + 1);
-    if (Array.isArray(value)) return `[${value.map(nested).join(", ")}]`;
-    if (value instanceof Map) {
-      const entries = [...value].map((entry) => {
-        const [key, item] = entry;
-        return `${nested(key)} => ${nested(item)}`;
-      });
-      return `Map(${value.size}) {${entries.length === 0 ? "" : ` ${entries.join(", ")} `}}`;
-    }
-    if (value instanceof Set) {
-      const items = [...value].map(nested);
-      return `Set(${value.size}) {${items.length === 0 ? "" : ` ${items.join(", ")} `}}`;
-    }
-    const fields = Object.entries(Object.getOwnPropertyDescriptors(value))
-      .filter((entry) => {
-        const [, descriptor] = entry;
-        return descriptor.enumerable;
-      })
-      .map((entry) => {
-        const [key, descriptor] = entry;
-        return `${key}: ${"value" in descriptor ? nested(descriptor.value) : "[Getter]"}`;
-      });
-    const name = Object.getPrototypeOf(value)?.constructor?.name;
-    const prefix = typeof name === "string" && name !== "Object" ? `${name} ` : "";
-    return `${prefix}{${fields.length === 0 ? "" : ` ${fields.join(", ")} `}}`;
-  } finally {
-    seen.delete(value);
-  }
 }
 
 /** The number of open groups. */
@@ -168,8 +104,8 @@ function table(data: unknown, properties?: readonly string[]): void {
   const body = items.map((row) => {
     const [index, item] = row;
     const record = typeof item === "object" && item !== null ? (item as Record<string, unknown>) : undefined;
-    const cells = shown.map((key) => (record !== undefined && Object.hasOwn(record, key) ? view(record[key]) : ""));
-    return [index, ...cells, ...(header.length > shown.length + 1 ? [record === undefined ? view(item) : ""] : [])];
+    const cells = shown.map((key) => (record !== undefined && Object.hasOwn(record, key) ? inspect(record[key]) : ""));
+    return [index, ...cells, ...(header.length > shown.length + 1 ? [record === undefined ? inspect(item) : ""] : [])];
   });
   write("debug", renderTable(header, body));
 }
@@ -216,7 +152,7 @@ export const console = {
     counts.set(name, 0);
   },
   dir(item?: unknown): void {
-    write("debug", view(item));
+    write("debug", inspect(item));
   },
   dirxml: method("debug"),
   group,
