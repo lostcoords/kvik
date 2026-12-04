@@ -44,7 +44,7 @@ pub struct Request {
     pub url: String,
     /// The headers. A name can repeat, and its values keep their order.
     pub headers: HeaderMap,
-    /// The body, in parts that the client sends in order, so a large body needs no copy. A request with no body has no
+    /// The body, in parts that the client sends in order. A request with no body has no
     /// parts.
     pub body: Vec<Bytes>,
     /// The longest wait for the peer. The connect, the send, and the head share one wait. Each body read has one
@@ -186,27 +186,22 @@ impl Client {
     ///
     /// Returns an [`Error`] if no response head arrives.
     pub async fn send(&self, request: Request) -> Result<Response, Error> {
-        // The deadline counts from here, before any preparation.
         let deadline = request.deadline.map(Instant::from_std);
         let idle_timeout = request.idle_timeout;
         let target = Target::parse(&request.url)?;
         let http_request = self.build(&target, request)?;
         let key = (target.tls, target.host.clone(), target.port);
 
-        // Connect, send, and the head wait share the idle deadline, so a silent peer never holds the call.
         let bound = earlier(idle_timeout.map(|idle| Instant::now() + idle), deadline);
-        let pooled = match self.pool.take(&key) {
+        let from_idle_connection = match self.pool.take(&key) {
             Some(open) => bounded(bound, send(open, http_request)).await?,
             None => Err(http_request),
         };
-        let (response, open) = match pooled {
+        let (response, open) = match from_idle_connection {
             Ok(head) => head,
-            // No idle connection took the request, so it never left, and a new connection carries it.
-            Err(http_request) => {
-                // A timeout before the connection opens proves that the request did not leave.
+            Err(unsent_request) => {
                 let open = bounded(bound.map(|(at, _)| (at, Error::ConnectTimeout)), self.connect(&target)).await?;
-                // A new connection that gives the request back never carried it.
-                bounded(bound, send(open, http_request))
+                bounded(bound, send(open, unsent_request))
                     .await?
                     .map_err(|_| Error::ConnectFailed)?
             }
@@ -245,7 +240,6 @@ impl Client {
                 .ok_or(Error::TlsSetupFailed)?
                 .with_no_client_auth(),
         );
-        // Two sends can build at once. The first set wins, and both use its value.
         Ok(Arc::clone(self.tls.get_or_init(|| built)))
     }
 
@@ -260,10 +254,10 @@ impl Client {
         } = request;
         let full = |result: Result<_, http::header::MaxSizeReached>| result.map_err(|_| Error::InvalidRequest);
         full(fields.try_insert(HOST, target.host_header.clone()))?;
-        // The client sends the whole body, so it decides the framing. RFC 9112 forbids both fields in one message.
+        // External: RFC 9112 forbids both fields in one message, and the client sends the whole body.
         fields.remove(TRANSFER_ENCODING);
         fields.remove(CONTENT_LENGTH);
-        // RFC 9110 asks for a length on a request of a method that defines content, even an empty one.
+        // External: RFC 9110 asks for a length on a request of a method that defines content, even an empty one.
         let length: usize = body.iter().map(Bytes::len).sum();
         if length != 0 || [Method::POST, Method::PUT, Method::PATCH].contains(&method) {
             full(fields.try_insert(CONTENT_LENGTH, HeaderValue::from(length)))?;
@@ -271,7 +265,7 @@ impl Client {
         if !fields.contains_key(USER_AGENT) {
             full(fields.try_insert(USER_AGENT, self.user_agent.clone()))?;
         }
-        // hyper takes no empty frame.
+        // External: hyper takes no empty frame.
         body.retain(|part| !part.is_empty());
         let mut http_request = http::Request::new(Parts(body.into_iter()));
         *http_request.method_mut() = method;
@@ -282,7 +276,6 @@ impl Client {
 
     /// Open a new connection: TCP, TLS for `https`, and HTTP/1.1.
     async fn connect(&self, target: &Target) -> Result<Open, Error> {
-        // A TLS configuration that fails to build fails the send before it connects.
         let tls = if target.tls { Some(self.tls()?) } else { None };
         let addresses = tokio::net::lookup_host((target.host.as_str(), target.port))
             .await
@@ -290,7 +283,6 @@ impl Client {
         let tcp = race(interleave(addresses), TcpStream::connect)
             .await
             .ok_or(Error::ConnectFailed)?;
-        // The request goes out in one write, so no small segment waits for an acknowledgment.
         tcp.set_nodelay(true).map_err(|_| Error::ConnectFailed)?;
         let socket: Box<dyn Socket> = if let Some(tls) = tls {
             let name = ServerName::try_from(target.host.clone()).map_err(|_| Error::BadUrl)?;
@@ -316,10 +308,8 @@ impl Client {
 fn with_verifier(
     builder: rustls::ConfigBuilder<rustls::ClientConfig, rustls::WantsVerifier>,
 ) -> Option<rustls::ConfigBuilder<rustls::ClientConfig, rustls::client::WantsClientCert>> {
-    // The probe drops a named path that does not exist, so a named path goes to the loader that keeps it.
     let named = std::env::var_os("SSL_CERT_FILE").is_some() || std::env::var_os("SSL_CERT_DIR").is_some();
     let loaded = match openssl_probe::probe().cert_file {
-        // The system tools write each root to the bundle, so one file read replaces hundreds.
         Some(bundle) if !named => rustls_native_certs::load_certs_from_paths(Some(&bundle), None),
         _ => rustls_native_certs::load_native_certs(),
     };
@@ -339,7 +329,6 @@ fn with_verifier(
 
     let file = std::env::var_os("SSL_CERT_FILE").unwrap_or_else(|| "/etc/ssl/cert.pem".into());
     let mut roots = rustls::RootCertStore::empty();
-    // A bad section loses only itself, as on the other platforms. The iterator ends at an I/O error.
     roots.add_parsable_certificates(CertificateDer::pem_file_iter(file).ok()?.flatten());
     (!roots.is_empty()).then(|| builder.with_root_certificates(roots))
 }
@@ -400,8 +389,8 @@ where
                     Poll::Pending => index += 1,
                 }
             }
-            // This poll also wakes the task when the delay ends.
-            if !running.is_empty() && delay.as_mut().poll(cx).is_pending() {
+            let delay_still_runs = !running.is_empty() && delay.as_mut().poll(cx).is_pending();
+            if delay_still_runs {
                 return Poll::Pending;
             }
             let Some(address) = waiting.next() else {
@@ -431,7 +420,7 @@ type Open = (http1::SendRequest<Parts>, Connection);
 /// A response head, and its connection until the connection ends.
 type Head = (http::Response<Incoming>, Option<Open>);
 
-/// The body of a request: one frame for each part, so hyper queues each buffer and copies none.
+/// The body of a request: one frame for each part.
 struct Parts(std::vec::IntoIter<Bytes>);
 
 impl hyper::body::Body for Parts {
@@ -464,7 +453,7 @@ async fn send(open: Open, request: http::Request<Parts>) -> Result<Result<Head, 
         if let Some(open) = &mut connection
             && Pin::new(open).poll(cx).is_ready()
         {
-            // A drop of the ended connection settles the request. hyper gives back a request that never left.
+            // External: hyper gives back a request that never left once the connection is dropped.
             connection = None;
         }
         response.as_mut().poll(cx)
@@ -543,8 +532,7 @@ impl Pooled {
         let Some((sender, mut connection)) = self.open.take() else {
             return;
         };
-        // One poll lets hyper read the rest of the body. hyper closes the connection if the rest has not arrived, so
-        // an unfinished answer never waits in the pool, and a cancelled stream still stops at the peer.
+        // External: one poll lets hyper read the rest of the body, and hyper closes the connection if it has not arrived.
         let ended = Pin::new(&mut connection)
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_ready();
@@ -562,7 +550,6 @@ impl Drop for Pooled {
 
 /// Name one hyper failure. A truncated message is a lost connection, and a parse failure a malformed response.
 fn error_of(error: &hyper::Error) -> Error {
-    // hyper refused to send the request, so nothing left.
     if error.is_user() {
         return Error::InvalidRequest;
     }
@@ -598,7 +585,6 @@ fn io_error(io: &io::Error) -> Error {
 fn earlier(idle: Option<Instant>, request: Option<Instant>) -> Option<(Instant, Error)> {
     match (idle, request) {
         (None, None) => None,
-        // The earlier deadline binds, and names the error.
         (None, Some(request)) => Some((request, Error::RequestTimeout)),
         (Some(idle), Some(request)) if request <= idle => Some((request, Error::RequestTimeout)),
         (Some(idle), _) => Some((idle, Error::IdleTimeout)),
@@ -632,7 +618,7 @@ impl Target {
             .as_str()
             .rsplit_once('@')
             .map_or(authority.as_str(), |(_, rest)| rest);
-        // The parser keeps a port that is no number, and `Authority::port` then reports none.
+        // External: the parser keeps a port that is no number, and `Authority::port` then reports none.
         let port = match host_and_port.get(host.len()..).and_then(|rest| rest.strip_prefix(':')) {
             Some(port) => port.parse().map_err(|_| Error::BadUrl)?,
             None if tls => 443,
@@ -656,14 +642,13 @@ pub struct Body {
     incoming: Incoming,
     idle_timeout: Option<Duration>,
     deadline: Option<Instant>,
-    /// The timer of the read deadlines. Each read for more bytes resets it, so the body allocates it once.
+    /// The timer of the read deadlines. Each read for more bytes resets it.
     timer: Option<Pin<Box<Sleep>>>,
     /// The error of the armed deadline, or `None` while no read waits.
     armed: Option<Error>,
     /// The body ended or failed. It returns nothing more.
     done: bool,
-    /// The fields drop in order, so a drop of the body drops `incoming` first. hyper then reads the rest of the body
-    /// for the next request.
+    /// Keep this field after `incoming`: the drop of the body drops `incoming` first.
     pooled: Pooled,
 }
 
@@ -702,7 +687,6 @@ impl Body {
         loop {
             match Pin::new(&mut self.incoming).poll_frame(cx) {
                 Poll::Ready(Some(Ok(frame))) => {
-                    // A trailer frame carries no body bytes.
                     if let Ok(data) = frame.into_data()
                         && !data.is_empty()
                     {

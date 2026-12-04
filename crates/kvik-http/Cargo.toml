@@ -9,7 +9,6 @@ repository.workspace = true
 publish = false
 
 [features]
-# The feature exposes the loopback server of the tests to the tests of other crates.
 testing = ["tokio/io-util"]
 
 [dependencies]
@@ -21,7 +20,7 @@ rustls = { version = "0.23.46", default-features = false, features = ["aws-lc-rs
 tokio = { workspace = true, features = ["net", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false }
 
-# rustls-native-certs links Security.framework on macOS, so the client reads the roots file there itself.
+# External: rustls-native-certs links Security.framework on macOS, so the client reads the roots file there itself.
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 openssl-probe = "0.2.1"
 rustls-native-certs = "0.8.4"

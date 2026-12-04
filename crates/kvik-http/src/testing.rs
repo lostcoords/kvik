@@ -136,7 +136,6 @@ async fn serve_all(listener: TcpListener, answers: Vec<Answer>) -> Vec<Seen> {
         while let Some(mut request) = read_request(&mut stream).await {
             request.connection = connection;
             let answer = &answers[seen.len()];
-            // The last answer closes the connection, so the task ends without a wait for the client.
             let last = seen.len() + 1 == answers.len();
             let close = last || request.values("connection") == ["close"];
             let open = write_answer(&mut stream, answer, close).await;
@@ -192,12 +191,10 @@ async fn write_answer(stream: &mut TcpStream, answer: &Answer, close: bool) -> b
         out.extend_from_slice(b"\r\n");
     }
     if answer.stall {
-        // A failed write means that the client already closed, as a stalled request expects.
         _ = stream.write_all(&out).await;
         wait_for_close(stream).await;
         return false;
     }
-    // One write, so the end of the body arrives with its last bytes.
     out.extend_from_slice(b"0\r\n\r\n");
     stream.write_all(&out).await.is_ok() && !close
 }

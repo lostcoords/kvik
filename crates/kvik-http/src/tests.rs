@@ -145,7 +145,6 @@ async fn requests_in_a_row_to_one_host_share_one_connection() {
     assert_eq!(connections(served).await, [0, 0, 0]);
 }
 
-// A stream reader stops after its last event and drops the body before it reads the end.
 #[tokio::test]
 async fn a_body_dropped_after_its_last_byte_gives_its_connection_back() {
     let (port, served) = serve(vec![answer(), answer()]).await;
@@ -167,7 +166,6 @@ async fn an_unread_body_that_arrived_whole_gives_its_connection_back() {
     let (port, served) = serve(vec![answer(), answer()]).await;
     let client = client();
 
-    // The server writes the head and the body at once, so the body arrives with the head.
     drop(client.send(post(port)).await.unwrap());
     assert_eq!(run(&client, post(port)).await.bytes, BODY.as_bytes());
 
@@ -190,9 +188,7 @@ async fn an_answer_with_no_body_gives_its_connection_back() {
     });
     let client = client();
 
-    // The caller drops the answer unread, as the sender of a notification does.
     drop(client.send(post(port)).await.unwrap());
-    // The peer accepts one connection only, so a second connection gets no answer.
     let second = tokio::time::timeout(Duration::from_secs(5), client.send(post(port))).await;
 
     assert_eq!(
@@ -232,7 +228,6 @@ async fn a_connection_that_the_peer_closed_while_idle_gives_way_to_a_new_one() {
         let (mut first, _) = listener.accept().await.unwrap();
         read_request(&mut first).await.unwrap();
         first.write_all(KEEP_OPEN).await.unwrap();
-        // The close comes after the client put the connection in its pool.
         close_asked.await.unwrap();
         drop(first);
         closed.send(()).unwrap();
@@ -245,9 +240,8 @@ async fn a_connection_that_the_peer_closed_while_idle_gives_way_to_a_new_one() {
     assert_eq!(run(&client, post(port)).await.bytes, b"ok");
     close.send(()).unwrap();
     close_seen.await.unwrap();
-    // tokio sees the close only when its I/O driver runs. A real request comes long after the close of an idle
-    // connection.
-    tokio::time::sleep(Duration::from_millis(20)).await;
+    let io_driver_turn = Duration::from_millis(20);
+    tokio::time::sleep(io_driver_turn).await;
     let out = run(&client, post(port)).await;
 
     assert_eq!((out.error, out.bytes), (None, b"ok".to_vec()));
@@ -262,10 +256,8 @@ async fn a_request_that_left_on_a_reused_connection_is_never_sent_again() {
         let (mut stream, _) = listener.accept().await.unwrap();
         read_request(&mut stream).await.unwrap();
         stream.write_all(KEEP_OPEN).await.unwrap();
-        // The second request arrives, and the connection ends with no answer.
         read_request(&mut stream).await.unwrap();
         drop(stream);
-        // A repeat of the request would open a new connection.
         tokio::time::timeout(Duration::from_millis(200), listener.accept())
             .await
             .is_ok()
@@ -281,7 +273,6 @@ async fn a_request_that_left_on_a_reused_connection_is_never_sent_again() {
 
 #[tokio::test]
 async fn the_client_owns_the_framing_and_the_user_agent_of_a_request_wins() {
-    // A wrong length makes both sides wait for bytes, so the idle timeout ends such a failure.
     let client = client();
     let mut seen = Vec::new();
     for (method, body) in [
@@ -297,7 +288,6 @@ async fn the_client_owns_the_framing_and_the_user_agent_of_a_request_wins() {
         .await;
         let mut request = Request::new(method, format!("http://127.0.0.1:{port}/"));
         request.headers.insert(USER_AGENT, HeaderValue::from_static("mine"));
-        // The client sends a whole body, so it removes the framing of the caller.
         request.headers.insert(CONTENT_LENGTH, HeaderValue::from_static("9"));
         request
             .headers
@@ -353,7 +343,6 @@ async fn a_redirect_and_a_compressed_body_reach_the_caller_as_they_are() {
 
 #[tokio::test]
 async fn stalled_body_hits_idle_timeout() {
-    // The server sends the head, then keeps the stream open with no body until the client closes it.
     let server = Answer {
         status: 200,
         stall: true,
@@ -389,7 +378,6 @@ async fn request_deadline_wins_over_longer_idle_timeout() {
     }
 }
 
-// The handshake never ends, so the idle deadline passes before the request leaves.
 #[tokio::test]
 async fn stalled_handshake_is_a_connect_timeout() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -446,7 +434,6 @@ async fn malformed_or_truncated_body_fails() {
     }
 }
 
-// A drop is the cancellation of Rust: the send future and the body each own the connection, so a drop closes it.
 #[tokio::test]
 async fn a_dropped_send_or_body_closes_the_connection() {
     for body_wait in [false, true] {
@@ -456,7 +443,6 @@ async fn a_dropped_send_or_body_closes_the_connection() {
             stall: body_wait,
             ..Answer::default()
         };
-        // The server returns only once the client closed the connection.
         let (port, served) = listen(server).await;
         let client = client();
         let request = || limited(post(port), Some(Duration::from_secs(30)), None);
@@ -498,7 +484,6 @@ async fn one_client_sends_concurrently() {
             stream.write_all(response.as_bytes()).await.unwrap();
         });
     }
-    // No server answers until all eight requests arrive, so requests in series cannot pass.
     let outcome = tokio::time::timeout(
         Duration::from_secs(5),
         Box::pin(async {
@@ -544,17 +529,15 @@ async fn send_error(url: &str) -> Option<Error> {
         .err()
 }
 
-// Each case fails before the request leaves, and the error names the step that failed.
 #[tokio::test]
 async fn a_failed_send_names_the_dns_or_the_connect() {
-    // Nothing listens on port 1. A freed ephemeral port can go to a parallel test before the connect.
-    let error = send_error("http://127.0.0.1:1/messages").await;
+    let nothing_listens = "http://127.0.0.1:1/messages";
+    let error = send_error(nothing_listens).await;
     assert_eq!(error, Some(Error::ConnectFailed));
-    // The `.invalid` top-level name never resolves (RFC 2606).
+    // External: the `.invalid` top-level name never resolves (RFC 2606).
     let error = send_error("http://host.invalid/messages").await;
     assert_eq!(error, Some(Error::DnsFailed));
 
-    // A plain HTTP peer answers the TLS hello with bytes that are no handshake.
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let peer = tokio::spawn(async move {
@@ -614,7 +597,6 @@ async fn race_two(fate: impl Fn(SocketAddr) -> Fate) -> (Option<SocketAddr>, Dur
             Ok(address)
         }
     });
-    // A race that waits for an attempt that never ends fails the test, and does not hang it.
     let winner = tokio::time::timeout(Duration::from_secs(60), racing)
         .await
         .expect("the race ends");
@@ -687,17 +669,14 @@ async fn the_winner_of_a_race_closes_the_attempts_that_lost() {
     })
     .await;
     assert_eq!(winner, Some(ipv4(1)));
-    // The winner drops its own guard, and the race drops the silent attempt.
     assert_eq!(dropped.load(std::sync::atomic::Ordering::Relaxed), 2);
 }
 
 #[tokio::test]
 async fn missing_root_certificates_fail_only_https() {
-    // A child process keeps the root-store settings apart from the other tests.
     const NO_ROOTS_CHILD: &str = "HTTP_TEST_NO_ROOTS_CHILD";
 
     if std::env::var_os(NO_ROOTS_CHILD).is_none() {
-        // A named file with no root and a named file that does not exist both leave no root, never the system roots.
         for file in ["/dev/null", "/nonexistent/kvik-test-roots.pem"] {
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "tests::missing_root_certificates_fail_only_https"])
@@ -729,7 +708,6 @@ async fn missing_root_certificates_fail_only_https() {
 #[cfg(target_os = "linux")]
 #[test]
 fn ssl_cert_dir_names_the_exact_roots() {
-    // A child process keeps the root-store settings apart from the other tests. Its variable holds the expected result.
     const FOLDER_CHILD: &str = "HTTP_TEST_FOLDER_CHILD";
 
     if let Ok(expected) = std::env::var(FOLDER_CHILD) {
@@ -742,7 +720,6 @@ fn ssl_cert_dir_names_the_exact_roots() {
     std::fs::create_dir_all(&empty).unwrap();
     let bundle = openssl_probe::probe().cert_file.unwrap();
     std::fs::copy(bundle, filled.join("roots.pem")).unwrap();
-    // A folder with roots supplies them. An empty folder leaves no root, never the system roots.
     for (folder, expected) in [(&filled, "roots"), (&empty, "none")] {
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tests::ssl_cert_dir_names_the_exact_roots"])
@@ -757,7 +734,6 @@ fn ssl_cert_dir_names_the_exact_roots() {
     std::fs::remove_dir_all(&base).unwrap();
 }
 
-// A test root and a server certificate for 127.0.0.1 that the root signed. The key belongs to the server certificate.
 const TEST_ROOT: &str = "-----BEGIN CERTIFICATE-----\nMIIBTTCB9KADAgECAgkAkvlkYLCR9qYwCgYIKoZIzj0EAwIwGTEXMBUGA1UEAwwO\neXVrZSB0ZXN0IHJvb3QwIBcNMjYxMTA0MDg0MDUwWhgPMjEyNjEwMTEwODQwNTBa\nMBkxFzAVBgNVBAMMDnl1a2UgdGVzdCByb290MFkwEwYHKoZIzj0CAQYIKoZIzj0D\nAQcDQgAEvJs2A5BJybNDPGYo2Wg7jU123ITXN8SgtoVG1ulkIM4DzvZtjyJ6atGJ\n348fQEscA5T/e9YoHCIrEvTl8fvgAKMjMCEwDwYDVR0TAQH/BAUwAwEB/zAOBgNV\nHQ8BAf8EBAMCAgQwCgYIKoZIzj0EAwIDSAAwRQIhALhtvWGrB80h1G0g208bHDNT\nR86FZ2jZuRRe+4t3EpLiAiBW/ebDm+qC4hhvk5LBvAGW6/Az6z3eJjBQN8Fo/Yhv\n7g==\n-----END CERTIFICATE-----\n";
 const TEST_SERVER_CERTIFICATE: &str = "-----BEGIN CERTIFICATE-----\nMIIBbDCCARKgAwIBAgIJAMwS4tTs0d6yMAoGCCqGSM49BAMCMBkxFzAVBgNVBAMM\nDnl1a2UgdGVzdCByb290MCAXDTI2MTEwNDA4NDA1MFoYDzIxMjYxMDExMDg0MDUw\nWjAUMRIwEAYDVQQDDAkxMjcuMC4wLjEwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNC\nAATHubM1nPCMEtWOgq6R+A+qa6CRD0M8/R3Sxjn0mX8I1L2kYuorctjekDaIf448\nSlqYQNlHDyxafCBOu0mi+MbZo0YwRDAPBgNVHREECDAGhwR/AAABMAwGA1UdEwEB\n/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMAoGCCqG\nSM49BAMCA0gAMEUCIC0sblwbN4PLuOPNFXOqhVpicXsA+qqEVI7imuTAc8VnAiEA\nz2DaaMCV6Texom4GdE4MEK3vFJJXHJz1A6TDdTsS2Co=\n-----END CERTIFICATE-----\n";
 const TEST_SERVER_KEY: &str = "-----BEGIN PRIVATE KEY-----\nMIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgbsZofkPG+78UBJHF\nIaSQYtPEmK8qMkTECacdfs/u8PKhRANCAATHubM1nPCMEtWOgq6R+A+qa6CRD0M8\n/R3Sxjn0mX8I1L2kYuorctjekDaIf448SlqYQNlHDyxafCBOu0mi+MbZ\n-----END PRIVATE KEY-----\n";
@@ -768,13 +744,11 @@ async fn ssl_cert_file_decides_whether_a_handshake_succeeds() {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer};
     use tokio::io::AsyncReadExt;
 
-    // A child process keeps the root-store settings apart from the other tests. The variable holds the expected result.
     const HANDSHAKE_CHILD: &str = "HTTP_TEST_HANDSHAKE_CHILD";
 
     let Ok(expected) = std::env::var(HANDSHAKE_CHILD) else {
         let folder = std::env::temp_dir().join(format!("kvik-http-handshake-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        // A bad section loses only itself. A file with only the server certificate lacks the root that signed it.
         let bad_section = format!("-----BEGIN CERTIFICATE-----\n!\n-----END CERTIFICATE-----\n{TEST_ROOT}");
         for (name, roots, expected) in [
             ("root", TEST_ROOT, "trusted"),
@@ -812,7 +786,6 @@ async fn ssl_cert_file_decides_whether_a_handshake_succeeds() {
     let port = listener.local_addr().unwrap().port();
     let server = tokio::spawn(async move {
         let (tcp, _) = listener.accept().await.unwrap();
-        // The client ends a rejected handshake, so only a trusted one reaches the request.
         let Ok(mut stream) = acceptor.accept(tcp).await else {
             return;
         };
@@ -868,7 +841,6 @@ fn url_parses_or_fails_as_bad_url() {
     }
 }
 
-// A socket or TLS read failure is a lost connection. Other invalid bytes are a malformed response.
 #[test]
 fn io_errors_map_to_errors() {
     let tls = io::Error::new(io::ErrorKind::InvalidData, rustls::Error::DecryptError);
