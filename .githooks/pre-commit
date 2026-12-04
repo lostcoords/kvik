@@ -1,9 +1,15 @@
 #!/bin/sh
-# Check the working tree without changes to its files or the index.
+# Check the content of the commit: the staged files, not the working tree, so unstaged work does not block a commit.
 set -e
-cd "$(git rev-parse --show-toplevel)"
-mise exec -- cargo fmt --all -- --check
-mise exec -- biome ci --error-on-warnings
-for config in crates/*/tsconfig.json; do
-  mise exec -- tsc -p "$config"
-done
+root=$(git rev-parse --show-toplevel)
+snapshot=$(mktemp -d)
+trap 'rm -rf "$snapshot"' EXIT
+git checkout-index --all --prefix="$snapshot/"
+# The tools come from the mise config of the repository, which mise trusts there and not in the snapshot.
+mise exec --cd "$root" -- sh -c '
+  set -e
+  cd "$1"
+  cargo fmt --all -- --check
+  biome ci --error-on-warnings
+  for config in crates/*/tsconfig.json; do tsc -p "$config"; done
+' sh "$snapshot"
