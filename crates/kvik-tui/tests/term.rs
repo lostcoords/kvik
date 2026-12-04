@@ -377,10 +377,12 @@ async fn the_frame_function_gets_each_frame_with_the_bytes_that_reach_the_output
     display.set_frame_function(move |timing| kept.lock().unwrap().push(timing));
     output.clear(&display);
 
-    display.send(key('a'));
-    kvik_core::wait_for_settled().await;
-    display.send(key('b'));
-    kvik_core::wait_for_settled().await;
+    // The writer is a thread of its own: a frame that comes while it writes waits, so each key waits for the writer.
+    for character in ['a', 'b'] {
+        display.send(key(character));
+        kvik_core::wait_for_settled().await;
+        display.hold(|| ());
+    }
 
     let timings = timings.lock().unwrap().clone();
     assert_eq!(timings.len(), 2, "{timings:?}");
