@@ -11,10 +11,11 @@ pub use runner::{Options, Summary, find_files, run};
 
 use kvik_core::{Error, Extension, Runtime};
 
-/// The modules `kvik:test` and `kvik:assert`. They need no other extension.
+/// The modules `kvik:test` and `kvik:assert`. `equal` of `kvik:assert` compares `URL` values, so they need the web
+/// globals.
 const EXTENSION: Extension = Extension {
     name: "test",
-    dependencies: &[],
+    dependencies: &["web"],
     modules: baked::MODULES,
     native: "kvik:internal/test/native",
     groups: &[],
@@ -29,7 +30,7 @@ const EXTENSION: Extension = Extension {
 ///
 /// # Panics
 ///
-/// Panics when `runtime` has the extension already.
+/// Panics when `runtime` has the extension already, or lacks the web globals of `kvik_web`.
 pub async fn install(runtime: &Runtime) -> Result<(), Error> {
     runtime.install(&EXTENSION).await
 }
