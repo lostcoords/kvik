@@ -1424,6 +1424,73 @@ declare module "kvik:tui" {
     handleKey(event: TerminalKeyEvent): boolean;
   }
 
+  export interface InputOptions extends ElementSizing {
+    /** The text that shows while the value is empty. */
+    readonly placeholder?: string | undefined;
+    /** `password` shows each grapheme as `•`, as `<input type="password">`. A text area has no password. */
+    readonly type?: "text" | "password" | undefined;
+    /** Show the cursor at the caret. The program gives the focus, as it gives the keys. */
+    readonly focused?: boolean | undefined;
+    readonly style?: CanvasStyle | undefined;
+    /** The default is `{ dim: true }`. */
+    readonly placeholderStyle?: CanvasStyle | undefined;
+    /** The default is `{ reverse: true }`. */
+    readonly selectionStyle?: CanvasStyle | undefined;
+  }
+
+  /** One line of text that scrolls so its caret shows, as `<input>`. It takes one row. */
+  export interface InputElement extends InputOptions {
+    readonly kind: "input";
+    readonly state: InputState;
+  }
+
+  /** Lines of text that wrap and scroll so the caret shows, as `<textarea>`. Without a `height`, it takes its rows. */
+  export interface TextareaElement extends InputOptions {
+    readonly kind: "textarea";
+    readonly state: TextareaState;
+  }
+
+  /**
+   * The text and the selection of an input, with the names of `HTMLInputElement`: `selectionStart` is at most
+   * `selectionEnd`, and the caret is at `selectionStart` when `selectionDirection` is `"backward"`, else at
+   * `selectionEnd`. Offsets are UTF-16 units. The program keeps it and gives it the keys; each render moves `scroll` so
+   * the caret shows, and sets `width` and `height` to the cells that show.
+   *
+   * ```ts
+   * const name = new InputState();
+   * // onKey: if (name.handleKey(event)) terminal.requestFrame();
+   * // onDraw: canvas.render(input(name, { placeholder: "Name", focused: true }));
+   * ```
+   */
+  export class InputState {
+    constructor(value?: string);
+    value: string;
+    selectionStart: number;
+    selectionEnd: number;
+    selectionDirection: "forward" | "backward" | "none";
+    /** The first cell (an input) or row (a text area) that shows. */
+    scroll: number;
+    /** The cells that showed at the last render. */
+    width: number;
+    height: number;
+    setSelectionRange(start: number, end: number, direction?: "forward" | "backward" | "none"): void;
+    /** Select the whole value. */
+    select(): void;
+    /** Replace the text from `start` to `end`, by default the selection, and put the caret after the new text. */
+    setRangeText(replacement: string, start?: number, end?: number): void;
+    /** Put pasted text at the selection. An input turns each line end into a space. */
+    handlePaste(text: string): void;
+    /**
+     * Edit or move for a key, and give whether the key did: a typed text, Backspace, Delete, ArrowLeft, ArrowRight
+     * (with ctrl or alt by word, with shift a selection), Home, End, and the readline keys ctrl+a, ctrl+e, ctrl+w,
+     * ctrl+u, ctrl+k, alt+b, alt+f. Enter is the program's, as a submit.
+     */
+    handleKey(event: TerminalKeyEvent): boolean;
+  }
+
+  /** The state of a text area: as `InputState`, and Enter adds a line, and ArrowUp and ArrowDown move by rows. */
+  export class TextareaState extends InputState {}
+
   export type Element =
     | TextElement
     | StackElement
@@ -1431,7 +1498,9 @@ declare module "kvik:tui" {
     | SpacerElement
     | PaintElement
     | ImageElement
-    | ListElement;
+    | ListElement
+    | InputElement
+    | TextareaElement;
 
   /** Text that wraps at the width of its rect. Rust wraps and measures it. */
   export function text(content: string, options?: TextOptions): TextElement;
@@ -1447,6 +1516,10 @@ declare module "kvik:tui" {
   export function image(bitmap: ImageBitmap | LiveImage, options?: ElementSizing): ImageElement;
   /** A list of `items`, one row each, that shows its selected item. */
   export function list(items: readonly (string | ListItem)[], options: ListOptions): ListElement;
+  /** One line of text that the program edits through `state`, as `<input>`. */
+  export function input(state: InputState, options?: InputOptions): InputElement;
+  /** Lines of text that the program edits through `state`, as `<textarea>`. */
+  export function textarea(state: TextareaState, options?: InputOptions): TextareaElement;
   /** An element that paints itself on a canvas of its rect. */
   export function paint(draw: (canvas: Canvas) => void, options?: ElementSizing): PaintElement;
 

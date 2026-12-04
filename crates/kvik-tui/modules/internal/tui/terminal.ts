@@ -137,7 +137,7 @@ export class Terminal implements Disposable {
       image: termImage,
       resolve: (style) => this.#styles.cell(style),
     };
-    this.#options.onDraw?.(createCanvas(screen, area, area));
     term.cursor(this.cursor);
+    this.#options.onDraw?.(createCanvas(screen, area, area));
   }
 }

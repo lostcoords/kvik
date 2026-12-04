@@ -3,8 +3,21 @@
 import { startCore } from "kvik:internal/tui/boot";
 import { DEFAULT_THEME } from "kvik:internal/tui/default-theme";
 import { TextEditor } from "kvik:internal/tui/editor";
-import { box, column, image, ListState, list, paint, row, spacer, text } from "kvik:internal/tui/elements";
+import {
+  box,
+  column,
+  image,
+  input,
+  ListState,
+  list,
+  paint,
+  row,
+  spacer,
+  text,
+  textarea,
+} from "kvik:internal/tui/elements";
 import { fuzzyMatch } from "kvik:internal/tui/fuzzy";
+import { InputState, TextareaState } from "kvik:internal/tui/input";
 import { parseKeys, strokeOf } from "kvik:internal/tui/keys";
 import { stack } from "kvik:internal/tui/layout";
 import { Markdown } from "kvik:internal/tui/markdown";
@@ -23,7 +36,9 @@ export {
   fit,
   fuzzyMatch,
   graphemes,
+  InputState,
   image,
+  input,
   ListState,
   list,
   Markdown,
@@ -39,9 +54,11 @@ export {
   stack,
   strokeOf,
   Terminal,
+  TextareaState,
   TextEditor,
   TextView,
   text,
+  textarea,
   truncate,
 };
 

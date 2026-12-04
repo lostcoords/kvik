@@ -722,7 +722,7 @@ fn small(value: usize) -> i32 {
 }
 
 /// The UTF-16 units of `text`.
-fn units(text: &str) -> i32 {
+pub(super) fn units(text: &str) -> i32 {
     small(text.encode_utf16().count())
 }
 
@@ -855,7 +855,7 @@ fn fit(text: &str, cells: usize) -> i32 {
 /// space. The break goes after the last space when the text from that space to the grapheme fits, else before the
 /// grapheme. Spaces never break, and one wide grapheme can exceed `width`. Without a width, the text is one row. A
 /// nonzero `head` keeps only the first `head` rows.
-fn wrap(text: &str, width: Option<usize>, head: usize) -> Vec<i32> {
+pub(super) fn wrap(text: &str, width: Option<usize>, head: usize) -> Vec<i32> {
     let Some(width) = width else {
         return vec![0, units(text), 0];
     };

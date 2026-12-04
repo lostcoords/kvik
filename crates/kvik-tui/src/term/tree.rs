@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use kvik_term::{Screen, Style, graphemes};
+use kvik_term::{Cursor, CursorShape, Screen, Style, graphemes};
 use rquickjs::{Array, Ctx, Function, Object, Value};
 
 use super::{Frames, style_of};
@@ -84,6 +84,13 @@ enum Node {
         length: usize,
         sizing: Sizing,
     },
+    /// An input or a text area: `index` is its place in the inputs of the reader, and `value` its text.
+    Input {
+        index: usize,
+        multiline: bool,
+        value: String,
+        sizing: Sizing,
+    },
     /// An image of the terminal: its id, or `None` after a close, its size in pixels, and the pixels of a cell.
     Picture {
         id: Option<u32>,
@@ -99,6 +106,92 @@ struct Drawn {
     canvases: Vec<Area>,
     images: Vec<(u32, Area)>,
     lists: Vec<(usize, Area)>,
+    inputs: Vec<(usize, Area)>,
+}
+
+/// A draw that waits for the styles of the JavaScript: text from `column` in its row of `part`, cut to `part`, and
+/// with `fill` the whole row first; or the place of the cursor.
+enum Op {
+    Text {
+        part: Area,
+        column: i32,
+        text: String,
+        style: Style,
+        fill: bool,
+    },
+    Cursor(Cursor),
+}
+
+/// An input of the JavaScript: its state, and its options.
+struct InputSource<'js> {
+    state: Object<'js>,
+    value: String,
+    multiline: bool,
+    placeholder: Option<String>,
+    password: bool,
+    focused: bool,
+    style: Value<'js>,
+    placeholder_style: Value<'js>,
+    selection_style: Value<'js>,
+}
+
+/// One grapheme of the value of an input: its UTF-16 range, its text as it shows, and its cells.
+struct Glyph {
+    start: usize,
+    end: usize,
+    text: String,
+    cells: u16,
+}
+
+/// The graphemes of `value`; with `password`, each one shows as `•`.
+fn glyphs(value: &str, password: bool) -> Vec<Glyph> {
+    let mut offset = 0;
+    graphemes(value)
+        .map(|(grapheme, cells)| {
+            let start = offset;
+            offset += usize::try_from(super::units(grapheme)).unwrap_or(0);
+            let (text, cells) = if password {
+                ("•".to_owned(), 1)
+            } else {
+                (grapheme.to_owned(), count(cells))
+            };
+            Glyph {
+                start,
+                end: offset,
+                text,
+                cells,
+            }
+        })
+        .collect()
+}
+
+/// The cells of the glyphs from the UTF-16 offset `from` to before `to`.
+fn cells_between(glyphs: &[Glyph], from: usize, to: usize) -> u16 {
+    glyphs
+        .iter()
+        .filter(|glyph| glyph.start >= from && glyph.end <= to)
+        .fold(0, |sum, glyph| sum.saturating_add(glyph.cells))
+}
+
+/// The text of the glyphs from the UTF-16 offset `from` to before `to`, without line ends.
+fn text_between(glyphs: &[Glyph], from: usize, to: usize) -> String {
+    glyphs
+        .iter()
+        .filter(|glyph| glyph.start >= from && glyph.end <= to && glyph.text != "\n")
+        .map(|glyph| glyph.text.as_str())
+        .collect()
+}
+
+/// The rows of a text area of `value` at `width` cells: the UTF-16 start and end of each row, as `wrap` of `kvik:tui`
+/// gives them.
+fn area_rows(value: &str, width: u16) -> Vec<(usize, usize)> {
+    super::wrap(value, Some(usize::from(width.max(1))), 0)
+        .chunks(3)
+        .map(|triple| {
+            let at = |index: usize| usize::try_from(triple.get(index).copied().unwrap_or(0)).unwrap_or(0);
+            (at(0), at(1))
+        })
+        .collect()
 }
 
 /// A list of the JavaScript: its items, its state, and its styles. Rust reads only the items that show.
@@ -173,6 +266,7 @@ struct Reader<'js> {
     resolved: HashMap<(StyleKey, StyleKey), Style>,
     draws: Vec<Value<'js>>,
     lists: Vec<ListSource<'js>>,
+    inputs: Vec<InputSource<'js>>,
     /// The pixels of a cell: width, then height.
     cell: (u32, u32),
 }
@@ -227,12 +321,7 @@ impl<'js> Reader<'js> {
     /// The shown rows of the list `index` in `area`, each with its rect, its text, its style, and whether it is the
     /// selected row. Moves the state of the
     /// list, so its selected item shows, and gives it the rows that show.
-    fn list_rows(
-        &mut self,
-        index: usize,
-        area: Area,
-        rows: &mut Vec<(Area, String, Style, bool)>,
-    ) -> rquickjs::Result<()> {
+    fn list_rows(&mut self, index: usize, area: Area, ops: &mut Vec<Op>) -> rquickjs::Result<()> {
         let Some(source) = self.lists.get(index) else {
             return Ok(());
         };
@@ -273,9 +362,156 @@ impl<'js> Reader<'js> {
                 height: 1,
                 ..area
             };
-            rows.push((part, text, cell, chosen));
+            ops.push(Op::Text {
+                part,
+                column: i32::from(part.column),
+                text,
+                style: cell,
+                fill: chosen,
+            });
         }
         Ok(())
+    }
+
+    /// The draws of the input `index` in `area`: its text or its placeholder, its selection, and with the focus its cursor.
+    /// Moves the scroll of the state so the caret shows, and gives the state the cells that show.
+    fn input_ops(&mut self, index: usize, area: Area, ops: &mut Vec<Op>) -> rquickjs::Result<()> {
+        let Some(source) = self.inputs.get(index) else {
+            return Ok(());
+        };
+        let state = source.state.clone();
+        let (value, multiline, password, focused) =
+            (source.value.clone(), source.multiline, source.password, source.focused);
+        let placeholder = source.placeholder.clone();
+        let (style, placeholder_style, selection_style) = (
+            source.style.clone(),
+            source.placeholder_style.clone(),
+            source.selection_style.clone(),
+        );
+        let units = value.encode_utf16().count();
+        let offset = |name: &str| -> rquickjs::Result<usize> {
+            Ok(state
+                .get::<_, Option<f64>>(name)?
+                .and_then(|value| cells(Some(value)))
+                .map_or(0, usize::from)
+                .min(units))
+        };
+        let (start, end) = (offset("selectionStart")?, offset("selectionEnd")?);
+        let (from, to) = (start.min(end), start.max(end));
+        let backward = state.get::<_, Option<String>>("selectionDirection")?.as_deref() == Some("backward");
+        let caret = if backward { from } else { to };
+        let none = Value::new_undefined(self.ctx.clone());
+        let cell = self.style(style.clone(), none.clone())?;
+        let selection = self.style(style, selection_style)?;
+        let glyphs = glyphs(&value, password && !multiline);
+        let rows: Vec<(usize, usize)> = if multiline {
+            area_rows(&value, area.width)
+        } else {
+            vec![(0, units)]
+        };
+        let caret_row = rows.iter().rposition(|(row_start, _)| *row_start <= caret).unwrap_or(0);
+        let caret_column = cells_between(&glyphs, rows.get(caret_row).map_or(0, |row| row.0), caret);
+        let scroll = cells(state.get("scroll")?).map_or(0, usize::from);
+        let (scroll, first_row, shift) = if multiline {
+            let (_, first) = window(rows.len(), Some(caret_row), scroll, usize::from(area.height));
+            (first, first, 0)
+        } else {
+            let mut shift = u16::try_from(scroll).unwrap_or(u16::MAX);
+            if caret_column < shift {
+                shift = caret_column;
+            } else if area.width > 0 && caret_column >= shift.saturating_add(area.width) {
+                shift = caret_column + 1 - area.width;
+            }
+            (usize::from(shift), 0, shift)
+        };
+        state.set("scroll", scroll)?;
+        state.set("width", area.width)?;
+        state.set("height", area.height)?;
+        if value.is_empty()
+            && let Some(placeholder) = placeholder
+        {
+            let style = self.style(placeholder_style, none)?;
+            ops.push(Op::Text {
+                part: Area { height: 1, ..area },
+                column: i32::from(area.column),
+                text: placeholder,
+                style,
+                fill: false,
+            });
+        }
+        let left = i32::from(area.column) - i32::from(shift);
+        for (shown, (row_start, row_end)) in rows.iter().enumerate().skip(first_row).take(usize::from(area.height)) {
+            let part = Area {
+                row: area.row + count(shown - first_row),
+                height: 1,
+                ..area
+            };
+            ops.push(Op::Text {
+                part,
+                column: left,
+                text: text_between(&glyphs, *row_start, *row_end),
+                style: cell,
+                fill: false,
+            });
+            let (marked_from, marked_to) = (from.max(*row_start), to.min(*row_end));
+            if marked_from < marked_to {
+                ops.push(Op::Text {
+                    part,
+                    column: left + i32::from(cells_between(&glyphs, *row_start, marked_from)),
+                    text: text_between(&glyphs, marked_from, marked_to),
+                    style: selection,
+                    fill: false,
+                });
+            }
+        }
+        if focused && caret_row >= first_row && caret_row < first_row + usize::from(area.height) {
+            ops.push(Op::Cursor(Cursor {
+                column: area.column + caret_column.saturating_sub(shift),
+                row: area.row + count(caret_row - first_row),
+                shape: CursorShape::Bar,
+            }));
+        }
+        Ok(())
+    }
+
+    /// Read an input or a text area.
+    fn input_node(&mut self, object: &Object<'js>, multiline: bool, sizing: Sizing) -> rquickjs::Result<Node> {
+        let state: Object<'js> = object.get("state")?;
+        let value: String = state.get("value")?;
+        self.inputs.push(InputSource {
+            state,
+            value: value.clone(),
+            multiline,
+            placeholder: object.get("placeholder")?,
+            password: object.get::<_, Option<String>>("type")?.as_deref() == Some("password"),
+            focused: object.get::<_, Option<bool>>("focused")?.unwrap_or(false),
+            style: object.get("style")?,
+            placeholder_style: object.get("placeholderStyle")?,
+            selection_style: object.get("selectionStyle")?,
+        });
+        Ok(Node::Input {
+            index: self.inputs.len() - 1,
+            multiline,
+            value,
+            sizing,
+        })
+    }
+
+    /// Read a list. Only the length of its items counts now; the draw reads the items that show.
+    fn list_node(&mut self, object: &Object<'js>, sizing: Sizing) -> rquickjs::Result<Node> {
+        let items: Array<'js> = object.get("items")?;
+        let length = items.len();
+        self.lists.push(ListSource {
+            items,
+            state: object.get("state")?,
+            style: object.get("style")?,
+            selected_style: object.get("selectedStyle")?,
+        });
+        Ok(Node::List {
+            index: self.lists.len() - 1,
+            length,
+            sizing,
+        })
     }
 
     /// Read the element `value`. Each `paint` element adds its draw function to `draws`.
@@ -320,21 +556,8 @@ impl<'js> Reader<'js> {
                 }
             }
             "spacer" => Node::Spacer { sizing },
-            "list" => {
-                let items: Array<'js> = object.get("items")?;
-                let length = items.len();
-                self.lists.push(ListSource {
-                    items,
-                    state: object.get("state")?,
-                    style: object.get("style")?,
-                    selected_style: object.get("selectedStyle")?,
-                });
-                Node::List {
-                    index: self.lists.len() - 1,
-                    length,
-                    sizing,
-                }
-            }
+            "input" | "textarea" => self.input_node(&object, kind == "textarea", sizing)?,
+            "list" => self.list_node(&object, sizing)?,
             "image" => {
                 let image: Object<'js> = object.get("image")?;
                 let side = |name: &str| -> rquickjs::Result<u32> { Ok(cells(image.get(name)?).map_or(0, u32::from)) };
@@ -483,7 +706,8 @@ impl Node {
             | Self::Spacer { sizing }
             | Self::Paint { sizing, .. }
             | Self::Picture { sizing, .. }
-            | Self::List { sizing, .. } => *sizing,
+            | Self::List { sizing, .. }
+            | Self::Input { sizing, .. } => *sizing,
         }
     }
 
@@ -527,6 +751,11 @@ impl Node {
                     .saturating_add(edge)
             }
             Self::Spacer { .. } | Self::Paint { .. } => 0,
+            Self::Input { multiline, value, .. } => match axis {
+                Axis::Vertical if *multiline => count(area_rows(value, cross).len()),
+                Axis::Vertical => 1,
+                Axis::Horizontal => 0,
+            },
             Self::List { length, .. } => match axis {
                 Axis::Vertical => count(*length),
                 Axis::Horizontal => 0,
@@ -638,6 +867,7 @@ impl Node {
                 }
             }
             Self::List { index, .. } => drawn.lists.push((*index, area)),
+            Self::Input { index, .. } => drawn.inputs.push((*index, area)),
         }
     }
 }
@@ -818,28 +1048,40 @@ fn draw<'js>(
         resolved: HashMap::new(),
         draws: Vec::new(),
         lists: Vec::new(),
+        inputs: Vec::new(),
         cell,
     };
     let tree = reader.node(tree)?;
     let mut drawn = Drawn {
         canvases: vec![Area::default(); reader.draws.len()],
-        images: Vec::new(),
-        lists: Vec::new(),
+        ..Drawn::default()
     };
     tree.draw(&mut display.frame().screen, &mut drawn, area);
-    let mut rows = Vec::new();
+    let mut ops = Vec::new();
     for (index, part) in std::mem::take(&mut drawn.lists) {
-        reader.list_rows(index, part, &mut rows)?;
+        reader.list_rows(index, part, &mut ops)?;
+    }
+    for (index, part) in std::mem::take(&mut drawn.inputs) {
+        reader.input_ops(index, part, &mut ops)?;
     }
     let mut frame = display.frame();
-    for (part, text, style, selected) in rows {
-        let clip = part.column..part.column.saturating_add(part.width);
-        if selected {
-            frame.screen.fill(part.column, part.row, part.width, 1, style);
+    for op in ops {
+        match op {
+            Op::Text {
+                part,
+                column,
+                text,
+                style,
+                fill,
+            } => {
+                let clip = part.column..part.column.saturating_add(part.width);
+                if fill {
+                    frame.screen.fill(part.column, part.row, part.width, 1, style);
+                }
+                frame.screen.text(column, i32::from(part.row), &text, style, clip);
+            }
+            Op::Cursor(cursor) => frame.screen.set_cursor(Some(cursor)),
         }
-        frame
-            .screen
-            .text(i32::from(part.column), i32::from(part.row), &text, style, clip);
     }
     drop(frame);
     for (id, part) in drawn.images {

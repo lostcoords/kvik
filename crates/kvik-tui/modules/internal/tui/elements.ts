@@ -10,6 +10,9 @@ import type {
   ElementSizing,
   ImageBitmap,
   ImageElement,
+  InputElement,
+  InputOptions,
+  InputState,
   ListElement,
   ListItem,
   ListOptions,
@@ -19,6 +22,8 @@ import type {
   StackOptions,
   Style,
   TerminalKeyEvent,
+  TextareaElement,
+  TextareaState,
   TextElement,
   TextOptions,
 } from "kvik:tui";
@@ -112,4 +117,17 @@ export class ListState {
         return false;
     }
   }
+}
+
+/** The style of the selection of an input without a `selectionStyle`. */
+const MARKED: Style = Object.freeze({ reverse: true });
+/** The style of a placeholder without a `placeholderStyle`. */
+const FAINT: Style = Object.freeze({ dim: true });
+
+export function input(state: InputState, options: InputOptions = {}): InputElement {
+  return { kind: "input", state, selectionStyle: MARKED, placeholderStyle: FAINT, ...options };
+}
+
+export function textarea(state: TextareaState, options: InputOptions = {}): TextareaElement {
+  return { kind: "textarea", state, selectionStyle: MARKED, placeholderStyle: FAINT, ...options };
 }

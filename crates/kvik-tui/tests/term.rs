@@ -1571,3 +1571,116 @@ async fn a_list_state_moves_its_selection_by_the_keys_of_a_list() {
         "ArrowDown:0 ArrowDown:1 PageDown:10 ArrowUp:9 PageUp:0 End:9007199254740991 Home:0 x:no"
     );
 }
+
+/// A JavaScript function `key(name, modifiers)`: a key event of `Terminal`, whose text is `name` for one character.
+const KEY: &str = "const key = (name, modifiers = {}) => ({
+       type: 'key', key: name,
+       text: [...name].length === 1 && !modifiers.ctrlKey && !modifiers.altKey ? name : '',
+       ctrlKey: false, altKey: false, shiftKey: false, metaKey: false, superKey: false, hyperKey: false, ...modifiers,
+     });";
+
+#[tokio::test(flavor = "local")]
+async fn an_input_state_edits_and_selects_as_its_keys_say() {
+    let result = run_without_display(
+        "an_input_state_edits_and_selects_as_its_keys_say",
+        &format!(
+            "{KEY}
+             const {{ InputState, TextareaState }} = await import('kvik:tui');
+             const input = new InputState();
+             const show = (state) => {{
+               const {{ value, selectionStart: start, selectionEnd: end, selectionDirection: direction }} = state;
+               return `${{JSON.stringify(value)}} ${{start}}-${{end}} ${{direction}}`;
+             }};
+             const steps = [];
+             for (const name of 'héllo wörld') input.handleKey(key(name));
+             steps.push(show(input));
+             input.handleKey(key('ArrowLeft', {{ ctrlKey: true }}));
+             steps.push(show(input));
+             input.handleKey(key('End', {{ shiftKey: true }}));
+             steps.push(show(input));
+             input.handleKey(key('Backspace'));
+             steps.push(show(input));
+             input.handleKey(key('w', {{ ctrlKey: true }}));
+             steps.push(show(input));
+             input.handleKey(key('ArrowLeft', {{ shiftKey: true }}));
+             steps.push(show(input));
+             input.handlePaste('a\\nb');
+             steps.push(show(input));
+             steps.push(`Enter ${{input.handleKey(key('Enter'))}}`);
+
+             const area = new TextareaState('one two three');
+             area.width = 7;
+             area.setSelectionRange(9, 9);
+             area.handleKey(key('ArrowUp'));
+             steps.push(show(area));
+             area.handleKey(key('Enter'));
+             area.handleKey(key('ArrowDown'));
+             steps.push(show(area));
+             return steps.join('\\n');"
+        ),
+    )
+    .await;
+
+    assert_eq!(
+        result.lines().collect::<Vec<_>>(),
+        [
+            "\"héllo wörld\" 11-11 none",
+            "\"héllo wörld\" 6-6 none",
+            "\"héllo wörld\" 6-11 forward",
+            "\"héllo \" 6-6 none",
+            "\"\" 0-0 none",
+            "\"\" 0-0 none",
+            "\"a b\" 3-3 none",
+            "Enter false",
+            "\"one two three\" 1-1 none",
+            "\"o\\nne two three\" 9-9 none",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "local")]
+async fn an_input_scrolls_to_its_caret_marks_its_selection_and_shows_its_cursor() {
+    let folder = folder("an_input_scrolls_to_its_caret_marks_its_selection_and_shows_its_cursor");
+    let output = Output::default();
+    let (display, _requests) =
+        Display::new(Size { columns: 10, rows: 4 }, Box::new(output.clone()), TRUECOLOR).unwrap();
+    let (faults, mut reports) = mpsc::unbounded_channel();
+    let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), faults).await;
+    evaluate::<()>(
+        &runtime,
+        "const { Terminal, InputState, TextareaState, column, input, textarea } = await import('kvik:tui');
+         globalThis.name = new InputState('abcdefghijklmno');
+         name.setSelectionRange(12, 15, 'forward');
+         globalThis.secret = new InputState('hunter2');
+         globalThis.notes = new TextareaState('one two three');
+         await Terminal.open({
+           onDraw: (screen) => screen.render(column([
+             input(name, { focused: true }),
+             input(secret, { type: 'password' }),
+             textarea(notes, { width: 7 }),
+           ])),
+         });",
+    )
+    .await
+    .unwrap();
+    tui.show(None);
+    kvik_core::wait_for_settled().await;
+
+    let written = output.text(&display);
+    assert!(reports.try_recv().is_err(), "the render reported a fault");
+    for part in [
+        "\x1b[1;1Hghijkl\x1b[0;7mmno",
+        "\x1b[2;1H•••••••",
+        "\x1b[3;1Hone two",
+        "\x1b[4;1Hthree",
+        "\x1b[1;10H\x1b[6 q\x1b[?25h",
+    ] {
+        assert!(written.contains(part), "no {part:?} in {written:?}");
+    }
+    assert_eq!(
+        evaluate::<String>(&runtime, "return `${name.scroll} ${name.width} ${notes.height}`;")
+            .await
+            .unwrap(),
+        "6 10 2"
+    );
+}
