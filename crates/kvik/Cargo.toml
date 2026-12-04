@@ -20,15 +20,10 @@ kvik-web.workspace = true
 
 [features]
 default = ["fetch"]
-# The globals `fetch`, `Headers`, `Request`, and `Response`.
 fetch = ["dep:kvik-fetch", "dep:kvik-http"]
-# The module `kvik:fs`.
 fs = ["dep:kvik-fs"]
-# The module `kvik:net`: Unix sockets.
 net = ["dep:kvik-net"]
-# The module `kvik:process`.
 process = ["dep:kvik-process"]
-# The terminal interface: the module `kvik:tui`. It needs a display, so `install` leaves it to the host.
 tui = ["dep:kvik-tui"]
 
 [dev-dependencies]

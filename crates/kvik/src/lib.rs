@@ -9,7 +9,7 @@
 //! - [`fs`] (feature `fs`): the module `kvik:fs`.
 //! - [`net`] (feature `net`): the module `kvik:net`, Unix sockets.
 //! - [`process`] (feature `process`): the module `kvik:process`.
-//! - [`tui`] (feature `tui`): the module `kvik:tui`. It needs a display, so the host installs it.
+//! - [`tui`] (feature `tui`): the module `kvik:tui`. The host installs it.
 
 pub use kvik_core::*;
 #[cfg(feature = "fetch")]
