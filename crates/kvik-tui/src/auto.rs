@@ -1,14 +1,17 @@
 //! The terminal of a runtime with [`Terminal::Auto`](crate::Terminal::Auto): the first `term.run` opens the terminal of
 //! the process, and this module answers quit and suspend in place of a host. One runtime of the process holds the
-//! terminal at a time. [`restore`] gives it back on each way out: a quit, the end of the input, and a panic here; an
-//! exit of the process through the host, which runs no drop.
+//! terminal at a time. [`restore`] gives it back on each way out: a quit, the end of the input, a panic, and SIGHUP,
+//! SIGINT, SIGQUIT, or SIGTERM here; an exit of the process through the host, which runs no drop.
 
 use std::io::{self, Write};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 
 use kvik_term::Input;
 use rquickjs::Ctx;
+use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
+use signal_hook::iterator::Signals;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::display::{Display, DisplayInput, DisplayRequest};
@@ -24,6 +27,32 @@ static OPEN: Mutex<Option<Open>> = Mutex::new(None);
 
 static PANIC_HOOK: Once = Once::new();
 
+/// The thread of [`watch_signals`] runs.
+static WATCHING: AtomicBool = AtomicBool::new(false);
+
+/// The signals that end the process by default. Raw mode sends no SIGINT for ctrl+c, so these come from `kill` or from a
+/// closed terminal window.
+const ENDING_SIGNALS: [i32; 4] = [SIGHUP, SIGINT, SIGQUIT, SIGTERM];
+
+/// Start a thread that restores the terminal at each signal of [`ENDING_SIGNALS`], then ends the process as the signal
+/// does by default, so the shell sees the signal in the exit status. The thread needs no JavaScript, so a script in a
+/// busy loop still ends. A second call does nothing.
+fn watch_signals() -> io::Result<()> {
+    if WATCHING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let mut signals = Signals::new(ENDING_SIGNALS).inspect_err(|_| WATCHING.store(false, Ordering::SeqCst))?;
+    std::thread::Builder::new()
+        .name("kvik-signals".to_owned())
+        .spawn(move || {
+            for signal in signals.forever() {
+                restore();
+                _ = signal_hook::low_level::emulate_default_handler(signal);
+            }
+        })?;
+    Ok(())
+}
+
 /// Open the terminal for the runtime of `ctx`, give its display to `frames`, and start the frame loop and the answers
 /// to the requests of the JavaScript.
 pub(crate) fn open(ctx: &Ctx<'_>, frames: &Rc<Frames>) -> io::Result<()> {
@@ -31,6 +60,7 @@ pub(crate) fn open(ctx: &Ctx<'_>, frames: &Rc<Frames>) -> io::Result<()> {
     if slot.is_some() {
         return Err(io::Error::other("another runtime has the terminal"));
     }
+    watch_signals()?;
     let mut terminal = kvik_term::Terminal::open()?;
     let (display, requests) = Display::new(
         terminal.size()?.cells,

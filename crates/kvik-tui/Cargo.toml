@@ -14,6 +14,7 @@ kvik-core.workspace = true
 kvik-term.workspace = true
 rquickjs = { workspace = true, features = ["classes", "futures", "macro"] }
 serde_json.workspace = true
+signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]

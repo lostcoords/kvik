@@ -819,6 +819,7 @@ dependencies = [
  "kvik-web",
  "rquickjs",
  "serde_json",
+ "signal-hook",
  "tokio",
 ]
 
