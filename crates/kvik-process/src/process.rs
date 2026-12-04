@@ -12,6 +12,7 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use kvik_core::error::{ErrorClass, throw};
+use kvik_core::native::reject;
 
 use crate::programs::{Program, SpawnedStatus, kill_rest_of_group, signal_group, signal_of, spawn_program};
 
@@ -81,7 +82,7 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
     object.set(
         "processSpawn",
         Function::new(ctx.clone(), |ctx: Ctx<'js>, program: Program| {
-            let spawned = spawn_program(&program).map_err(|message| throw(&ctx, ErrorClass::Error, &message))?;
+            let spawned = spawn_program(&program).map_err(|failure| reject(&ctx, failure))?;
             let child = Class::instance(
                 ctx.clone(),
                 Child {

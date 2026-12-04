@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use kvik_core::os::OsError;
 use rquickjs::FromJs;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
@@ -153,7 +154,7 @@ pub(crate) fn group_has_processes(group: Pid) -> bool {
 
 /// Start `program` in a new session, and give its pipes. The start blocks this thread until the child calls exec, as
 /// the spawn of Deno does. A task waits for the exit of the leader.
-pub(crate) fn spawn_program(program: &Program) -> Result<Spawned, String> {
+pub(crate) fn spawn_program(program: &Program) -> Result<Spawned, OsError> {
     let piped = |keep: bool| if keep { Stdio::piped() } else { Stdio::null() };
     let mut command = Command::new(&program.command);
     command
@@ -171,12 +172,27 @@ pub(crate) fn spawn_program(program: &Program) -> Result<Spawned, String> {
     }
     command.envs(&program.env);
     new_session(&mut command);
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("{} did not start: {error}", program.command))?;
+    // Deno puts the program before the text of the error.
+    let fail = |error: &io::Error| {
+        let mut failure = OsError::new(error);
+        failure.message = format!("Failed to spawn '{}': {}", program.command, failure.message);
+        failure
+    };
+    let mut child = command.spawn().map_err(|error| {
+        // Deno names a missing working folder, and gives a missing program the text of its kind.
+        let missing_cwd = program.cwd.as_ref().filter(|cwd| !Path::new(cwd).is_dir());
+        let error = match (error.kind(), missing_cwd) {
+            (io::ErrorKind::NotFound, Some(cwd)) => {
+                io::Error::new(io::ErrorKind::NotFound, format!("No such cwd '{cwd}'"))
+            }
+            (io::ErrorKind::NotFound, None) => io::Error::from(io::ErrorKind::NotFound),
+            _ => error,
+        };
+        fail(&error)
+    })?;
     // The command keeps copies of the pipe write ends, so a read sees the end only after this drop.
     drop(command);
-    let group = group_of(&child).map_err(|error| error.to_string())?;
+    let group = group_of(&child).map_err(|error| fail(&error))?;
     let (stdout, stderr) = (child.stdout.take(), child.stderr.take());
     let (sender, status) = watch::channel(None);
     let stop = CancellationToken::new();

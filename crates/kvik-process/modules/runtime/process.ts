@@ -1,5 +1,6 @@
 /** The code of the public module `kvik:process`. Its declaration is `types/process.d.ts`, and `type-tests/modules.ts` compares the two. */
 
+import { type OsErrorRecord, osError } from "kvik:internal/errors";
 import {
   type ProcessChild,
   type ProcessRequest,
@@ -41,7 +42,12 @@ export class Command {
 
   spawn(): ChildProcess {
     this.#signal?.throwIfAborted();
-    const spawned = processSpawn(this.#request);
+    let spawned: ReturnType<typeof processSpawn>;
+    try {
+      spawned = processSpawn(this.#request);
+    } catch (error) {
+      throw error instanceof Error ? error : osError(error as OsErrorRecord);
+    }
     return new Child(spawned.child, spawned.pid, this.#request, this.#signal);
   }
 }

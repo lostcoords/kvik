@@ -113,8 +113,10 @@ declare module "kvik:process" {
     /** Run the program until it ends, and give its end and its output. A program that does not start rejects. */
     output(): Promise<CommandOutput>;
     /**
-     * Start the program, and give its child. A program that does not start throws an `Error`. The getter `stdout` or
-     * `stderr` throws a `TypeError` when that stream is `"null"`.
+     * Start the program, and give its child. A program that does not start throws the error of `kvik:errors` that Deno
+     * throws, with the text `Failed to spawn '<command>': …`: `NotFound` for a missing program or working folder, and
+     * `PermissionDenied` for a file that is not executable. The getter `stdout` or `stderr` throws a `TypeError` when
+     * that stream is `"null"`.
      */
     spawn(): ChildProcess;
   }
