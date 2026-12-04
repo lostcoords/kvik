@@ -214,7 +214,7 @@ async fn run(file: &str, args: Vec<String>) -> i32 {
 
 /// Run the compiled `program` with `args`, and give its exit code.
 async fn run_program(program: Program, args: Vec<String>) -> i32 {
-    let entry = program.entry().to_owned();
+    let entry = program.entry();
     let options = Options {
         program: Some(program),
         ..Options::default()

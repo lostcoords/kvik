@@ -10,14 +10,19 @@ use rquickjs::Ctx;
 async fn a_compiled_program_runs_from_memory_below_the_folder_of_its_executable() {
     let source = kvik_core::testing::folder("program-source");
     std::fs::create_dir(source.join("lib")).unwrap();
+    let absolute = source.join("lib/absolute.ts");
+    std::fs::write(&absolute, "export function fail(): never { throw new Error('fail'); }").unwrap();
     std::fs::write(
         source.join("main.ts"),
-        "import { x } from './lib/x.ts';
+        format!("import {{ fail }} from '{}';\n", absolute.display())
+            + "import { x } from './lib/x.ts';
          const late = await import(import.meta.dirname + '/lib/late.ts');
          let missing: string;
          const name = 'other.ts';
          try { await import('./lib/' + name); missing = 'loaded'; } catch (error) { missing = String(error); }
-         globalThis.result = [x, late.y, import.meta.main, import.meta.filename, missing].join('|');",
+         let stack = '';
+         try { fail(); } catch (error) { stack = (error as Error).stack ?? ''; }
+         globalThis.result = [x, late.y, import.meta.main, import.meta.filename, missing, stack.trim()].join('|');",
     )
     .unwrap();
     std::fs::write(source.join("lib/x.ts"), "export const x: number = 1;").unwrap();
@@ -32,7 +37,7 @@ async fn a_compiled_program_runs_from_memory_below_the_folder_of_its_executable(
         .unwrap();
     std::fs::remove_dir_all(&source).unwrap();
     let program = Program::read(&target.join("app")).unwrap().unwrap();
-    let entry = program.entry().to_owned();
+    let entry = program.entry();
     let runtime = Runtime::new_with(Options {
         cache: Some(kvik_core::testing::folder("program-cache")),
         program: Some(program),
@@ -50,9 +55,10 @@ async fn a_compiled_program_runs_from_memory_below_the_folder_of_its_executable(
     assert_eq!(
         result,
         format!(
-            "1|2|true|{}|TypeError: the compiled program has no module {}: give it to kvik compile with --include",
-            target.join("main.ts").display(),
-            source.join("lib/other.ts").display()
+            "1|2|true|{}|TypeError: the compiled program has no module /kvik-program/lib/other.ts: give it to kvik \
+             compile with --include|at fail (/kvik-program/lib/absolute.ts:1:43)\n    at <anonymous> \
+             (/kvik-program/main.ts:8:16)",
+            target.join("main.ts").display()
         )
     );
 }

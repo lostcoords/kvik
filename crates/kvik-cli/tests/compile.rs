@@ -107,7 +107,13 @@ fn a_compiled_program_ends_as_kvik_run_ends() {
     let ended = run(&folder.join("out/tool"), &folder, &[]);
 
     assert_eq!(thrown.code, Some(1));
-    assert!(thrown.stderr.starts_with("Error: boom\n"), "{}", thrown.stderr);
+    assert!(
+        thrown
+            .stderr
+            .starts_with("Error: boom\n    at <anonymous> (/kvik-program/tool.ts:2:"),
+        "{}",
+        thrown.stderr
+    );
     assert_eq!(ended.code, Some(3));
 }
 
@@ -126,10 +132,10 @@ fn a_module_out_of_the_program_names_include() {
 
     assert_eq!(ran.code, Some(1));
     assert!(
-        ran.stderr.starts_with(&format!(
-            "TypeError: the compiled program has no module {}: give it to kvik compile with --include",
-            folder.join("other.ts").display()
-        )),
+        ran.stderr.starts_with(
+            "TypeError: the compiled program has no module /kvik-program/other.ts: give it to kvik compile with \
+             --include"
+        ),
         "{}",
         ran.stderr
     );

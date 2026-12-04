@@ -62,8 +62,9 @@ pub(crate) struct Modules {
     pub(crate) main: Option<String>,
     /// The modules of a compiled program by name. With a program, the loader reads no module file.
     program: Option<HashMap<String, Compiled>>,
-    /// The name of each module of the program by the path that its `import.meta` shows.
-    shown: HashMap<PathBuf, String>,
+    /// The name of each module of the program by the path that its `import.meta` shows, and by each absolute path that
+    /// a source of the program imports.
+    paths: HashMap<PathBuf, String>,
 }
 
 impl Modules {
@@ -74,7 +75,7 @@ impl Modules {
             prefixes: HashSet::new(),
             main: None,
             program: None,
-            shown: HashMap::new(),
+            paths: HashMap::new(),
         };
         for (name, bytes) in baked.0 {
             modules.insert(name, Source::Bytecode(bytes));
@@ -92,15 +93,16 @@ impl Modules {
     pub(crate) fn insert_program(&mut self, program: &Program) {
         let mut table = HashMap::new();
         for (name, path, bytecode) in program.modules() {
-            self.shown.insert(path.clone(), name.to_owned());
+            self.paths.insert(path.clone(), name.clone());
             table.insert(
-                name.to_owned(),
+                name,
                 Compiled {
                     bytecode: bytecode.to_vec(),
                     path,
                 },
             );
         }
+        self.paths.extend(program.aliases());
         self.program = Some(table);
     }
 
@@ -198,7 +200,7 @@ impl Resolver for NameResolver {
         };
 
         let path = normal(&path);
-        if let Some(name) = modules.shown.get(&path) {
+        if let Some(name) = modules.paths.get(&path) {
             return Ok(name.clone());
         }
         Ok(path.to_string_lossy().into_owned())

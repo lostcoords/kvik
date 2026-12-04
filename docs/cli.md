@@ -155,9 +155,11 @@ is the one of `node:process`, which Deno also gives.
 2. Strip each `.ts` file, and compile each module to QuickJS bytecode.
 3. Copy the running `kvik` binary to the output, and add the bytecode and a trailer to it.
 
-- The payload is a table of modules: the name of each module, its path below the folder of the program, its bytecode,
-  and the name of the entry. The name of a module is the absolute path of its file at the compile, so each import in
-  its bytecode resolves as it did then, and a stack names the source file. `kvik_core::Program` holds it.
+- The payload is a table of modules: the path of each module below the folder of the program, its bytecode, the entry,
+  and an alias for each absolute path that a source imports. The name of a module is its path below the virtual folder
+  `/kvik-program`, so a relative import in its bytecode resolves among the modules, and a stack names the file in the
+  program (`at f (/kvik-program/lib/x.ts:3:5)`), not the folder of the compile, as the virtual folder of a
+  `deno compile` stack does. `kvik_core::Program` holds it.
 - The trailer holds the engine stamp, its length, the length of the payload as a little-endian `u64`, and the magic
   text `KVIKPROG`. A start of `kvik` reads the end of its own file (on macOS, the bytes before the code signature).
   When it finds the trailer, it runs the payload with each argument, and reads no module file.

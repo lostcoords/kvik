@@ -2,10 +2,13 @@
 //! `kvik` binary. A start of the binary finds the program at its end and runs it from memory.
 //!
 //! The appended block is `padding | payload | stamp | stamp length (u32) | payload length (u64) | MAGIC`, little-endian.
-//! The padding ends the block at an offset that is a multiple of 16, where `codesign` puts the signature. The payload is the entry, then the count of modules and each module: its name,
-//! its path below the folder of the program, and its bytecode. The name of a module is the absolute path of its file at
-//! the compile, so each import in its bytecode resolves as it did then. On macOS the code signature comes after the
-//! block, inside `__LINKEDIT`.
+//! The padding ends the block at an offset that is a multiple of 16, where `codesign` puts the signature. On macOS the
+//! code signature comes after the block, inside `__LINKEDIT`.
+//!
+//! The payload is the entry, the modules (each one its path below the folder of the program, and its bytecode), and the
+//! aliases (each one an absolute path that a source imports, and the path of its module). The name of a module is its
+//! path below [`VIRTUAL_ROOT`], so a relative import in its bytecode resolves among the modules, and a stack names the
+//! file in the program and not the folder of the compile. An alias finds the module of an absolute import.
 
 use std::collections::BTreeMap;
 use std::error::Error;
@@ -17,6 +20,9 @@ use std::process::Command;
 
 /// The last bytes of a compiled program.
 const MAGIC: &[u8; 8] = b"KVIKPROG";
+
+/// The folder of the names of the modules of a compiled program.
+const VIRTUAL_ROOT: &str = "/kvik-program";
 
 /// The engine that wrote the bytecode. QuickJS reads only bytecode of its own build, so a start checks it.
 const STAMP: &str = concat!(
@@ -42,8 +48,6 @@ const MACH_O_PAGE: u64 = 0x4000;
 /// One module of a compiled program.
 #[derive(Debug, Clone)]
 struct CompiledModule {
-    /// The absolute path of the file at the compile.
-    name: String,
     /// The path below the folder of the program, with `/`.
     path: String,
     bytecode: Vec<u8>,
@@ -54,8 +58,11 @@ struct CompiledModule {
 /// of the program from memory.
 #[derive(Debug, Clone)]
 pub struct Program {
+    /// The path of the entry below the folder of the program.
     entry: String,
     modules: Vec<CompiledModule>,
+    /// Each absolute path that a source imports, and the path of its module.
+    aliases: Vec<(String, String)>,
     /// The folder below which the modules are: the folder of the executable, or the common folder of the files.
     folder: PathBuf,
 }
@@ -92,9 +99,10 @@ impl Program {
             queue.push(canonical(include)?);
         }
 
-        let mut compiled = BTreeMap::new();
+        let mut sources = BTreeMap::new();
+        let mut absolute = BTreeMap::new();
         while let Some(path) = queue.pop() {
-            if compiled.contains_key(&path) {
+            if sources.contains_key(&path) {
                 continue;
             }
             let (javascript, names) = javascript_of(&path)?;
@@ -107,28 +115,37 @@ impl Program {
                             imported.display()
                         )));
                     }
+                    if Path::new(&name).is_absolute() {
+                        absolute.insert(text_of(&imported)?.to_owned(), imported.clone());
+                    }
                     queue.push(imported);
                 }
             }
-            let name = text_of(&path)?;
-            let bytecode = kvik_build::bytecode(name, &javascript)
-                .map_err(|error| CompileError(format!("{}: {error}", path.display())))?;
-            compiled.insert(path, bytecode);
+            sources.insert(path, javascript);
         }
 
-        let folder = common_folder(compiled.keys());
-        let mut modules = Vec::with_capacity(compiled.len());
-        for (path, bytecode) in compiled {
-            let below = path.strip_prefix(&folder).unwrap_or(&path);
+        let folder = common_folder(sources.keys());
+        let below = |path: &Path| -> Result<String, CompileError> {
+            Ok(text_of(path.strip_prefix(&folder).unwrap_or(path))?.replace('\\', "/"))
+        };
+        let mut modules = Vec::with_capacity(sources.len());
+        for (path, javascript) in &sources {
+            let path_below = below(path)?;
+            let bytecode = kvik_build::bytecode(&virtual_name(&path_below), javascript)
+                .map_err(|error| CompileError(format!("{}: {error}", path.display())))?;
             modules.push(CompiledModule {
-                name: text_of(&path)?.to_owned(),
-                path: text_of(below)?.replace('\\', "/"),
+                path: path_below,
                 bytecode,
             });
         }
+        let aliases = absolute
+            .into_iter()
+            .map(|(name, path)| Ok((name, below(&path)?)))
+            .collect::<Result<_, CompileError>>()?;
         Ok(Self {
-            entry: text_of(&entry)?.to_owned(),
+            entry: below(&entry)?,
             modules,
+            aliases,
             folder,
         })
     }
@@ -179,19 +196,26 @@ impl Program {
     }
 
     /// The name of the entry module, for [`crate::Runtime::import_main`].
-    pub fn entry(&self) -> &str {
-        &self.entry
+    pub fn entry(&self) -> String {
+        virtual_name(&self.entry)
     }
 
     /// Each module: its name, the path that `import.meta` shows for it, and its bytecode.
-    pub(crate) fn modules(&self) -> impl Iterator<Item = (&str, PathBuf, &[u8])> {
+    pub(crate) fn modules(&self) -> impl Iterator<Item = (String, PathBuf, &[u8])> {
         self.modules.iter().map(|module| {
             (
-                module.name.as_str(),
+                virtual_name(&module.path),
                 self.folder.join(&module.path),
                 module.bytecode.as_slice(),
             )
         })
+    }
+
+    /// Each absolute path that a source imports, and the name of its module.
+    pub(crate) fn aliases(&self) -> impl Iterator<Item = (PathBuf, String)> {
+        self.aliases
+            .iter()
+            .map(|(path, module)| (PathBuf::from(path), virtual_name(module)))
     }
 
     /// Write to `output` a copy of the executable `binary` with this program at its end. On macOS the copy gets an
@@ -239,10 +263,14 @@ impl Program {
         put_text(&mut payload, &self.entry);
         put_count(&mut payload, self.modules.len());
         for module in &self.modules {
-            put_text(&mut payload, &module.name);
             put_text(&mut payload, &module.path);
             payload.extend_from_slice(&(module.bytecode.len() as u64).to_le_bytes());
             payload.extend_from_slice(&module.bytecode);
+        }
+        put_count(&mut payload, self.aliases.len());
+        for (path, module) in &self.aliases {
+            put_text(&mut payload, path);
+            put_text(&mut payload, module);
         }
         let end = start + payload.len() + STAMP.len() + TAIL;
         let mut block = vec![0; end.next_multiple_of(16) - end];
@@ -253,6 +281,11 @@ impl Program {
         block.extend_from_slice(MAGIC);
         block
     }
+}
+
+/// The name of the module of the path `below` the folder of a program.
+fn virtual_name(below: &str) -> String {
+    format!("{VIRTUAL_ROOT}/{below}")
 }
 
 /// The JavaScript of the module file `path`, and the names that it imports.
@@ -339,16 +372,24 @@ fn decode(payload: &[u8], folder: PathBuf) -> Option<Program> {
     let count = reader.count()?;
     let mut modules = Vec::with_capacity(count.min(payload.len()));
     for _ in 0..count {
-        let name = reader.text()?;
         let path = reader.text()?;
         let length = usize::try_from(u64::from_le_bytes(reader.take(8)?.try_into().ok()?)).ok()?;
         modules.push(CompiledModule {
-            name,
             path,
             bytecode: reader.take(length)?.to_vec(),
         });
     }
-    Some(Program { entry, modules, folder })
+    let count = reader.count()?;
+    let mut aliases = Vec::with_capacity(count.min(payload.len()));
+    for _ in 0..count {
+        aliases.push((reader.text()?, reader.text()?));
+    }
+    Some(Program {
+        entry,
+        modules,
+        aliases,
+        folder,
+    })
 }
 
 /// Reads the parts of a payload from its start.
