@@ -1684,3 +1684,45 @@ async fn an_input_scrolls_to_its_caret_marks_its_selection_and_shows_its_cursor(
         "6 10 2"
     );
 }
+
+#[tokio::test(flavor = "local")]
+async fn a_dialog_layer_covers_a_list_below_it_and_holds_the_cursor() {
+    let folder = folder("a_dialog_layer_covers_a_list_below_it_and_holds_the_cursor");
+    let output = Output::default();
+    let (display, _requests) =
+        Display::new(Size { columns: 20, rows: 6 }, Box::new(output.clone()), TRUECOLOR).unwrap();
+    let (faults, mut reports) = mpsc::unbounded_channel();
+    let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), faults).await;
+    evaluate::<()>(
+        &runtime,
+        "const { Terminal, InputState, ListState, box, input, layers, list } = await import('kvik:tui');
+         const items = Array.from({ length: 50 }, (_, index) => `item ${index}`);
+         const state = new ListState();
+         const name = new InputState('Ada');
+         await Terminal.open({
+           onDraw: (screen) => screen.render(layers([
+             list(items, { state, grow: 1 }),
+             box(input(name, { focused: true }), { width: 10 }),
+           ])),
+         });",
+    )
+    .await
+    .unwrap();
+    tui.show(None);
+    kvik_core::wait_for_settled().await;
+
+    let written = output.text(&display);
+    assert!(reports.try_recv().is_err(), "the render reported a fault");
+    for part in [
+        "\x1b[2;1Hitem ┌────────┐",
+        "\x1b[3;1Hitem │Ada     │",
+        "\x1b[4;1Hitem └────────┘",
+        "\x1b[5;1Hitem 4",
+    ] {
+        assert!(written.contains(part), "no {part:?} in {written:?}");
+    }
+    assert!(
+        written.contains("\x1b[3;10H\x1b[6 q\x1b[?25h"),
+        "the cursor is not after Ada: {written:?}"
+    );
+}

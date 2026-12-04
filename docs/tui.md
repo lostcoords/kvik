@@ -158,8 +158,12 @@ once: it takes the view tree and the plugin model from the history of kvik into 
    fit, so a list of 100,000 items costs what its shown rows cost.
 8. Done: `input` and `textarea` with `InputState` and `TextareaState`, with the names of `HTMLInputElement`
    (`value`, `selectionStart`, `selectionEnd`, `selectionDirection`, `setSelectionRange`, `setRangeText`, `select`).
-   Rust draws the text, the selection, and the cursor, and moves the scroll so the caret shows. Next: `table`, `tabs`, `progress`, `spinner`, `markdown`, `layers` for
-   dialogs, the toast, the status bar, and the key bindings with their help. Later: an `id` on an element, and
+   Rust draws the text, the selection, and the cursor, and moves the scroll so the caret shows.
+   Done: `layers(children, { align })`, as `ZStack` of SwiftUI, for a dialog over a screen. Each later layer takes its
+   own size, sits where `align` says, and covers what is below it. The tree records each draw in its order and draws
+   them after the styles of lists and inputs resolve, so a later layer covers a list or an input below it (about 3% more
+   draw time on `widgets`, the same bytes). A `paint` element still draws after the whole render.
+   Next: `table`, `tabs`, `progress`, `spinner`, `markdown`, the toast, the status bar, and the key bindings with their help. Later: an `id` on an element, and
    `render` gives the rect of each id, for the mouse.
 9. kvik drops the view tree and the plugin model.
 10. yuke: one change to the new kvik.

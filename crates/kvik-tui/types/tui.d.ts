@@ -298,8 +298,8 @@ declare module "kvik:tui" {
     /** The whole canvas as a rect from (0, 0). */
     readonly area: Rect;
     /**
-     * Lay out the element tree `tree` in the canvas and draw it, in Rust, in one call. The paint elements of the tree
-     * then draw on canvases of their rects.
+     * Lay out the element tree `tree` in the canvas and draw it, in Rust, in one call, in the order of the tree. The
+     * paint elements of the tree then draw on canvases of their rects, over the rest.
      *
      * ```ts
      * canvas.render(
@@ -1491,7 +1491,28 @@ declare module "kvik:tui" {
   /** The state of a text area: as `InputState`, and Enter adds a line, and ArrowUp and ArrowDown move by rows. */
   export class TextareaState extends InputState {}
 
+  export interface LayersOptions extends ElementSizing {
+    /** Where each later layer sits on both axes. The default is `center`. */
+    readonly align?: "start" | "center" | "end" | undefined;
+  }
+
+  /**
+   * Children on top of each other, as `ZStack` of SwiftUI: the first fills the area, and each later one takes its own
+   * `width` and `height` (with only a width, the rows of its content), sits where `align` says, and covers what is below
+   * it, as a dialog over a screen. Each later layer draws over the earlier ones, except a `paint` element, which draws
+   * after the whole render.
+   *
+   * ```ts
+   * canvas.render(layers([screen, box(input(name, { focused: true }), { title: "Rename", width: 40 })]));
+   * ```
+   */
+  export interface LayersElement extends LayersOptions {
+    readonly kind: "layers";
+    readonly children: readonly Element[];
+  }
+
   export type Element =
+    | LayersElement
     | TextElement
     | StackElement
     | BoxElement
@@ -1520,6 +1541,8 @@ declare module "kvik:tui" {
   export function input(state: InputState, options?: InputOptions): InputElement;
   /** Lines of text that the program edits through `state`, as `<textarea>`. */
   export function textarea(state: TextareaState, options?: InputOptions): TextareaElement;
+  /** Children on top of each other: a dialog over a screen. */
+  export function layers(children: readonly Element[], options?: LayersOptions): LayersElement;
   /** An element that paints itself on a canvas of its rect. */
   export function paint(draw: (canvas: Canvas) => void, options?: ElementSizing): PaintElement;
 

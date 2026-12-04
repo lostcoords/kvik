@@ -13,6 +13,8 @@ import type {
   InputElement,
   InputOptions,
   InputState,
+  LayersElement,
+  LayersOptions,
   ListElement,
   ListItem,
   ListOptions,
@@ -130,4 +132,8 @@ export function input(state: InputState, options: InputOptions = {}): InputEleme
 
 export function textarea(state: TextareaState, options: InputOptions = {}): TextareaElement {
   return { kind: "textarea", state, selectionStyle: MARKED, placeholderStyle: FAINT, ...options };
+}
+
+export function layers(children: readonly Element[], options: LayersOptions = {}): LayersElement {
+  return { kind: "layers", children, ...options };
 }

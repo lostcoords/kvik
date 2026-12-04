@@ -35,6 +35,14 @@ enum Align {
     Right,
 }
 
+/// Where a layer sits on each axis of its parent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Start,
+    Center,
+    End,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Axis {
     Vertical,
@@ -73,6 +81,13 @@ enum Node {
     Spacer {
         sizing: Sizing,
     },
+    /// Children on top of each other: the first fills the area, and each later one takes its own size, sits where
+    /// `place` says, and covers what is below it.
+    Layers {
+        children: Vec<Node>,
+        place: Place,
+        sizing: Sizing,
+    },
     /// A paint element: `index` is its place in the list of the draw functions.
     Paint {
         index: usize,
@@ -104,22 +119,93 @@ enum Node {
 #[derive(Debug, Default)]
 struct Drawn {
     canvases: Vec<Area>,
-    images: Vec<(u32, Area)>,
-    lists: Vec<(usize, Area)>,
-    inputs: Vec<(usize, Area)>,
+}
+
+/// The draws of a tree in the order of the tree, so a later layer covers an earlier one. A list, an input, and an image
+/// wait as they are until the draw: a list and an input need the styles of the JavaScript, and an image takes the grid
+/// itself.
+#[derive(Default)]
+struct Recorder {
+    ops: Vec<Op>,
+}
+
+impl Recorder {
+    /// As `Screen::text`.
+    fn text(&mut self, column: i32, row: i32, text: &str, style: Style, clip: std::ops::Range<u16>) {
+        self.ops.push(Op::Write {
+            column,
+            row,
+            text: text.to_owned(),
+            style,
+            clip,
+        });
+    }
+
+    /// As `Screen::fill`.
+    fn fill(&mut self, column: u16, row: u16, width: u16, height: u16, style: Style) {
+        self.ops.push(Op::Fill(
+            Area {
+                column,
+                row,
+                width,
+                height,
+            },
+            style,
+        ));
+    }
+
+    /// Write each draw of text and fill on `screen`, and give the others.
+    fn apply(ops: Vec<Op>, screen: &mut Screen) -> Vec<Op> {
+        let mut rest = Vec::new();
+        for op in ops {
+            match op {
+                Op::Write {
+                    column,
+                    row,
+                    text,
+                    style,
+                    clip,
+                } => {
+                    screen.text(column, row, &text, style, clip);
+                }
+                Op::Fill(area, style) => screen.fill(area.column, area.row, area.width, area.height, style),
+                Op::Cursor(cursor) => screen.set_cursor(Some(cursor)),
+                other => rest.push(other),
+            }
+        }
+        rest
+    }
 }
 
 /// A draw that waits for the styles of the JavaScript: text from `column` in its row of `part`, cut to `part`, and
 /// with `fill` the whole row first; or the place of the cursor.
 enum Op {
-    Text {
-        part: Area,
+    Write {
         column: i32,
+        row: i32,
         text: String,
         style: Style,
-        fill: bool,
+        clip: std::ops::Range<u16>,
     },
+    Fill(Area, Style),
     Cursor(Cursor),
+    Image(u32, Area),
+    List(usize, Area),
+    Input(usize, Area),
+}
+
+/// A draw of text in its row of `part` from `column`, cut to `part`; with `fill`, the row takes `style` first.
+fn row_ops(ops: &mut Vec<Op>, part: Area, column: i32, text: String, style: Style, fill: bool) {
+    if fill {
+        ops.push(Op::Fill(Area { height: 1, ..part }, style));
+    }
+    ops.push(Op::Write {
+        column,
+        row: i32::from(part.row),
+        text,
+        style,
+        clip: part.column..part.column.saturating_add(part.width),
+    });
 }
 
 /// An input of the JavaScript: its state, and its options.
@@ -362,13 +448,7 @@ impl<'js> Reader<'js> {
                 height: 1,
                 ..area
             };
-            ops.push(Op::Text {
-                part,
-                column: i32::from(part.column),
-                text,
-                style: cell,
-                fill: chosen,
-            });
+            row_ops(ops, part, i32::from(part.column), text, cell, chosen);
         }
         Ok(())
     }
@@ -431,13 +511,14 @@ impl<'js> Reader<'js> {
             && let Some(placeholder) = placeholder
         {
             let style = self.style(placeholder_style, none)?;
-            ops.push(Op::Text {
-                part: Area { height: 1, ..area },
-                column: i32::from(area.column),
-                text: placeholder,
+            row_ops(
+                ops,
+                Area { height: 1, ..area },
+                i32::from(area.column),
+                placeholder,
                 style,
-                fill: false,
-            });
+                false,
+            );
         }
         let left = i32::from(area.column) - i32::from(shift);
         for (shown, (row_start, row_end)) in rows.iter().enumerate().skip(first_row).take(usize::from(area.height)) {
@@ -446,22 +527,25 @@ impl<'js> Reader<'js> {
                 height: 1,
                 ..area
             };
-            ops.push(Op::Text {
+            row_ops(
+                ops,
                 part,
-                column: left,
-                text: text_between(&glyphs, *row_start, *row_end),
-                style: cell,
-                fill: false,
-            });
+                left,
+                text_between(&glyphs, *row_start, *row_end),
+                cell,
+                false,
+            );
             let (marked_from, marked_to) = (from.max(*row_start), to.min(*row_end));
             if marked_from < marked_to {
-                ops.push(Op::Text {
+                let column = left + i32::from(cells_between(&glyphs, *row_start, marked_from));
+                row_ops(
+                    ops,
                     part,
-                    column: left + i32::from(cells_between(&glyphs, *row_start, marked_from)),
-                    text: text_between(&glyphs, marked_from, marked_to),
-                    style: selection,
-                    fill: false,
-                });
+                    column,
+                    text_between(&glyphs, marked_from, marked_to),
+                    selection,
+                    false,
+                );
             }
         }
         if focused && caret_row >= first_row && caret_row < first_row + usize::from(area.height) {
@@ -556,6 +640,21 @@ impl<'js> Reader<'js> {
                 }
             }
             "spacer" => Node::Spacer { sizing },
+            "layers" => {
+                let children: Vec<Value<'js>> = object.get("children")?;
+                Node::Layers {
+                    children: children
+                        .into_iter()
+                        .map(|child| self.node(child))
+                        .collect::<rquickjs::Result<_>>()?,
+                    place: match object.get::<_, Option<String>>("align")?.as_deref() {
+                        Some("start") => Place::Start,
+                        Some("end") => Place::End,
+                        _ => Place::Center,
+                    },
+                    sizing,
+                }
+            }
             "input" | "textarea" => self.input_node(&object, kind == "textarea", sizing)?,
             "list" => self.list_node(&object, sizing)?,
             "image" => {
@@ -704,6 +803,7 @@ impl Node {
             | Self::Stack { sizing, .. }
             | Self::Frame { sizing, .. }
             | Self::Spacer { sizing }
+            | Self::Layers { sizing, .. }
             | Self::Paint { sizing, .. }
             | Self::Picture { sizing, .. }
             | Self::List { sizing, .. }
@@ -751,6 +851,11 @@ impl Node {
                     .saturating_add(edge)
             }
             Self::Spacer { .. } | Self::Paint { .. } => 0,
+            Self::Layers { children, .. } => children
+                .iter()
+                .map(|child| child.size(axis, child.across(axis, cross), 0))
+                .max()
+                .unwrap_or(0),
             Self::Input { multiline, value, .. } => match axis {
                 Axis::Vertical if *multiline => count(area_rows(value, cross).len()),
                 Axis::Vertical => 1,
@@ -809,8 +914,31 @@ impl Node {
         }
     }
 
-    /// Draw the element in `area` of `screen`. A paint element and an image keep their areas in `drawn`.
-    fn draw(&self, screen: &mut Screen, drawn: &mut Drawn, area: Area) {
+    /// The rect of a later layer in `area`: its width, else the width of `area`; its height, else the rows of its content
+    /// when it has a width, else the height of `area`; placed by `place`.
+    fn layer(&self, area: Area, place: Place) -> Area {
+        let sizing = self.sizing();
+        let width = self.across(Axis::Vertical, area.width);
+        let height = match sizing.height {
+            Some(_) => self.across(Axis::Horizontal, area.height),
+            None if sizing.width.is_some() => self.content(Axis::Vertical, width).min(area.height),
+            None => area.height,
+        };
+        let offset = |room: u16| match place {
+            Place::Start => 0,
+            Place::Center => room / 2,
+            Place::End => room,
+        };
+        Area {
+            column: area.column + offset(area.width - width),
+            row: area.row + offset(area.height - height),
+            width,
+            height,
+        }
+    }
+
+    /// Draw the element in `area` on `screen`. A paint element keeps its area in `drawn`.
+    fn draw(&self, screen: &mut Recorder, drawn: &mut Drawn, area: Area) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -856,6 +984,15 @@ impl Node {
                 }
             }
             Self::Spacer { .. } => {}
+            Self::Layers { children, place, .. } => {
+                for (layer, child) in children.iter().enumerate() {
+                    let part = if layer == 0 { area } else { child.layer(area, *place) };
+                    if layer > 0 {
+                        screen.fill(part.column, part.row, part.width, part.height, Style::default());
+                    }
+                    child.draw(screen, drawn, part);
+                }
+            }
             Self::Paint { index, .. } => {
                 if let Some(slot) = drawn.canvases.get_mut(*index) {
                     *slot = area;
@@ -863,16 +1000,16 @@ impl Node {
             }
             Self::Picture { id, .. } => {
                 if let Some(id) = id {
-                    drawn.images.push((*id, area));
+                    screen.ops.push(Op::Image(*id, area));
                 }
             }
-            Self::List { index, .. } => drawn.lists.push((*index, area)),
-            Self::Input { index, .. } => drawn.inputs.push((*index, area)),
+            Self::List { index, .. } => screen.ops.push(Op::List(*index, area)),
+            Self::Input { index, .. } => screen.ops.push(Op::Input(*index, area)),
         }
     }
 }
 
-fn draw_text(screen: &mut Screen, area: Area, content: &str, wrap: bool, scroll: usize, align: Align, style: Style) {
+fn draw_text(screen: &mut Recorder, area: Area, content: &str, wrap: bool, scroll: usize, align: Align, style: Style) {
     let rows: Vec<&str> = if wrap {
         wrap_rows(content, area.width)
     } else {
@@ -892,7 +1029,7 @@ fn draw_text(screen: &mut Screen, area: Area, content: &str, wrap: bool, scroll:
 }
 
 fn draw_stack(
-    screen: &mut Screen,
+    screen: &mut Recorder,
     drawn: &mut Drawn,
     area: Area,
     axis: Axis,
@@ -973,7 +1110,7 @@ fn draw_stack(
 
 /// Draw the fill, the border, and the title of a box.
 fn draw_frame(
-    screen: &mut Screen,
+    screen: &mut Recorder,
     area: Area,
     title: Option<&str>,
     border: Option<&Border>,
@@ -1054,46 +1191,42 @@ fn draw<'js>(
     let tree = reader.node(tree)?;
     let mut drawn = Drawn {
         canvases: vec![Area::default(); reader.draws.len()],
-        ..Drawn::default()
     };
-    tree.draw(&mut display.frame().screen, &mut drawn, area);
-    let mut ops = Vec::new();
-    for (index, part) in std::mem::take(&mut drawn.lists) {
-        reader.list_rows(index, part, &mut ops)?;
-    }
-    for (index, part) in std::mem::take(&mut drawn.inputs) {
-        reader.input_ops(index, part, &mut ops)?;
-    }
-    let mut frame = display.frame();
-    for op in ops {
+    let mut recorder = Recorder::default();
+    tree.draw(&mut recorder, &mut drawn, area);
+    let mut ops = Vec::with_capacity(recorder.ops.len());
+    for op in recorder.ops {
         match op {
-            Op::Text {
-                part,
-                column,
-                text,
-                style,
-                fill,
-            } => {
-                let clip = part.column..part.column.saturating_add(part.width);
-                if fill {
-                    frame.screen.fill(part.column, part.row, part.width, 1, style);
-                }
-                frame.screen.text(column, i32::from(part.row), &text, style, clip);
-            }
-            Op::Cursor(cursor) => frame.screen.set_cursor(Some(cursor)),
+            Op::List(index, part) => reader.list_rows(index, part, &mut ops)?,
+            Op::Input(index, part) => reader.input_ops(index, part, &mut ops)?,
+            other => ops.push(other),
         }
     }
-    drop(frame);
-    for (id, part) in drawn.images {
-        let clip = [
-            f64::from(part.column),
-            f64::from(part.row),
-            f64::from(part.column + part.width),
-            f64::from(part.row + part.height),
-        ];
-        let at = (f64::from(part.column), f64::from(part.row));
-        if let Some(image) = super::image::Area::of(at.0, at.1, f64::from(part.width), f64::from(part.height), &clip) {
-            super::image::draw(display, id, &image);
+    let mut ops = ops.into_iter().peekable();
+    while ops.peek().is_some() {
+        let mut batch = Vec::new();
+        let mut image = None;
+        for op in ops.by_ref() {
+            if let Op::Image(id, part) = op {
+                image = Some((id, part));
+                break;
+            }
+            batch.push(op);
+        }
+        drop(Recorder::apply(batch, &mut display.frame().screen));
+        if let Some((id, part)) = image {
+            let clip = [
+                f64::from(part.column),
+                f64::from(part.row),
+                f64::from(part.column + part.width),
+                f64::from(part.row + part.height),
+            ];
+            let (column, row) = (f64::from(part.column), f64::from(part.row));
+            if let Some(image) =
+                super::image::Area::of(column, row, f64::from(part.width), f64::from(part.height), &clip)
+            {
+                super::image::draw(display, id, &image);
+            }
         }
     }
     Ok(reader.draws.into_iter().zip(drawn.canvases).collect())
@@ -1178,7 +1311,6 @@ mod tests {
         let mut screen = Screen::new(Size { columns, rows });
         let mut drawn = Drawn {
             canvases: vec![Area::default(); canvases],
-            ..Drawn::default()
         };
         let area = Area {
             column: 0,
@@ -1186,7 +1318,9 @@ mod tests {
             width: columns,
             height: rows,
         };
-        tree.draw(&mut screen, &mut drawn, area);
+        let mut recorder = Recorder::default();
+        tree.draw(&mut recorder, &mut drawn, area);
+        drop(Recorder::apply(recorder.ops, &mut screen));
         let areas = drawn.canvases;
         let lines = (0..rows)
             .map(|row| {
@@ -1350,9 +1484,10 @@ mod tests {
         };
         let mut screen = Screen::new(Size { columns: 20, rows: 10 });
         let mut drawn = Drawn::default();
+        let mut recorder = Recorder::default();
 
         tree.draw(
-            &mut screen,
+            &mut recorder,
             &mut drawn,
             Area {
                 column: 0,
@@ -1362,8 +1497,18 @@ mod tests {
             },
         );
 
+        let images: Vec<_> = Recorder::apply(recorder.ops, &mut screen)
+            .into_iter()
+            .filter_map(|op| {
+                if let Op::Image(id, area) = op {
+                    Some((id, area))
+                } else {
+                    None
+                }
+            })
+            .collect();
         assert_eq!(
-            drawn.images,
+            images,
             [(
                 7,
                 Area {
@@ -1453,5 +1598,38 @@ mod tests {
         assert_eq!(window(100, None, 95, 10), (None, 90));
         assert_eq!(window(3, Some(1), 0, 10), (Some(1), 0));
         assert_eq!(window(0, Some(4), 7, 10), (None, 0));
+    }
+
+    #[test]
+    fn a_later_layer_takes_its_size_sits_in_the_center_and_covers_what_is_below() {
+        let base = stack(
+            Axis::Vertical,
+            (0..5).map(|_| text("xxxxxxxxxx", Sizing::default())).collect(),
+            0,
+        );
+        let dialog = Node::Frame {
+            child: Some(Box::new(text("hi", Sizing::default()))),
+            title: None,
+            border: Some(border(None)),
+            padding: 0,
+            style: Style::default(),
+            title_style: Style::default(),
+            sizing: Sizing {
+                width: Some(Dimension::Cells(6)),
+                ..Sizing::default()
+            },
+        };
+        let tree = Node::Layers {
+            children: vec![base, dialog],
+            place: Place::Center,
+            sizing: Sizing::default(),
+        };
+
+        let (lines, _) = drawn(&tree, 10, 5, 0);
+
+        assert_eq!(
+            lines,
+            ["xxxxxxxxxx", "xx┌────┐xx", "xx│hi  │xx", "xx└────┘xx", "xxxxxxxxxx"]
+        );
     }
 }
