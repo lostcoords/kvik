@@ -12,7 +12,7 @@ import type { TestContext, TestDefinition, TestStepDefinition } from "kvik:test"
  * @param error The thrown value.
  * @returns The failure.
  */
-function failureOf(error: unknown): Failure {
+function failureOfThrown(error: unknown): Failure {
   return { error: error instanceof Error ? error : inspect(error) };
 }
 
@@ -104,7 +104,7 @@ class Context implements TestContext {
 
   constructor(name: string, parent?: Context) {
     this.name = name;
-    if (parent !== undefined) this.parent = parent;
+    this.parent = parent;
   }
 
   async step(first: TestStepDefinition | string | Body, second?: Body): Promise<boolean> {
@@ -120,7 +120,7 @@ class Context implements TestContext {
     try {
       await definition.fn(context);
     } catch (error) {
-      failure = failureOf(error);
+      failure = failureOfThrown(error);
     }
     const failed = failure !== undefined || context.failedSteps > 0;
     host.finished(failed ? "failed" : "ok", Date.now() - start, context.failedSteps, failure);
@@ -205,7 +205,7 @@ async function runHooks(list: readonly Hook[]): Promise<Failure | undefined> {
     try {
       await hook();
     } catch (error) {
-      return failureOf(error);
+      return failureOfThrown(error);
     }
   }
   return undefined;
@@ -247,7 +247,7 @@ export async function run(index: number): Promise<Outcome> {
     try {
       await entry.fn(context);
     } catch (error) {
-      failure = failureOf(error);
+      failure = failureOfThrown(error);
     }
   }
   const after = await runHooks(hooks.afterEach.toReversed());

@@ -36,7 +36,11 @@ declare module "kvik:test" {
     ignore?: boolean;
     /** Run only the tests with `only`. A run with such a test fails, because `only` is for a debug session. */
     only?: boolean;
-    /** The most milliseconds of the test. The runner stops a longer test, also a busy loop. `0` sets no limit. */
+    /**
+     * The most milliseconds of the test, an integer from 0 to 4294967295. The runner stops a longer test, also a busy
+     * loop. `0` sets no limit. Another value throws at the registration: a `TypeError` for a value that is no number,
+     * and a `RangeError` for NaN, a fraction, or a number out of range.
+     */
     timeout?: number;
   }
 

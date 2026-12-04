@@ -33,6 +33,23 @@ function definitionOf(
   return { ...first, name: first.name ?? fn.name, fn };
 }
 
+/** The greatest `timeout`, in milliseconds: the runner reads it as a `u32`. */
+const MAX_TIMEOUT = 2 ** 32 - 1;
+
+/**
+ * Check the `timeout` of a test, as the runner reads it: `undefined`, or an integer from 0 to `MAX_TIMEOUT`.
+ *
+ * @param timeout The `timeout` of a definition.
+ * @throws TypeError for a value that is no number, and RangeError for NaN, a fraction, or a number out of range.
+ */
+function checkTimeout(timeout: unknown): void {
+  if (timeout === undefined) return;
+  if (typeof timeout !== "number") throw new TypeError(`The test timeout must be a number, got: ${String(timeout)}`);
+  if (!Number.isInteger(timeout) || timeout < 0 || timeout > MAX_TIMEOUT) {
+    throw new RangeError(`The test timeout must be an integer from 0 to ${MAX_TIMEOUT}, got: ${timeout}`);
+  }
+}
+
 /**
  * The form of `test` that sets `patch` on each test.
  *
@@ -43,7 +60,9 @@ function registerWith(patch: Partial<TestDefinition>): TestRegister {
   return (first: Partial<TestDefinition> | string | Body, second?: Partial<TestDefinition> | Body, third?: Body) => {
     const definition = definitionOf(first, second, third);
     if (definition.name === "") throw new TypeError("The test name can't be empty");
-    register({ ...definition, ...patch });
+    const registered = { ...definition, ...patch };
+    checkTimeout(registered.timeout);
+    register(registered);
   };
 }
 
