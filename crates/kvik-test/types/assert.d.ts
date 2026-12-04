@@ -1,5 +1,3 @@
-// The declaration of the public module `kvik:assert`.
-
 /** The assertions of `@std/assert` 1.0.19, with the same names and messages. A failure of `assertEquals` names the path of the first difference in place of a diff. */
 declare module "kvik:assert" {
   /** The error of a failed assertion. */

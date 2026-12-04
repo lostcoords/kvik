@@ -1,5 +1,3 @@
-// The declaration of the public module `kvik:test`.
-
 /**
  * The tests of a test file, as `Deno.test` registers them. `kvik test` imports each test file, and then runs its tests
  * in the order of their registration. Each file has its own runtime, so the tests of one file share their state, as in

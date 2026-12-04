@@ -1,5 +1,4 @@
-// The code of the public module `kvik:assert`. Its declaration is `types/assert.d.ts`, and `type-tests/modules.ts` compares the two.
-// Source: `@std/assert` 1.0.19 (MIT license, the Deno authors). A failure of `assertEquals` shows the path of the first difference in place of a diff.
+// Source: https://jsr.io/@std/assert@1.0.19 (MIT license, the Deno authors).
 
 /** An error class that has no checked constructor arguments. */
 type ErrorClass<E extends Error> = abstract new (...args: never[]) => E;
@@ -122,7 +121,6 @@ export function equal(a: unknown, b: unknown): boolean {
       let unmatchedEntries = a.size;
       for (const [aKey, aValue] of a.entries()) {
         for (const [bKey, bValue] of b.entries()) {
-          // A key of a map can be a reference, so two keys are equal when they are deeply equal.
           if (!compare(aKey, bKey)) continue;
           if ((aKey === aValue && bKey === bValue) || compare(aValue, bValue)) {
             unmatchedEntries -= 1;
@@ -158,7 +156,6 @@ function inspect(value: unknown): string {
       return typeof item === "bigint" ? `${item}n` : item;
     });
   } catch {
-    // A cycle is the likely cause.
     return Object.prototype.toString.call(value);
   }
 }
@@ -218,7 +215,6 @@ function difference(actual: unknown, expected: unknown, path: string, trail: Rea
   } else if (actual instanceof Set && expected instanceof Set) {
     if (actual.size !== expected.size) return line(path, `${expected.size} values`, String(actual.size));
     for (const value of expected) {
-      // A value that is an object can equal an item that is another object.
       if (![...actual].some((item) => equal(item, value))) return line(path, `the value ${show(value)}`, "none");
     }
   } else {
@@ -246,7 +242,6 @@ function differenceOfMaps(
   if (actual.size !== expected.size) return line(path, `${expected.size} entries`, String(actual.size));
   for (const [key, value] of expected) {
     const at = `${path}.get(${show(key)})`;
-    // A key that is an object can equal a key that is another object.
     const values = isPrimitive(key)
       ? actual.has(key)
         ? [actual.get(key)]
@@ -452,9 +447,7 @@ export async function assertRejects(
   let promise: PromiseLike<unknown> | undefined;
   try {
     promise = fn();
-  } catch {
-    // A function that throws and does not return a promise fails the same way as one that returns a value.
-  }
+  } catch {}
   if (typeof promise !== "object" || promise === null || typeof promise.then !== "function") {
     throw new AssertionError(`Function throws when expected to reject${suffix}`);
   }

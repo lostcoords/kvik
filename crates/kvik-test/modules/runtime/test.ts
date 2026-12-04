@@ -28,7 +28,6 @@ function definitionOf(
     if (first.name === "") throw new TypeError("The test function must have a name");
     return { name: first.name, fn: first };
   }
-  // The options can give the name, and else the function gives it.
   const fn = typeof second === "function" ? second : first.fn;
   if (fn === undefined) throw new TypeError("Expected 'fn' field in the first argument to be a test function");
   return { ...first, name: first.name ?? fn.name, fn };

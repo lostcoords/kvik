@@ -15,12 +15,10 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]
 kvik-core = { workspace = true, features = ["testing"] }
-# `kvik:assert` builds on the web globals `URL` and `URLSearchParams`.
 kvik-web.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [build-dependencies]
-# build.rs strips and compiles the built-in modules with the stripper of the runtime.
 kvik-build.workspace = true
 
 [lints]

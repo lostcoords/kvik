@@ -87,7 +87,6 @@ async fn assert_equals_names_the_first_difference_after_the_line_of_std() {
         const other = { n: 2 };
         other.self = other;
         const symbol = Symbol("s");
-        // A weak reference does not keep its target alive, so the test holds the targets.
         const targets = [{ a: 1 }, { a: 2 }];
         const notEqual = (detail, suffix = ".") => `Values are not equal${suffix} | ${detail}`;
         const cases = [

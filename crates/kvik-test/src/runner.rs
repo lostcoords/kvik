@@ -91,7 +91,6 @@ fn is_test_name(name: &str) -> bool {
     let Some((stem, extension)) = name.rsplit_once('.') else {
         return false;
     };
-    // The stem is `test`, or it ends with `_test` or `.test`.
     EXTENSIONS.contains(&extension)
         && stem
             .strip_suffix("test")
@@ -274,7 +273,6 @@ impl<W: Write> Run<'_, W> {
         let faults = Rc::clone(&self.faults);
         runtime.set_fault_function(move |fault| faults.borrow_mut().push(fault));
         let ran = self.tests(&runtime, file, &shown).await;
-        // The first fault of the end is the error of the file.
         let shutdown = runtime.shutdown().await;
         ran?;
         if let Err(error) = shutdown {
@@ -310,7 +308,6 @@ impl<W: Write> Run<'_, W> {
         self.summary.used_only |= plan.used_only;
         self.summary.filtered_out += plan.total - plan.tests.len();
         self.end_output()?;
-        // As in Deno, a filter that leaves no test of a file hides its line.
         if self.options.filter.is_none() || !plan.tests.is_empty() {
             let plural = if plan.tests.len() == 1 { "" } else { "s" };
             writeln!(self.out, "running {} test{plural} from {shown}", plan.tests.len())?;
@@ -318,7 +315,6 @@ impl<W: Write> Run<'_, W> {
 
         let before = call(runtime, "beforeAll", (), 0).await;
         self.replay()?;
-        // A failed `beforeAll` hook runs no test, and the `afterAll` hooks run still.
         match before.error.or_else(|| self.fault()) {
             Some(error) => self.uncaught(shown, &error)?,
             None => {
@@ -353,13 +349,11 @@ impl<W: Write> Run<'_, W> {
         let outcome = call(runtime, "run", (test.index,), test.timeout.unwrap_or(0)).await;
         let elapsed = began.elapsed();
         self.replay()?;
-        // A test that ends in a step, such as after a timeout, leaves the line of the step open.
         if self.frames.len() > 1 {
             self.frames.truncate(1);
             writeln!(self.out)?;
             self.in_new_line = true;
         }
-        // A fault during the test, such as a rejection that no code handles, fails it.
         let error = outcome.error.clone().or_else(|| self.fault());
         let status = if error.is_some() || outcome.failed_steps > 0 {
             Status::Failed
@@ -429,7 +423,6 @@ impl<W: Write> Run<'_, W> {
         let label = match status {
             Status::Ok => "ok".to_owned(),
             Status::Ignored => "ignored".to_owned(),
-            // A failure that its steps caused has no error of its own, and the steps have theirs.
             Status::Failed if error.is_none() && failed_steps > 0 => {
                 let plural = if failed_steps == 1 { "" } else { "s" };
                 format!("FAILED (due to {failed_steps} failed step{plural})")
@@ -495,7 +488,6 @@ impl<W: Write> Run<'_, W> {
         }
         writeln!(self.out, "Uncaught error from {shown} FAILED")?;
         self.in_new_line = true;
-        // As in Deno, an open block of output stays without its end line.
         self.open_output = None;
         self.summary.failed += 1;
         let title = format!("{shown} (uncaught error)");
@@ -503,7 +495,6 @@ impl<W: Write> Run<'_, W> {
             "{error}\nThis error was not caught from a test and caused the test runner to fail on the referenced \
              module.\nIt most likely originated from a dangling promise, event/timeout handler or top-level code."
         );
-        // As in Deno, the last uncaught error of a file is the one that the sections show.
         match self.failures.iter_mut().find(|failure| failure.title == title) {
             Some(failure) => failure.text = text,
             None => self.failures.push(Failure { title, text }),
@@ -543,7 +534,6 @@ impl<W: Write> Run<'_, W> {
         writeln!(
             self.out,
             "\n{} | {} passed{} | {} failed{}{ignored}{filtered} ({})\n",
-            // As in Deno, a run with `only` fails, and its line still says `ok`.
             if summary.failed == 0 { "ok" } else { "FAILED" },
             summary.passed,
             steps(summary.passed_steps),
@@ -574,7 +564,6 @@ impl<W: Write> Run<'_, W> {
 
     /// The place of a registration, `path:line:column`, as Deno shows it.
     fn place(&self, location: &str) -> String {
-        // The line and the column follow the path.
         let mut parts = location.rsplitn(3, ':');
         match (parts.next(), parts.next(), parts.next()) {
             (Some(column), Some(line), Some(path)) => format!("{}:{line}:{column}", self.shown(Path::new(path))),
@@ -660,7 +649,6 @@ async fn call(
     timeout: u32,
 ) -> Outcome {
     let (settle, settled) = oneshot::channel();
-    // A synchronous test runs inside the start, so the deadline comes first.
     let deadline = (timeout > 0).then(|| Instant::now() + Duration::from_millis(timeout.into()));
     runtime.set_deadline(deadline);
     let timed_out = || {
@@ -668,7 +656,6 @@ async fn call(
             .is_some_and(|deadline| Instant::now() >= deadline)
             .then(|| Outcome::error(format!("Test timed out after {timeout}ms.")))
     };
-    // The call waits outside the engine, so a promise that never settles leaves the engine idle.
     let started = runtime
         .with(async move |ctx: Ctx<'_>| {
             let promise: Promise<'_> = caught(&ctx, function(&ctx, name).await?.call(args))?;
@@ -676,14 +663,12 @@ async fn call(
             let rejected_settle = Rc::clone(&settle);
             let fulfilled = Function::new(ctx.clone(), move |settled: Settled<'_>| {
                 if let Some(settle) = settle.take() {
-                    // The runner has left.
                     _ = settle.send(Outcome {
                         error: text(settled.failure),
                         failed_steps: settled.failed_steps,
                     });
                 }
             });
-            // The registry catches each throw, so only an interrupt rejects the promise.
             let rejected = Function::new(ctx.clone(), move |reason: Value<'_>| {
                 if let Some(settle) = rejected_settle.take() {
                     _ = settle.send(Outcome::error(
@@ -704,18 +689,15 @@ async fn call(
     } else {
         tokio::select! {
             biased;
-            // The engine drops the callbacks with a promise that can never settle, so a lost sender means pending.
             outcome = settled => outcome.unwrap_or_else(|_| Outcome::error(PENDING.to_owned())),
             idle = runtime.wait_for_idle() => Outcome::error(match idle {
                 Ok(()) => PENDING.to_owned(),
                 Err(error) => error.to_string(),
             }),
-            // The check after the wait turns the end at the deadline into a timeout.
             () = sleep_until(deadline) => Outcome::error(PENDING.to_owned()),
         }
     };
     runtime.set_deadline(None);
-    // An interrupt of a busy loop ends the call with an error past the deadline.
     timed_out().unwrap_or(outcome)
 }
 

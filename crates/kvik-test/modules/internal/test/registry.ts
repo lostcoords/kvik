@@ -111,7 +111,6 @@ class Context implements TestContext {
     } catch (error) {
       failure = { error };
     }
-    // A step fails when its function throws, and when one of its steps failed.
     const failed = failure !== undefined || context.failedSteps > 0;
     host.finished(failed ? "failed" : "ok", Date.now() - start, context.failedSteps, failure);
     if (failed) this.failedSteps += 1;

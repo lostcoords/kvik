@@ -1,7 +1,6 @@
 //! The test runner of kvik, as `deno test`: the modules `kvik:test` and `kvik:assert`, and the run of test files. Each
 //! file gets its own runtime from the host, and its tests run in the order of their registration.
 
-// `MODULES`: the built-in modules that `build.rs` baked from `modules/`.
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }
