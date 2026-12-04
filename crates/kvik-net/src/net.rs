@@ -1,4 +1,4 @@
-//! The native of `kvik:net`: connections to Unix sockets on tokio.
+//! The natives of `kvik:internal/net/native`, the native module of `kvik:net`: connections to Unix sockets on tokio.
 //! - `netConnect` connects to a path. `netRead` reads one chunk, and gives `undefined` at the end.
 //! - `netWrite` writes each byte. `netClose` shuts down both directions of the socket.
 //! - `netListen` binds a path. `netAccept` gives the next connection. `netUnlisten` closes and removes the socket file.
@@ -17,7 +17,7 @@ use rustix::net::{Shutdown, shutdown};
 use tokio::net::{UnixListener, UnixStream};
 use tokio_util::sync::CancellationToken;
 
-use super::{Operation, cancelled, reject};
+use kvik::native::{Operation, cancelled, reject};
 
 /// The most bytes of one read.
 const CHUNK: usize = 64 * 1024;
@@ -68,7 +68,7 @@ impl Drop for Listener {
 }
 
 /// Add the functions of the connections and of the listeners to `object`, the export object of the native module.
-pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
+pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
     add_connections(ctx, object)?;
     add_listeners(ctx, object)
 }
@@ -122,7 +122,7 @@ fn add_connections<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Resul
         Function::new(
             ctx.clone(),
             |ctx: Ctx<'js>, connection: Class<'js, Connection>, bytes: TypedArray<'js, u8>| {
-                let bytes = crate::bytes::copy(&bytes)?;
+                let bytes = kvik::bytes::copy(&bytes)?;
                 let stop = connection.borrow().stop.clone();
                 Promise::wrap_future(&ctx.clone(), async move {
                     let mut written = 0;

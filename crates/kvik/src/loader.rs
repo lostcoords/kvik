@@ -54,10 +54,6 @@ const LEFT_OUT: &[&str] = &[
     "kvik:internal/headers",
     #[cfg(not(feature = "fetch"))]
     "kvik:internal/web-fetch",
-    #[cfg(not(feature = "net"))]
-    "kvik:net",
-    #[cfg(not(feature = "net"))]
-    "kvik:internal/net",
 ];
 
 /// The built-in modules by name, and their prefixes. Only a built-in module imports a module of

@@ -1,6 +1,6 @@
 //! The general native module exports what it declares. The declaration names the natives of each feature, so the test
 //! needs each one.
-#![cfg(all(feature = "fetch", feature = "net", feature = "testing"))]
+#![cfg(all(feature = "fetch", feature = "testing"))]
 
 #[tokio::test(flavor = "local")]
 async fn the_general_native_module_exports_what_it_declares() {

@@ -13,7 +13,6 @@
 //! The Cargo features select the optional parts. A build without a part does not serve its modules, so an import of
 //! one fails with its name.
 //! - `fetch` (default): the globals `fetch`, `Headers`, `Request`, and `Response`.
-//! - `net`: the module `kvik:net`, Unix sockets.
 
 // `MODULES` and `modules()`: the built-in modules that `build.rs` baked from `modules/`.
 mod baked {

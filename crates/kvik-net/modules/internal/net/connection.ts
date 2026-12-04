@@ -10,7 +10,7 @@ import {
   netRead,
   netUnlisten,
   netWrite,
-} from "kvik:internal/native";
+} from "kvik:internal/net/native";
 import { ReadableStream } from "kvik:internal/streams";
 import type { UnixAddr, UnixConn, UnixListener } from "kvik:net";
 

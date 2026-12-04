@@ -1,4 +1,4 @@
-// Type checks that each runtime module of kvik matches its declaration, and that each web class matches its global.
+// Type checks that each web class of kvik matches its global.
 // `tsc -p crates/kvik/tsconfig.json` runs them; nothing executes this file.
 
 import type * as Encoding from "../modules/internal/encoding.ts";
@@ -7,11 +7,7 @@ import type * as Fetch from "../modules/internal/fetch.ts";
 import type * as HeadersModule from "../modules/internal/headers.ts";
 import type * as Streams from "../modules/internal/streams.ts";
 import type * as Url from "../modules/internal/url.ts";
-import type * as Net from "../modules/runtime/net.ts";
-import type { Conforms } from "./conforms.ts";
 import { check } from "./equal.ts";
-
-check<Conforms<typeof Net, typeof import("kvik:net")>>();
 
 // The classes that `kvik:internal/web` and `kvik:internal/web-fetch` install fit the global declarations of the authors, in this order.
 check<

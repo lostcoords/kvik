@@ -6,8 +6,6 @@ mod console;
 mod encoding;
 #[cfg(feature = "fetch")]
 mod http;
-#[cfg(feature = "net")]
-mod net;
 mod url;
 
 use std::any::{Any, TypeId};
@@ -81,8 +79,6 @@ pub const GENERAL: &str = "kvik:internal/native";
 pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[
     #[cfg(feature = "fetch")]
     http::add,
-    #[cfg(feature = "net")]
-    net::add,
     encoding::add,
     url::add,
     console::add,
