@@ -116,7 +116,6 @@ fn main() -> ExitCode {
         }
         Ok(command) => command,
     };
-    // The JavaScript engine runs on the runtime of this thread, so the thread needs the stack of the engine.
     let thread = std::thread::Builder::new()
         .name("kvik".to_owned())
         .stack_size(kvik::THREAD_STACK)
@@ -173,7 +172,6 @@ async fn run(file: &str, args: Vec<String>) -> i32 {
             return 1;
         }
     };
-    // As in Deno, the first uncaught throw or unhandled rejection ends the program.
     runtime.set_fault_function(|fault| {
         kvik::tui::restore();
         warn(&fault.to_string());
@@ -181,7 +179,6 @@ async fn run(file: &str, args: Vec<String>) -> i32 {
     });
     kvik::process::set_exit_function(&runtime, |code| end(code));
 
-    // An idle engine before the end of the import means a top-level `await` that never settles.
     let imported = tokio::select! {
         biased;
         imported = runtime.import_main(path) => imported,

@@ -13,14 +13,11 @@ name = "kvik"
 path = "src/main.rs"
 
 [dependencies]
-# The binary has every module, so a program needs no build of its own.
 kvik = { path = "../kvik", features = ["fetch", "fs", "net", "process", "tui"] }
-# `kvik test` runs the test files.
 kvik-test.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [dev-dependencies]
-# The tests run the binary in a test folder.
 kvik-core = { workspace = true, features = ["testing"] }
 
 [lints]

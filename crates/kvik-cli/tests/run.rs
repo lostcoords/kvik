@@ -20,7 +20,6 @@ fn kvik(name: &str, files: &[(&str, &str)], arguments: &[&str]) -> Run {
     let output: Output = Command::new(env!("CARGO_BIN_EXE_kvik"))
         .args(arguments)
         .current_dir(&folder)
-        // The strip cache stays in the test folder.
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .output()
         .unwrap();
