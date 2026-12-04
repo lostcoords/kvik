@@ -116,12 +116,11 @@ enum Glyph {
         length: u8,
         bytes: [u8; 4],
     },
-    /// The id as bytes, not as a `u32`, so the glyph needs no alignment and the cell stays at 12 bytes.
+    /// The id as bytes.
     Long([u8; 4]),
 }
 
 impl Glyph {
-    // The unused bytes are zero, as in `Screen::glyph`, so a written space equals a blank cell.
     const SPACE: Self = Self::Inline {
         length: 1,
         bytes: [b' ', 0, 0, 0],
@@ -133,7 +132,7 @@ impl Glyph {
     };
 }
 
-/// A cell of a grid. It owns no memory, so a clear, a copy, and a compare of a grid stay cheap.
+/// A cell of a grid. It owns no memory.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Cell {
     glyph: Glyph,
@@ -164,11 +163,10 @@ impl Cell {
 /// The id of the default style, the first value of each style table.
 const DEFAULT_STYLE: u32 = 0;
 
-/// The styles that make a clear empty the style table and repaint. Without a limit, a stream of new styles, such as an
-/// animation in 24-bit color, would grow the table for ever.
+/// The styles that make a clear empty the style table and repaint.
 const TABLE_LIMIT: usize = 1 << 16;
 
-/// Each value once, with an id. The ids stay the same from frame to frame, so the cells of two frames compare by id.
+/// Each value once, with an id. The ids stay the same from frame to frame.
 #[derive(Debug, Default)]
 struct Table<T> {
     values: Vec<T>,
@@ -239,7 +237,6 @@ impl Screen {
             graphemes: Table::default(),
             cursor: None,
             shown_cursor: None,
-            // A new terminal shows the shape of its settings.
             shown_shape: Some(CursorShape::Default),
             repaint: true,
             title: None,
@@ -278,7 +275,6 @@ impl Screen {
     /// Blank the next frame with the default style and hide its cursor.
     pub fn clear(&mut self) {
         if self.styles.values.len() > TABLE_LIMIT {
-            // The cells of the shown frame lose their ids, so the next render writes every cell.
             self.styles = style_table();
             self.repaint = true;
         }
@@ -299,9 +295,9 @@ impl Screen {
     }
 
     /// Write `text` on `row` from `column`, and return the width of the whole text in cells, also of the part that does
-    /// not show. Only the columns of `clip` show, and the grid clips it too. `column` can lie left of the grid, and a row outside
-    /// the grid only counts. A tab gives blank cells, and the grid drops other control characters. A grapheme that the
-    /// clip splits leaves its shown cells blank.
+    /// not show. Only the columns of `clip` show, and the grid clips it too. `column` can lie left of the grid, and a
+    /// row outside the grid only counts. A tab gives blank cells, and the grid drops other control characters. A
+    /// grapheme that the clip splits leaves its shown cells blank.
     pub fn text(&mut self, column: i32, row: i32, text: &str, style: Style, clip: Range<u16>) -> usize {
         let (row, clip) = match u16::try_from(row) {
             Ok(row) if row < self.size.rows => (row, clip.start..clip.end.min(self.size.columns)),
@@ -311,10 +307,8 @@ impl Screen {
         let (mut at, mut total) = (column, 0);
         for (grapheme, cells) in graphemes(text) {
             let start = at;
-            // A grapheme takes at most 4 cells.
             at = at.saturating_add(i32::try_from(cells).unwrap_or(i32::MAX));
             total += cells;
-            // A start or an end outside the cells of a grid is outside the clip too.
             let (Ok(from), Ok(to)) = (
                 u16::try_from(start.max(i32::from(clip.start))),
                 u16::try_from(at.min(i32::from(clip.end))),
@@ -325,7 +319,6 @@ impl Screen {
                 continue;
             }
             if grapheme == "\t" || usize::from(to - from) < cells {
-                // A tab and a split grapheme fill their cells with blanks, so the grid stores no control character.
                 for blank in from..to {
                     self.put(blank, row, Cell::blank(style));
                 }
@@ -355,15 +348,13 @@ impl Screen {
         });
         let bare = self.glyph(PLACEHOLDER.encode_utf8(&mut [0; 4]));
         let shown = clip.start..clip.end.min(self.size.columns);
-        let mut first = true;
+        let mut first_shown = true;
         for (at, &column_mark) in (column..).zip(&DIACRITICS).take(usize::from(columns)) {
             let Some(at) = u16::try_from(at).ok().filter(|at| shown.contains(at)) else {
                 continue;
             };
-            // The cells after the first one of a row continue it, so only the first one needs its row and its column.
-            // The first shown cell gets both also after a cut on the left, where the continuation would guess wrong.
-            let glyph = if first {
-                first = false;
+            let glyph = if first_shown {
+                first_shown = false;
                 self.glyph(&format!("{PLACEHOLDER}{row_mark}{column_mark}"))
             } else {
                 bare
@@ -384,7 +375,6 @@ impl Screen {
             return None;
         }
         let cell = &self.next[usize::from(row) * usize::from(self.size.columns) + usize::from(column)];
-        // The bytes come from a `str` in `Screen::glyph`, so they stay UTF-8.
         let text = std::str::from_utf8(self.bytes(&cell.glyph)).unwrap_or_default();
         Some((text, cell.width, *self.styles.get(cell.style)))
     }
@@ -400,9 +390,7 @@ impl Screen {
         if self.title != self.shown_title {
             match &self.title {
                 Some(title) => write_bytes(out, format_args!("\x1b]2;{title}\x1b\\")),
-                // The terminal saved the title of the shell at the entry, so a pop brings it back and a push saves it
-                // again for the next pop.
-                None => out.extend_from_slice(b"\x1b[23;2t\x1b[22;2t"),
+                None => out.extend_from_slice(RESTORE_SHELL_TITLE),
             }
             self.shown_title.clone_from(&self.title);
         }
@@ -420,14 +408,12 @@ impl Screen {
                     continue;
                 }
                 if at != Some((column, row)) {
-                    // A short gap of unchanged cells in the current style costs fewer bytes than a cursor move.
                     if let Some((from, on)) = at
                         && on == row
                         && column - from <= SHORT_GAP
                         && let gap = &self.next[index - usize::from(column - from)..index]
                         && gap.iter().all(|skipped| skipped.style == style)
                     {
-                        // The tail of a wide grapheme has no bytes, so its head writes both cells.
                         for skipped in gap {
                             out.extend_from_slice(self.bytes(&skipped.glyph));
                         }
@@ -459,7 +445,6 @@ impl Screen {
             out.extend_from_slice(b"\x1b[?25h");
         }
         out.extend_from_slice(b"\x1b[?2026l");
-        // A swap needs no copy of the cells, and the caller clears the next frame anyway.
         std::mem::swap(&mut self.shown, &mut self.next);
         self.shown_cursor = self.cursor;
         self.repaint = false;
@@ -509,7 +494,10 @@ impl Screen {
     }
 }
 
-/// The longest gap of unchanged cells that a render writes again instead of a cursor move. A move takes about 8 bytes.
+/// Pop the window title that the entry pushed, and push it again for the next pop.
+const RESTORE_SHELL_TITLE: &[u8] = b"\x1b[23;2t\x1b[22;2t";
+
+/// The longest gap of unchanged cells that a render writes again instead of a cursor move.
 const SHORT_GAP: u16 = 3;
 
 fn move_to(out: &mut Vec<u8>, column: u16, row: u16) {
@@ -519,8 +507,7 @@ fn move_to(out: &mut Vec<u8>, column: u16, row: u16) {
     );
 }
 
-/// Write one SGR sequence that sets the whole style. The underline color goes in its own sequence, because a terminal
-/// that does not know it can misread the parameters after it.
+/// Write one SGR sequence that sets the whole style, and a second one for the underline color.
 fn write_style(out: &mut Vec<u8>, style: Style) {
     out.extend_from_slice(b"\x1b[0");
     for (attribute, code) in [
@@ -537,6 +524,7 @@ fn write_style(out: &mut Vec<u8>, style: Style) {
     write_color(out, style.fg, 30, 90, 38);
     write_color(out, style.bg, 40, 100, 48);
     out.push(b'm');
+    // External: a terminal that does not know the underline color can misread the parameters after it.
     match style.underline_color {
         Color::Default => {}
         Color::Index(index) => write_bytes(out, format_args!("\x1b[58:5:{index}m")),
@@ -556,7 +544,6 @@ fn write_color(out: &mut Vec<u8>, color: Color, base: u8, bright: u8, extended: 
 }
 
 pub(crate) fn write_bytes(out: &mut Vec<u8>, arguments: std::fmt::Arguments<'_>) {
-    // Numbers format into a vector with no error.
     _ = out.write_fmt(arguments);
 }
 

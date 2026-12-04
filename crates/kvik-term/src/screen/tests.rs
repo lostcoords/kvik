@@ -119,8 +119,6 @@ impl Model {
         );
         let columns = usize::from(self.size.columns);
         let index = usize::from(row) * columns + usize::from(column);
-        // A terminal erases the other half of a wide grapheme that a draw covers in part. "?" marks the erased half,
-        // and only a later draw of that cell removes the mark.
         if self.cells[index].0.is_empty() && column > 0 {
             self.cells[index - 1].0 = "?".to_owned();
         }
@@ -232,7 +230,6 @@ fn a_short_gap_in_the_same_style_writes_its_cells_instead_of_a_move() {
     write(&mut screen, 0, 0, "Ab中Cdefghij", Style::default());
     write(&mut screen, 9, 0, "red", red());
     model.show(&mut screen);
-    // The gap "b中" goes again in the current style. The gap before "red" is long, so a move skips it.
     assert_eq!(model.drawn, "Ab中Cred");
 }
 
@@ -270,21 +267,17 @@ fn frames_on_the_terminal_match_the_grid() {
         underline_color: Color::Index(9),
         attributes: Attributes::UNDERLINE,
     };
-    // Each frame draws the steps up to its own, so a step draws over the cells of the steps before it.
     let steps: [&dyn Fn(&mut Screen); 7] = [
         &|screen| {
             write(screen, 0, 0, "中文字", Style::default());
             write(screen, 0, 1, "abcdef", bold);
         },
-        // Narrow text over the second half of a wide grapheme.
         &|screen| {
             write(screen, 1, 0, "x", colors);
         },
-        // A wide grapheme over the tail of one wide grapheme and the head of the next one.
         &|screen| {
             write(screen, 3, 0, "本", red());
         },
-        // Wide graphemes over narrow ones.
         &|screen| {
             write(screen, 1, 1, "日本", red());
             write(screen, 3, 0, "y", Style::default());
@@ -335,9 +328,7 @@ fn a_clip_inside_the_grid_blanks_a_split_grapheme_and_counts_the_cells_after_it(
 #[test]
 fn a_clip_at_an_edge_hides_the_cells_before_it_and_blanks_a_split_grapheme() {
     let mut screen = Screen::new(size(6, 2));
-    // `中` starts left of the grid, so its cell in the grid is blank.
     assert_eq!(write(&mut screen, -1, 0, "中bc", red()), 4);
-    // `a` lies left of the clip, and the clip splits `中`.
     assert_eq!(screen.text(0, 1, "a中x", red(), 2..u16::MAX), 4);
     let mut model = Model::new(size(6, 2), "#");
     model.replay(&render(&mut screen));
@@ -413,7 +404,6 @@ fn a_repaint_writes_every_cell_of_the_same_frame() {
 fn a_title_is_written_when_it_changes_and_again_after_a_repaint_or_a_resize() {
     let mut screen = Screen::new(size(2, 1));
     render(&mut screen);
-    // The control characters go, so the title cannot end its sequence early.
     screen.set_title(Some("a\x1b]0;b\x07c"));
     assert_eq!(render(&mut screen), b"\x1b]2;a]0;bc\x1b\\");
     screen.clear();
@@ -422,7 +412,6 @@ fn a_title_is_written_when_it_changes_and_again_after_a_repaint_or_a_resize() {
     assert!(render(&mut screen).starts_with(b"\x1b]2;a]0;bc\x1b\\\x1b[?2026h"));
     screen.resize(size(3, 1));
     assert!(render(&mut screen).starts_with(b"\x1b]2;a]0;bc\x1b\\\x1b[?2026h"));
-    // No title brings back the title of the shell that the entry pushed, and pushes it again.
     screen.set_title(None);
     assert_eq!(render(&mut screen), b"\x1b[23;2t\x1b[22;2t");
     assert_eq!(render(&mut screen), b"");
@@ -455,7 +444,6 @@ fn a_cursor_outside_the_grid_is_hidden() {
 fn a_shape_change_writes_the_shape_and_a_repaint_writes_it_again() {
     let mut screen = Screen::new(size(4, 2));
     let mut model = Model::new(size(4, 2), "#");
-    // A new terminal shows the shape of its settings, so the default shape writes nothing.
     screen.set_cursor(Some(at(1, 0, CursorShape::Default)));
     model.replay(&render(&mut screen));
     assert_eq!(model.shape, None);
@@ -463,13 +451,11 @@ fn a_shape_change_writes_the_shape_and_a_repaint_writes_it_again() {
     screen.set_cursor(Some(at(1, 0, CursorShape::Bar)));
     model.replay(&render(&mut screen));
     assert_eq!(model.shape, Some(6));
-    // This render changes only the shape. It writes no cell.
     model.drawn.clear();
     screen.clear();
     screen.set_cursor(Some(at(1, 0, CursorShape::Block)));
     model.replay(&render(&mut screen));
     assert_eq!((model.shape, model.drawn.as_str()), (Some(2), ""));
-    // A hidden cursor keeps the shape on the terminal. A later frame with the same shape writes no shape.
     screen.clear();
     render(&mut screen);
     screen.clear();
@@ -477,7 +463,6 @@ fn a_shape_change_writes_the_shape_and_a_repaint_writes_it_again() {
     model.shape = None;
     model.replay(&render(&mut screen));
     assert_eq!(model.shape, None);
-    // After a repaint the terminal shape is unknown, also through a frame that hides the cursor.
     screen.clear();
     screen.repaint();
     render(&mut screen);
@@ -502,12 +487,10 @@ fn a_full_style_table_makes_the_next_clear_repaint_every_cell() {
     model.replay(&render(&mut screen));
     model.drawn.clear();
 
-    // Each fill adds a style, as an animation in 24-bit color does.
     for index in 0..=TABLE_LIMIT {
         screen.fill(0, 0, 1, 1, blue(index));
     }
     screen.clear();
-    // After the reset, bold takes the id that red had, so only a repaint writes these cells.
     let bold = Style {
         attributes: Attributes::BOLD,
         ..Style::default()
@@ -549,7 +532,6 @@ fn first_row(screen: &Screen) -> Vec<(&str, u8, Style)> {
 #[test]
 fn an_image_row_that_starts_left_of_the_grid_gives_its_first_shown_cell_the_row_and_the_column() {
     let mut screen = Screen::new(size(4, 1));
-    // Row 2 of the image from the column left of the grid, so column 1 of the image is the first shown cell.
     screen.image(-1, 0, 0x0001_0203, 2, 3, 0..u16::MAX);
     assert_eq!(
         first_row(&screen),
@@ -565,7 +547,6 @@ fn an_image_row_that_starts_left_of_the_grid_gives_its_first_shown_cell_the_row_
 #[test]
 fn an_image_row_that_a_clip_cuts_gives_its_first_shown_cell_the_row_and_the_column() {
     let mut screen = Screen::new(size(4, 1));
-    // The clip shows only column 2 of the grid, which is column 1 of the image.
     screen.image(1, 0, 0x0001_0203, 0, 3, 2..3);
     assert_eq!(
         first_row(&screen),

@@ -21,10 +21,17 @@ use crate::reader::{Reader, read_input, wait, window_size};
 use crate::screen::Size;
 
 /// The alternate screen, bracketed paste, mouse reports in SGR form, focus reports, color scheme reports, kitty keys
-/// with the disambiguate and alternate-key flags, and a push of the window title, so a leave brings back the title of
-/// the shell. A terminal ignores each mode that it does not know. A later mouse mode replaces an earlier one, so `1003`
-/// gives all motion, and a terminal without it, such as Termux, keeps `1002`.
+/// with the disambiguate and alternate-key flags, and a push of the window title.
+///
+/// External: a terminal ignores each mode that it does not know, and a later mouse mode replaces an earlier one, so a
+/// terminal without `1003`, such as Termux, keeps `1002`.
 const ENTER: &[u8] = b"\x1b[?1049h\x1b[?2004h\x1b[?1002;1003;1004;1006h\x1b[?2031h\x1b[>5u\x1b[22;2t";
+
+/// xterm modifyOtherKeys level 2.
+const MODIFY_OTHER_KEYS_ON: &[u8] = b"\x1b[>4;2m";
+
+/// xterm: no value resets modifyOtherKeys to the initial value of the terminal.
+const MODIFY_OTHER_KEYS_RESET: &[u8] = b"\x1b[>4m";
 
 /// The OSC 11 query of the background color. The answer is an [`Event::Background`].
 pub const BACKGROUND_QUERY: &[u8] = b"\x1b]11;?\x1b\\";
@@ -44,12 +51,11 @@ pub fn clipboard_copy(text: &str, tmux: bool) -> Vec<u8> {
 }
 
 /// After the background query: the kitty keyboard flags, the kitty graphics query of a 1×1 image (id 31), and the
-/// primary device attributes. A terminal answers in order, so the device attributes end the probe. A terminal without
-/// kitty graphics gives no answer to its query.
+/// primary device attributes. A terminal answers in order, and a terminal without kitty graphics gives no answer to its
+/// query.
 const PROBE: &[u8] = b"\x1b[?u\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c";
 
-/// The longest wait for the probe answers. The answer of the device attributes ends the wait, so only a terminal that
-/// does not answer waits this long. Over ssh or in tmux the answers can be slow.
+/// The longest wait for the probe answers.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 /// What the probe and the environment say about a terminal.
@@ -86,8 +92,7 @@ pub struct Pixels {
     pub height: u16,
 }
 
-/// What the environment variables say about the terminal. [`Terminal::open`] reads them once, so a test can give its
-/// own.
+/// What the environment variables say about the terminal.
 #[derive(Debug, Clone, Copy, Default)]
 struct Environment {
     /// `COLORTERM` is `truecolor` or `24bit`.
@@ -157,8 +162,7 @@ impl Terminal {
             reader: None,
             handlers: Vec::new(),
         };
-        // The handlers come before the probe, so the reader sees a resize during the probe. A stopped process gets
-        // no SIGWINCH, because the shell is in the foreground then, so SIGCONT gives the size after a resume.
+        // External: a stopped process gets no SIGWINCH, so SIGCONT gives the size after a resume.
         let (signals, signal) = io::pipe()?;
         for number in [SIGWINCH, SIGCONT] {
             terminal.handlers.push(pipe::register(number, signal.try_clone()?)?);
@@ -218,7 +222,6 @@ impl Terminal {
             };
             for parsed in parser.feed(&buffer[..read]) {
                 match parsed {
-                    // An answer after the last one is late and changes nothing.
                     Parsed::Answer(_) if complete => {}
                     Parsed::Event(Event::Background(color)) => self.capabilities.background = Some(color),
                     Parsed::Event(event) => early.push(event),
@@ -229,7 +232,7 @@ impl Terminal {
             }
         }
         if !kitty_keyboard {
-            self.write_all(b"\x1b[>4;2m")?;
+            self.write_all(MODIFY_OTHER_KEYS_ON)?;
             self.modify_other_keys = true;
         }
         Ok((parser, early))
@@ -247,8 +250,7 @@ impl Terminal {
 
     /// Give the device back to the shell and stop the process group, as ctrl+z does in a shell. The call returns when
     /// the shell resumes the process: then the device is raw again, the modes are on, and the background query is
-    /// out. The reader goes on, because the stop stops all threads of the process. The shell does not see the screen
-    /// of the terminal while it waits, so redraw every cell after the call.
+    /// out. The reader goes on. Redraw every cell after the call.
     ///
     /// # Errors
     ///
@@ -267,7 +269,7 @@ impl Terminal {
         set(&self.file, &raw)?;
         self.write_all(ENTER)?;
         if self.modify_other_keys {
-            self.write_all(b"\x1b[>4;2m")?;
+            self.write_all(MODIFY_OTHER_KEYS_ON)?;
         }
         Ok(())
     }
@@ -276,14 +278,12 @@ impl Terminal {
     fn leave(&self) -> io::Result<()> {
         let mut leave = b"\x1b[<u".to_vec();
         if self.modify_other_keys {
-            // No value resets modifyOtherKeys to the initial value of the terminal.
-            leave.extend_from_slice(b"\x1b[>4m");
+            leave.extend_from_slice(MODIFY_OTHER_KEYS_RESET);
         }
         leave.extend_from_slice(
             b"\x1b[?2031l\x1b[?1002;1003;1004;1006l\x1b[?2004l\x1b[0m\x1b[0 q\x1b[?25h\x1b[?1049l\x1b[23;2t",
         );
         let written = self.write_all(&leave);
-        // The settings come back also after a failed write, so the shell does not stay raw.
         let restored = set(&self.file, &self.saved);
         written.and(restored)
     }
@@ -299,7 +299,6 @@ impl Terminal {
     /// Other errors come from the system.
     pub fn start_reader(&mut self, callback: impl FnMut(Input) + Send + 'static) -> io::Result<()> {
         let input = self.file.try_clone()?;
-        // The first reader takes what the probe kept, and a second one would split the bytes of a key with it.
         let Some((parser, early, signals)) = self.for_reader.take() else {
             return Err(io::Error::new(
                 io::ErrorKind::AlreadyExists,
@@ -313,14 +312,12 @@ impl Terminal {
 
 impl Drop for Terminal {
     fn drop(&mut self) {
-        // The reader stops first, so it reads nothing after the settings come back.
         if let Some(reader) = self.reader.take() {
             reader.stop();
         }
         for handler in &self.handlers {
             unregister(*handler);
         }
-        // The drop cannot report the failure, and a terminal that refuses the write or the settings stays raw.
         _ = self.leave();
     }
 }
@@ -329,7 +326,7 @@ impl Drop for Terminal {
 /// back. Return after the process continues.
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 fn stop_process_group() -> io::Result<()> {
-    // XNU, the kernel of macOS, stops the process before the call returns.
+    // External: XNU stops the process before the call returns.
     Ok(rustix::process::kill_current_process_group(
         rustix::process::Signal::TSTP,
     )?)
@@ -338,9 +335,8 @@ fn stop_process_group() -> io::Result<()> {
 /// Stop the process group with SIGTSTP, so a wrapper such as `mise exec` stops too and the shell gets the terminal
 /// back. Return after the process continues.
 ///
-/// Linux gives the signal of the group to any thread, and this thread runs on until that thread stops the process. So
-/// a second signal goes to this thread. A SIGCONT removes only the stop signals that came before it, so the mask holds
-/// the second signal until the signal of the group is out, and the process stops once.
+/// External: Linux gives the signal of the group to any thread, and a SIGCONT removes only the stop signals that came
+/// before it. The mask holds the second signal, sent to this thread, until the signal of the group is out.
 #[cfg(any(target_os = "linux", target_os = "android"))]
 #[expect(
     unsafe_code,
@@ -368,21 +364,18 @@ fn stop_process_group() -> io::Result<()> {
             rustix::process::Signal::TSTP,
         )?)
     });
-    // The stop comes here at the latest.
     let restored = check(unsafe { libc::pthread_sigmask(libc::SIG_SETMASK, previous.as_ptr(), std::ptr::null_mut()) });
     sent.and(restored)
 }
 
-/// Drop the input that waits, such as a late probe answer, and apply `settings` at once. A wait for the output to
-/// drain could block on a reader that never reads.
+/// Drop the input that waits, such as a late probe answer, and apply `settings` at once.
 fn set(file: &File, settings: &Termios) -> io::Result<()> {
     let flushed = termios::tcflush(file, QueueSelector::IFlush);
     let applied = termios::tcsetattr(file, OptionalActions::Now, settings);
     Ok(flushed.and(applied)?)
 }
 
-/// The device of the first standard stream that is a terminal, else `/dev/tty`. macOS `poll` refuses `/dev/tty`, so
-/// the real device name comes first.
+/// The device of the first standard stream that is a terminal, else `/dev/tty`.
 fn device() -> io::Result<File> {
     let open = |path: &OsStr| OpenOptions::new().read(true).write(true).open(path);
     let (stdin, stdout, stderr) = (io::stdin(), io::stdout(), io::stderr());
@@ -390,7 +383,7 @@ fn device() -> io::Result<File> {
         let Ok(name) = termios::ttyname(stream, Vec::new()) else {
             continue;
         };
-        // A stream redirected from `/dev/tty` names it, and that name is the one to avoid.
+        // External: macOS `poll` refuses `/dev/tty`, and a stream redirected from it names it.
         let path = OsStr::from_bytes(name.as_bytes());
         if path != "/dev/tty"
             && let Ok(file) = open(path)

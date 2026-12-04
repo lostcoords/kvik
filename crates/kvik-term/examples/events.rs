@@ -16,10 +16,8 @@ const KEPT_EVENTS: usize = 500;
 fn main() -> io::Result<()> {
     let mut terminal = Terminal::open()?;
 
-    // The reader thread sends each event to the main loop, and last the end of the input if it ends.
     let (send, inputs) = mpsc::channel();
     terminal.start_reader(move |input| {
-        // A failed send means that the main loop ended.
         _ = send.send(input);
     })?;
 
@@ -43,7 +41,6 @@ fn main() -> io::Result<()> {
 
         match &event {
             Event::Key(key) if key.code == Code::Char('c') && key.modifiers.contains(Modifiers::CTRL) => break,
-            // The colors of the terminal changed, so ask for the new background.
             Event::SchemeChanged => terminal.write_all(BACKGROUND_QUERY)?,
             Event::Background(color) => background = Some(*color),
             Event::Resize(size) => screen.resize(size.cells),
@@ -54,7 +51,6 @@ fn main() -> io::Result<()> {
         log.truncate(KEPT_EVENTS);
     }
 
-    // The drop of the terminal stops the reader and gives the device back to the shell.
     Ok(())
 }
 
@@ -64,7 +60,6 @@ fn draw(screen: &mut Screen, capabilities: Capabilities, background: Option<Rgb>
     let everywhere = 0..size.columns;
     screen.clear();
 
-    // The header: a bar with the name on the left and the quit key on the right.
     let bar = Style {
         attributes: Attributes::BOLD | Attributes::REVERSE,
         ..Style::default()
@@ -75,7 +70,6 @@ fn draw(screen: &mut Screen, capabilities: Capabilities, background: Option<Rgb>
     let hint_column = i32::from(size.columns) - 1 - i32::try_from(hint.len()).unwrap_or(0);
     screen.text(hint_column, 0, hint, bar, everywhere.clone());
 
-    // The background color, with a swatch in that color.
     let dim = Style {
         attributes: Attributes::DIM,
         ..Style::default()
@@ -97,15 +91,12 @@ fn draw(screen: &mut Screen, capabilities: Capabilities, background: Option<Rgb>
         }
     }
 
-    // The rest of the capabilities.
     let facts = format!(
         "kitty images {} · truecolor {} · tmux {}",
         capabilities.kitty_images, capabilities.truecolor, capabilities.tmux
     );
     screen.text(1, 2, &facts, Style::default(), everywhere);
 
-    // The events from the fifth row down: the newest in the default style, the older ones dim. The clip keeps a
-    // margin of one column on each side.
     let inside = 1..size.columns.saturating_sub(1);
     if log.is_empty() {
         screen.text(1, 4, "Press a key, move the mouse, or paste text.", dim, inside);

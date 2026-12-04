@@ -9,20 +9,16 @@ repository.workspace = true
 publish = false
 
 [dependencies]
-# The upload of a kitty image and an OSC 52 copy carry their bytes in base64.
 base64.workspace = true
 rustix = { workspace = true, features = ["event", "fs", "process", "termios"] }
-# A resize and a resume write to a pipe that the reader polls.
 signal-hook = { version = "0.4.6", default-features = false }
 unicode-segmentation = "1.13"
 unicode-width = { version = "0.2.2", default-features = false }
 
 [target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
-# The suspend sends a signal to one thread.
 libc = "0.2"
 
 [dev-dependencies]
-# The tests open a pseudo-terminal pair.
 rustix = { workspace = true, features = ["pty"] }
 
 [lints]

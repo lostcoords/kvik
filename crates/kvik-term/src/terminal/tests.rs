@@ -120,23 +120,18 @@ fn the_drop_turns_off_each_mode_that_the_open_turned_on_and_restores_the_device(
 
     drop(terminal);
     assert!(canonical(&probe));
-    // The pop of the window title ends the leave.
     let leave = read_until(&mut controller, b"\x1b[23;2t");
     assert_eq!(private_modes(&leave, b'l'), private_modes(&entry, b'h'));
-    // The kitty keys and the window title go back to the stack of the shell.
     let has = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).any(|window| window == part);
     assert!(has(&entry, b"\x1b[>5u") && has(&leave, b"\x1b[<u"));
     assert!(has(&entry, b"\x1b[22;2t"));
-    // Kitty keys need no modifyOtherKeys, so the drop does not reset it.
     assert!(!has(&leave, b"\x1b[>4m"));
 }
 
 #[test]
 fn the_probe_turns_on_the_modes_that_the_answers_allow_and_the_drop_turns_them_off() {
     let (mut controller, device) = pty();
-    // A second handle keeps the device open after the drop, so its output stays readable.
     let _open = device.try_clone().unwrap();
-    // A late kitty answer after the last answer changes nothing.
     let answers = b"\x1b]11;rgb:1e1e/1e1e/2e2e\x07\x1b[?0u\x1b[?62c\x1b[?5u";
     let terminal = open(&mut controller, device, answers);
     assert_eq!(
@@ -148,7 +143,6 @@ fn the_probe_turns_on_the_modes_that_the_answers_allow_and_the_drop_turns_them_o
         })
     );
     terminal.write_all(b"|").unwrap();
-    // Kitty flags 0 mean no kitty keys, so modifyOtherKeys comes on.
     assert_eq!(read_until(&mut controller, b"|"), b"\x1b[>4;2m|");
 
     drop(terminal);
@@ -190,7 +184,6 @@ fn a_silent_terminal_gives_no_background_no_images_and_modify_other_keys() {
 #[test]
 fn input_during_the_probe_reaches_the_first_reader() {
     let (mut controller, device) = pty();
-    // A key, the last answer, and the start of an arrow key that the next read completes.
     let mut terminal = open(&mut controller, device, b"h\x1b[?62c\x1b[");
     let events = events(&mut terminal);
     controller.write_all(b"A").unwrap();
@@ -216,7 +209,6 @@ fn set_size(controller: &File, columns: u16, rows: u16, width: u16, height: u16)
 #[test]
 fn the_reader_gives_the_size_at_its_start_and_after_a_resize_or_a_resume() {
     let (mut controller, device) = pty();
-    // A padding of 5 and 8 pixels does not count.
     set_size(&controller, 80, 24, 725, 440);
     let mut terminal = open(&mut controller, device, DEVICE_ATTRIBUTES);
     let (send, sizes) = mpsc::channel();
@@ -234,8 +226,6 @@ fn the_reader_gives_the_size_at_its_start_and_after_a_resize_or_a_resume() {
     };
     assert_eq!(sizes.recv_timeout(second), Ok(first));
 
-    // The process is no member of the session of the device, so the test sends the signals itself. A device without
-    // pixels gives no cell size.
     for (signal, columns, rows) in [(Signal::WINCH, 100, 30), (Signal::CONT, 120, 40)] {
         set_size(&controller, columns, rows, 0, 0);
         kill_process(rustix::process::getpid(), signal).unwrap();
@@ -253,7 +243,6 @@ fn the_reader_passes_the_events_and_drops_a_late_probe_answer() {
     let mut terminal = open(&mut controller, device, DEVICE_ATTRIBUTES);
     let events = events(&mut terminal);
 
-    // A key, a later background answer, a late probe answer that no one reads, and a key.
     controller
         .write_all(b"\x1b[A\x1b]11;rgb:ffff/ffff/ffff\x07\x1b[?62cx")
         .unwrap();
@@ -294,7 +283,6 @@ fn the_drop_stops_the_reader_before_it_restores_the_device() {
     terminal
         .start_reader(move |_| {
             entered.send(()).unwrap();
-            // The drop runs now. It must wait for this call before it restores the device.
             thread::sleep(Duration::from_millis(100));
             send.send(canonical(&probe)).unwrap();
         })
@@ -335,8 +323,7 @@ fn the_end_of_the_input_ends_the_reader_and_the_drop_gives_no_end() {
     let (mut controller, device) = pty();
     let mut terminal = open(&mut controller, device, DEVICE_ATTRIBUTES);
     let ended = ends(&mut terminal);
-    // The close of the controller ends the input of the device. A busy macOS gives the hang-up after more than a
-    // second.
+    // External: a busy macOS gives the hang-up after more than a second.
     drop(controller);
     assert_eq!(
         ended.recv_timeout(Duration::from_secs(5)),
@@ -347,7 +334,6 @@ fn the_end_of_the_input_ends_the_reader_and_the_drop_gives_no_end() {
     let mut terminal = open(&mut controller, device, DEVICE_ATTRIBUTES);
     let ended = ends(&mut terminal);
     drop(terminal);
-    // The thread ended without an end, so the channel closes empty.
     assert_eq!(
         ended.recv_timeout(Duration::from_secs(1)),
         Err(mpsc::RecvTimeoutError::Disconnected)
@@ -362,7 +348,6 @@ fn a_child_process_does_not_keep_the_reader_from_its_stop() {
     let spawn = SPAWN.lock().unwrap();
     let mut child = Command::new("sleep").arg("30").spawn().unwrap();
     drop(spawn);
-    // A thread reads the output, so the drop does not wait for a reader of the device output.
     let output = controller.try_clone().unwrap();
     thread::spawn(move || while (&output).read(&mut [0; 1024]).is_ok_and(|read| read > 0) {});
     let started = Instant::now();
@@ -370,8 +355,6 @@ fn a_child_process_does_not_keep_the_reader_from_its_stop() {
     let waited = started.elapsed();
     child.kill().unwrap();
     child.wait().unwrap();
-    // A child that holds the write end of the stop pipe makes the stop wait for the child. The limit leaves room for a
-    // busy machine.
     assert!(waited < Duration::from_secs(10), "the stop waited {waited:?}");
 }
 
@@ -386,7 +369,7 @@ fn more_bytes_of_a_cut_sequence_do_not_hold_back_its_flush() {
             Input::Event(event) => _ = send.send((event, Instant::now())),
         })
         .unwrap();
-    // A CSI that never ends: a byte each 20 ms for 400 ms. A busy wait, because a macOS sleep overshoots.
+    // External: a macOS sleep overshoots, so the loop waits busy.
     controller.write_all(b"\x1b[").unwrap();
     let started = Instant::now();
     let mut last = started;
@@ -418,19 +401,19 @@ fn a_lone_escape_byte_of_the_probe_input_reaches_the_first_reader() {
 /// [`the_device_stays_canonical_while_a_suspend_stops_the_process`].
 const SUSPEND_CHILD: &str = "KVIK_TERM_SUSPEND_CHILD";
 
+const RACE_RUNS: usize = 20;
+
 /// The kernel gives a signal of the group to any thread, so a suspend from a thread other than the main thread can
 /// enter raw mode before the stop. Then the shell sees a raw device, and after `fg` nothing makes it raw again.
 #[test]
 fn the_device_stays_canonical_while_a_suspend_stops_the_process() {
     if std::env::var_os(SUSPEND_CHILD).is_some() {
         let device = File::from(io::stdin().as_fd().try_clone_to_owned().unwrap());
-        // The main thread waits for this thread, as the main thread of a host waits for the thread of its runtime.
         let suspend = move || Terminal::from_file(device, Environment::default())?.suspend();
         thread::spawn(suspend).join().unwrap().unwrap();
         return;
     }
-    // One run catches the race only sometimes.
-    for _ in 0..20 {
+    for _ in 0..RACE_RUNS {
         let (mut controller, device) = pty();
         let spawn = SPAWN.lock().unwrap();
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -441,7 +424,6 @@ fn the_device_stays_canonical_while_a_suspend_stops_the_process() {
             .env(SUSPEND_CHILD, "1")
             .stdin(device.try_clone().unwrap())
             .stdout(Stdio::piped())
-            // The stop of the child group does not stop this test.
             .process_group(0)
             .spawn()
             .unwrap();
@@ -449,14 +431,13 @@ fn the_device_stays_canonical_while_a_suspend_stops_the_process() {
         let pid = Pid::from_child(&child);
         read_until(&mut controller, b"\x1b[c");
         controller.write_all(DEVICE_ATTRIBUTES).unwrap();
-        // A close of the device waits while its output is unread, on macOS about 600 ms for each exit of the child.
+        // External: on macOS a close of the device waits for its unread output, about 600 ms for each exit.
         let output = controller.try_clone().unwrap();
         thread::spawn(move || while (&output).read(&mut [0; 1024]).is_ok_and(|read| read > 0) {});
         let (_, status) = waitpid(Some(pid), WaitOptions::UNTRACED).unwrap().unwrap();
         assert!(status.stopped());
         assert!(canonical(&device));
         kill_process(pid, Signal::CONT).unwrap();
-        // The options keep the exit for the wait of `child`.
         let end = waitid(
             WaitId::Pid(pid),
             WaitIdOptions::EXITED | WaitIdOptions::STOPPED | WaitIdOptions::NOWAIT,

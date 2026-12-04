@@ -1,11 +1,9 @@
-//! The width of text in terminal cells. The grid uses this rule, and a measure of text must use it too, so text
-//! never drifts from the cells that it fills.
+//! The width of text in terminal cells. The grid uses this rule, and a measure of text must use it too.
 
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
 
-/// The cells of a tab. Codex, Gemini CLI, and opentui also give a tab a fixed width: a tab stop would make the width of
-/// text depend on its column, and each measure would need that column.
+/// The cells of a tab.
 pub(crate) const TAB_CELLS: usize = 4;
 
 /// Each grapheme of `text` with its cells, as the grid places them.
@@ -17,8 +15,8 @@ pub fn graphemes(text: &str) -> impl Iterator<Item = (&str, usize)> {
     }
 }
 
-/// The graphemes of a text. Most terminal text is ASCII, where each byte is a grapheme except "\r\n", so ASCII text
-/// skips the Unicode segmentation and width tables.
+/// The graphemes of a text. In ASCII text each byte is a grapheme except "\r\n", and the Unicode segmentation and
+/// width tables are not used.
 enum Graphemes<'a> {
     /// The text that the iterator has not given yet.
     Ascii(&'a str),
@@ -46,8 +44,7 @@ impl<'a> Iterator for Graphemes<'a> {
     }
 }
 
-/// The cells of one grapheme: 0, 1, or 2, and [`TAB_CELLS`] for a tab. Another control character gives 0, so the grid
-/// never stores one. An emoji sequence, a flag, and an emoji presentation give 2; a text presentation of a narrow base
+/// The cells of one grapheme: 0, 1, or 2, and [`TAB_CELLS`] for a tab. Another control character gives 0. An emoji sequence, a flag, and an emoji presentation give 2; a text presentation of a narrow base
 /// gives 1.
 pub(crate) fn grapheme_width(grapheme: &str) -> usize {
     if grapheme == "\t" {

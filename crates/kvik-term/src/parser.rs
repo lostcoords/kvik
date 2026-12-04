@@ -1,4 +1,4 @@
-//! Terminal bytes to [`Event`]s, a port of the libvaxis parser. It reads legacy keys, the kitty keyboard protocol,
+//! Terminal bytes to [`Event`]s. It reads legacy keys, the kitty keyboard protocol,
 //! xterm modifyOtherKeys, SGR mouse reports, bracketed paste, focus, and the probe answers.
 
 use std::borrow::Cow;
@@ -8,6 +8,9 @@ use crate::event::{Button, Code, Direction, Event, Key, Modifiers, Mouse, MouseK
 const ESC: u8 = 0x1b;
 const BEL: u8 = 0x07;
 const PASTE_END: &[u8] = b"\x1b[201~";
+const UTF8_MAX_LEN: usize = 4;
+/// Only pixel reports of the mouse set this bit, and the terminal asks for none.
+const MOUSE_PIXEL_LEAVE_BIT: u32 = 0x100;
 /// The header of the answer to the background query, the one string sequence that the terminal asks for.
 const BACKGROUND_ANSWER: &[u8] = b"\x1b]11;";
 
@@ -56,7 +59,6 @@ impl Parser {
         while at < self.pending.len() {
             let rest = &self.pending[at..];
             if let Some(paste) = &mut self.paste {
-                // Only the end marker ends a paste, so the pasted bytes never read as keys.
                 if let Some(end) = find(rest, PASTE_END) {
                     paste.extend_from_slice(&rest[..end]);
                     at += end + PASTE_END.len();
@@ -64,10 +66,9 @@ impl Parser {
                     self.paste = None;
                     continue;
                 }
-                // The last bytes can be the start of the end marker.
-                let take = rest.len() - rest.len().min(PASTE_END.len() - 1);
-                paste.extend_from_slice(&rest[..take]);
-                at += take;
+                let before_possible_marker = rest.len() - rest.len().min(PASTE_END.len() - 1);
+                paste.extend_from_slice(&rest[..before_possible_marker]);
+                at += before_possible_marker;
                 break;
             }
             let step = match parse(rest) {
@@ -110,7 +111,7 @@ pub(crate) enum Answer {
     KittyKeyboard(u8),
     /// The terminal shows kitty graphics: the OK of the query of image 31.
     KittyGraphics,
-    /// The primary device attributes. A terminal answers the queries in order, so this answer ends a probe.
+    /// The primary device attributes. This answer ends a probe.
     DeviceAttributes,
 }
 
@@ -133,14 +134,12 @@ fn parse(input: &[u8]) -> Step {
     if input[0] != ESC {
         return parse_ground(input);
     }
-    // A lone escape byte can start a sequence that the next read completes, so it waits.
     let Some(&next) = input.get(1) else {
         return Step::Incomplete;
     };
     match next {
         b'O' => parse_ss3(input),
         b'[' => parse_csi(input),
-        // OSC, DCS, SOS, PM, and APC.
         b']' | b'P' | b'X' | b'^' | b'_' => parse_string(input),
         ESC => Step::Event(Event::Key(with_alt(Key::new(Code::Escape))), 2),
         _ => match parse_ground(&input[1..]) {
@@ -174,7 +173,7 @@ fn with_alt(mut key: Key) -> Key {
 fn parse_ground(input: &[u8]) -> Step {
     let byte = input[0];
     let key = match byte {
-        // Ctrl+space and ctrl+@ send the same byte.
+        // External: ctrl+space and ctrl+@ send the same byte.
         0x00 => ctrl(' '),
         0x08 | 0x7f => Key::new(Code::Backspace),
         0x09 => Key::new(Code::Tab),
@@ -195,8 +194,7 @@ fn ctrl(character: char) -> Key {
 
 /// One typed code point. A code point that the end of the input cuts waits for the next read.
 fn parse_text(input: &[u8]) -> Step {
-    // A code point has at most 4 bytes. A cut one at the end of the input waits, and an invalid byte skips it.
-    let head = &input[..input.len().min(4)];
+    let head = &input[..input.len().min(UTF8_MAX_LEN)];
     let text = match std::str::from_utf8(head) {
         Ok(text) => text,
         Err(error) if error.valid_up_to() > 0 => std::str::from_utf8(&head[..error.valid_up_to()]).unwrap_or_default(),
@@ -251,7 +249,6 @@ fn parse_string(input: &[u8]) -> Step {
             ESC => match input.get(at + 1) {
                 None => return Step::Incomplete,
                 Some(b'\\') => break (at, at + 2),
-                // An escape that starts no ST begins a new sequence, so the broken string ends before it.
                 Some(_) => return Step::Skip(at),
             },
             _ => at += 1,
@@ -308,7 +305,6 @@ fn parse_csi(input: &[u8]) -> Step {
         match byte {
             0x40..=0x7e => break at,
             0x20..=0x3f => at += 1,
-            // A control byte inside the sequence breaks it, and it can start the next sequence.
             _ => return Step::Skip(at),
         }
     };
@@ -458,11 +454,9 @@ fn parse_modifiers(field: &[u8]) -> Option<Modifiers> {
 /// a lock key, a media key, or the middle key of the keypad, gives `None`.
 fn kitty_code(number: u32) -> Option<Code> {
     Some(match number {
-        // Code 0 is text with no key, and the terminal asks for no text reports. Modifier keys alone come only with flag 8.
         0 | 57358..=57362 | 57427..=57454 => return None,
         8 | 127 => Code::Backspace,
         9 => Code::Tab,
-        // The second number of each pair is the key on the keypad.
         13 | 57414 => Code::Enter,
         27 => Code::Escape,
         57348 | 57425 => Code::Insert,
@@ -509,15 +503,14 @@ fn sgr_mouse(body: &[u8], release: bool, n: usize) -> Step {
 
 /// A mouse report from its button mask and one-based place.
 fn mouse(mask: u32, column: u32, row: u32, release: bool) -> Option<Mouse> {
-    // Only pixel reports set the leave bit, and the terminal asks for none.
-    if mask & 0x100 != 0 {
+    if mask & MOUSE_PIXEL_LEAVE_BIT != 0 {
         return None;
     }
     let motion = mask & 32 != 0;
     let kind = match (mask & 0b1100_0011, motion, release) {
         (64, false, false) => MouseKind::Scroll(Direction::Up),
         (65, false, false) => MouseKind::Scroll(Direction::Down),
-        // Buttons 6 and 7 are a tilt of the wheel to the left and to the right, as in X11, kitty, and WezTerm.
+        // External: buttons 6 and 7 are a tilt of the wheel to the left and to the right.
         (66, false, false) => MouseKind::Scroll(Direction::Left),
         (67, false, false) => MouseKind::Scroll(Direction::Right),
         (3, true, _) => MouseKind::Motion,
@@ -527,7 +520,6 @@ fn mouse(mask: u32, column: u32, row: u32, release: bool) -> Option<Mouse> {
                 1 => Button::Middle,
                 2 => Button::Right,
                 extra @ 128..=131 => Button::Extra(to_u8(extra - 120)),
-                // A wheel that moves or goes up, and no button without a motion, have no meaning.
                 _ => return None,
             };
             match (motion, release) {
@@ -537,8 +529,7 @@ fn mouse(mask: u32, column: u32, row: u32, release: bool) -> Option<Mouse> {
             }
         }
     };
-    // The shift, alt, and ctrl bits of the mask are the first three modifier bits, moved left by 2.
-    let modifiers = Modifiers(to_u8((mask >> 2) & 7));
+    let modifiers = mouse_modifiers(mask);
     let place = |value: u32| u16::try_from(value.saturating_sub(1)).unwrap_or(u16::MAX);
     Some(Mouse {
         column: place(column),
@@ -546,6 +537,11 @@ fn mouse(mask: u32, column: u32, row: u32, release: bool) -> Option<Mouse> {
         kind,
         modifiers,
     })
+}
+
+/// The shift, alt, and ctrl bits of a mouse mask are the first three modifier bits, moved left by 2.
+fn mouse_modifiers(mask: u32) -> Modifiers {
+    Modifiers(to_u8((mask >> 2) & 7))
 }
 
 fn fields(params: &[u8]) -> impl Iterator<Item = &[u8]> {
@@ -591,10 +587,9 @@ fn clean_paste(bytes: &[u8]) -> String {
     clean
 }
 
-/// `bytes` with each ctrl key `CSI code ; 5 u` as its control byte. With extended keys in the csi-u format, tmux 3.7
-/// sends the control bytes of a paste in this form: a line feed comes as `CSI 106 ; 5 u`. A paste of the same text
-/// as literal bytes reads as the control byte too.
+/// `bytes` with each ctrl key `CSI code ; 5 u` as its control byte.
 fn decode_control_keys(bytes: &[u8]) -> Vec<u8> {
+    // External: tmux 3.7 with extended keys in csi-u format sends a paste control byte as `CSI 106 ; 5 u`.
     let mut decoded = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {

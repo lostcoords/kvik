@@ -16,7 +16,6 @@ pub use screen::{Attributes, Color, Cursor, CursorShape, Screen, Size, Style};
 pub use terminal::{BACKGROUND_QUERY, Capabilities, Pixels, Terminal, WindowSize, clipboard_copy};
 pub use width::graphemes;
 
-// The doc tests compile the example of the README, so the example follows the API.
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct Readme;

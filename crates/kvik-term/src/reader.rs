@@ -15,8 +15,8 @@ use crate::parser::{Parsed, Parser};
 use crate::screen::Size;
 use crate::terminal::{Pixels, WindowSize};
 
-/// The longest wait for the rest of a cut sequence, from its first byte, as the default `ttimeoutlen` of Neovim. Kitty
-/// sends the escape key as a whole sequence, so a kitty escape key does not wait, and a legacy one waits this long.
+/// The longest wait for the rest of a cut sequence, from its first byte. A legacy escape key waits this long, and a
+/// kitty escape key does not wait.
 const ASSEMBLY_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// The thread that passes each event of the terminal to a callback. It ends at a stop, at the end of the input, or
@@ -39,8 +39,6 @@ impl Reader {
         early: Vec<Event>,
         mut callback: impl FnMut(Input) + Send + 'static,
     ) -> io::Result<Self> {
-        // The close of the write end stops the thread. The pipe of the standard library closes on exec, so a child
-        // process does not keep the stop open.
         let (stopped, stop) = io::pipe()?;
         let thread = thread::Builder::new()
             .name("kvik-term input".to_owned())
@@ -55,7 +53,6 @@ impl Reader {
     /// Stop the thread and wait for it.
     pub(crate) fn stop(self) {
         drop(self.stop);
-        // A panic of the callback already ended the thread, and the stop has nothing to add.
         _ = self.thread.join();
     }
 }
@@ -70,7 +67,6 @@ fn read_events(
     early: Vec<Event>,
     callback: &mut impl FnMut(Input),
 ) -> io::Result<()> {
-    // The terminal can close before this thread starts. Its input then reports the end, not a size error.
     if let Ok(size) = window_size(input) {
         callback(Input::Event(Event::Resize(size)));
     }
@@ -78,27 +74,23 @@ fn read_events(
         callback(Input::Event(event));
     }
     let mut buffer = [0; 4096];
-    // The time when the kept bytes of the parser stop waiting for the rest of their sequence.
-    let mut deadline = None;
+    let mut assembly_deadline = None;
     let mut parsed = Vec::new();
     loop {
-        // A cut sequence keeps the deadline of its first byte, so later bytes cannot hold it back for ever. A signal
-        // can end the wait early, so only the deadline flushes.
         if parser.waits() {
             let now = Instant::now();
-            match deadline {
-                None => deadline = Some(now + ASSEMBLY_TIMEOUT),
+            match assembly_deadline {
+                None => assembly_deadline = Some(now + ASSEMBLY_TIMEOUT),
                 Some(at) if at <= now => {
                     parsed.extend(parser.flush());
-                    deadline = None;
+                    assembly_deadline = None;
                 }
                 Some(_) => {}
             }
         } else {
-            deadline = None;
+            assembly_deadline = None;
         }
         for result in parsed.drain(..) {
-            // An answer that comes after the probe has no reader.
             if let Parsed::Event(event) = result {
                 callback(Input::Event(event));
             }
@@ -110,16 +102,13 @@ fn read_events(
         ];
         wait(
             &mut fds,
-            deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())),
+            assembly_deadline.map(|deadline| deadline.saturating_duration_since(Instant::now())),
         )?;
-        // The close of the write end wakes the poll with a hang-up.
         if !fds[1].revents().is_empty() {
             return Ok(());
         }
         if !fds[2].revents().is_empty() {
-            // One read takes the bytes of all signals so far, and one size answers them all, so the count is of no use.
-            let _count = (&*signals).read(&mut [0; 64])?;
-            // A terminal that hung up gives no size, and the read after it gives the end of the input.
+            let _drained_signal_bytes = (&*signals).read(&mut [0; 64])?;
             if let Ok(size) = window_size(input) {
                 callback(Input::Event(Event::Resize(size)));
             }
@@ -132,9 +121,8 @@ fn read_events(
         };
         let kept = parser.kept();
         parsed = parser.feed(&buffer[..read]);
-        // A read that ends the cut sequence also ends its deadline, so a new cut sequence gets its own.
         if parser.kept() != kept + read {
-            deadline = None;
+            assembly_deadline = None;
         }
     }
 }
@@ -157,10 +145,9 @@ pub(crate) fn wait(fds: &mut [PollFd<'_>], timeout: Option<Duration>) -> io::Res
 }
 
 /// The size of the terminal device `device`. The size of a cell is the floor of the pixels of the device over its
-/// cells, so the padding of a terminal does not count.
+/// cells.
 pub(crate) fn window_size(device: &File) -> io::Result<WindowSize> {
     let size = termios::tcgetwinsize(device)?;
-    // A device with no cells has no cell size either.
     let width = size.ws_xpixel.checked_div(size.ws_col).unwrap_or(0);
     let height = size.ws_ypixel.checked_div(size.ws_row).unwrap_or(0);
     Ok(WindowSize {
@@ -179,7 +166,7 @@ pub(crate) fn read_input(mut input: &File, buffer: &mut [u8]) -> io::Result<Opti
             Ok(0) => return Ok(None),
             Ok(read) => return Ok(Some(read)),
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            // Linux gives EIO, not an end of file, to a read of a terminal that hung up.
+            // External: Linux gives EIO, not an end of file, to a read of a terminal that hung up.
             Err(error) if error.raw_os_error() == Some(Errno::IO.raw_os_error()) => return Ok(None),
             Err(error) => return Err(error),
         }

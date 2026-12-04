@@ -9,7 +9,6 @@ fn a_small_upload_is_one_escape_code() {
 
 #[test]
 fn a_large_upload_goes_in_chunks_of_4096_bytes_and_the_last_one_ends_it() {
-    // 3073 bytes give 4100 bytes of base64: a full chunk of "/" and the chunk "/w==".
     let mut out = Vec::new();
     upload(&mut out, 7, &[0xff; 3073]);
     let expected = [

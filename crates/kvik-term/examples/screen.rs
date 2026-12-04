@@ -58,10 +58,8 @@ struct Page {
 fn main() -> io::Result<()> {
     let mut terminal = Terminal::open()?;
 
-    // The reader thread sends each input to the main loop.
     let (send, inputs) = mpsc::channel();
     terminal.start_reader(move |input| {
-        // A failed send means that the main loop ended.
         _ = send.send(input);
     })?;
 
@@ -70,7 +68,6 @@ fn main() -> io::Result<()> {
     let mut page = Page::default();
     let mut out = Vec::new();
 
-    // The terminal gets the image once, with the cells of its placeholders.
     if terminal.capabilities().kitty_images {
         let rows = image_rows(size.cell_pixels);
         kitty::upload(&mut out, IMAGE_ID, IMAGE);
@@ -109,7 +106,6 @@ fn main() -> io::Result<()> {
         }
     }
 
-    // The terminal frees the image. The drop of the terminal stops the reader and gives the device back to the shell.
     out.clear();
     kitty::delete(&mut out, IMAGE_ID);
     terminal.write_all(&out)
@@ -148,7 +144,6 @@ fn colors(screen: &mut Screen, row: u16) {
     let columns = screen.size().columns;
     label(screen, row, "Colors");
 
-    // Each color of the palette takes two cells.
     for (index, column) in (0..16).zip((CONTENT..columns).step_by(2)) {
         screen.fill(column, row, 2, 1, background(Color::Index(index)));
     }
@@ -156,7 +151,6 @@ fn colors(screen: &mut Screen, row: u16) {
         screen.fill(column, row + 1, 2, 1, background(Color::Index(index)));
     }
 
-    // The gradient goes from red on the left to blue on the right, to one cell before the right edge.
     let end = columns.saturating_sub(1);
     let span = u32::from(end.saturating_sub(CONTENT).max(1));
     for column in CONTENT..end {
@@ -217,7 +211,6 @@ fn clipped_box(screen: &mut Screen, page: &Page, row: u16) {
         return;
     }
 
-    // The border.
     let line = "─".repeat(usize::from(inner_width));
     let dim = Style {
         attributes: Attributes::DIM,
@@ -234,7 +227,6 @@ fn clipped_box(screen: &mut Screen, page: &Page, row: u16) {
     let bottom = i32::from(top + inner_height + 1);
     screen.text(i32::from(left), bottom, &format!("└{line}┘"), dim, everywhere);
 
-    // The text. The clip cuts the columns, and the loop skips the rows outside the box.
     let (inside_left, inside_top) = (left + 1, top + 1);
     let clip = inside_left..inside_left + inner_width;
     let (scroll_column, scroll_row) = page.scroll;

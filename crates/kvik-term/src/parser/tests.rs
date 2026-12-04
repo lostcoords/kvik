@@ -75,7 +75,6 @@ fn sequences() -> Vec<(&'static [u8], Vec<Event>)> {
             b"\x1b[<64;1;1M",
             vec![mouse(0, 0, MouseKind::Scroll(Direction::Up), none)],
         ),
-        // Buttons 6 and 7 are a tilt of the wheel to the left and to the right.
         (
             b"\x1b[<66;1;1M",
             vec![mouse(0, 0, MouseKind::Scroll(Direction::Left), none)],
@@ -140,7 +139,6 @@ fn probe_answers_read_as_answers_also_when_a_read_cuts_them() {
 
 #[test]
 fn sequences_read_as_their_events_also_when_a_read_cuts_them() {
-    // The last cut feeds the whole sequence.
     for (bytes, events) in sequences() {
         for cut in 1..=bytes.len() {
             let mut parser = Parser::new();
@@ -174,7 +172,6 @@ fn ground_bytes_read_as_keys() {
 fn typed_text_reads_one_code_point_per_key() {
     assert_eq!(parse_all("ab".as_bytes()), [char_key('a'), char_key('b')]);
     assert_eq!(parse_all("é".as_bytes()), [char_key('é')]);
-    // A grapheme of two code points gives two keys in one read and in two reads.
     let accent = [char_key('e'), char_key('\u{301}'), char_key('x')];
     assert_eq!(parse_all("e\u{301}x".as_bytes()), accent);
     let mut parser = Parser::new();
@@ -190,7 +187,6 @@ fn a_flush_reads_the_kept_bytes_as_keys() {
     let alt = Modifiers::ALT;
     let cases: [(&[u8], Vec<Event>); 9] = [
         (b"\x1b", vec![key(Code::Escape, none, "")]),
-        // A legacy alt+[ and alt+O start a CSI and an SS3 sequence.
         (b"\x1b[", vec![key(Code::Char('['), alt, "")]),
         (b"\x1bO", vec![key(Code::Char('O'), alt, "")]),
         (
@@ -198,7 +194,6 @@ fn a_flush_reads_the_kept_bytes_as_keys() {
             vec![key(Code::Char('['), alt, ""), char_key('1'), char_key(';')],
         ),
         (b"\x1b]", vec![key(Code::Char(']'), alt, "")]),
-        // Alt+] and 1 start the header of a background answer, but only the whole header waits for the end.
         (b"\x1b]1", vec![key(Code::Char(']'), alt, ""), char_key('1')]),
         (b"\x1bPq", vec![key(Code::Char('P'), alt, ""), char_key('q')]),
         (b"\x1b\xc3", vec![]),
@@ -210,7 +205,6 @@ fn a_flush_reads_the_kept_bytes_as_keys() {
         assert!(parser.waits(), "{bytes:?}");
         assert_eq!(only_events(parser.flush()), events, "{bytes:?}");
         assert!(!parser.waits(), "{bytes:?}");
-        // The parser goes on after the flush.
         assert_eq!(only_events(parser.feed(b"x")), [char_key('x')], "{bytes:?}");
     }
 }
@@ -286,7 +280,6 @@ fn keypad_keys_read_as_the_keys_that_they_type() {
         parse_all(b"\x1b[57399u\x1b[57411;129u\x1b[57414u\x1b[57399;5u"),
         [
             key(Code::Char('0'), none, "0"),
-            // Num lock is on, and a lock types the character too.
             key(Code::Char('*'), Modifiers::NUM_LOCK, "*"),
             key(Code::Enter, none, ""),
             key(Code::Char('0'), Modifiers::CTRL, ""),
@@ -296,20 +289,13 @@ fn keypad_keys_read_as_the_keys_that_they_type() {
 
 #[test]
 fn sequences_with_no_event_read_as_no_key() {
-    // A DCS answer, an OSC 52 answer, an unknown CSI, a DECRPM, a graphics answer for another image, and a graphics
-    // error.
     let answers =
         b"\x1bP>|kitty\x1b\\\x1b]52;c;eA==\x07\x1b[?1;2;3X\x1b[?2031;0$y\x1b_Gi=1;OK\x1b\\\x1b_Gi=31;EINVAL:bad\x1b\\x";
     assert_eq!(parse_all(answers), [char_key('x')]);
-    // A DCS with a BEL inside, and a DCS with the payload of a background answer. Only an OSC ends at BEL or
-    // gives a color.
     let strings = b"\x1bPa\x07b\x1b\\\x1bP11;rgb:ffff/ffff/ffff\x1b\\x";
     assert_eq!(parse_all(strings), [char_key('x')]);
-    // A wheel release, a wheel drag, and a press with no button have no meaning.
     let mice = b"\x1b[<64;1;1m\x1b[<96;1;1M\x1b[<3;1;1Mx";
     assert_eq!(parse_all(mice), [char_key('x')]);
-    // Two key releases, a kitty report of text with no key, a kitty report of an unknown event, a modifier key alone,
-    // a lock key, a media key, and the middle key of the keypad.
     let keys = b"\x1b[97;5:3u\x1b[1;1:3A\x1b[0;;233u\x1b[97;1:4u\x1b[57441;2u\x1b[57358u\x1b[57430u\x1b[E\x1b[57427~x";
     assert_eq!(parse_all(keys), [char_key('x')]);
 }
@@ -329,11 +315,8 @@ fn a_paste_keeps_escape_sequences_as_text() {
 
 #[test]
 fn a_paste_reads_the_control_keys_of_tmux_as_their_bytes() {
-    // Ctrl+j, ctrl+i, ctrl+m, and ctrl+J give a line feed, a tab, and two line ends.
     let mut bytes = b"\x1b[200~a\x1b[106;5ub\x1b[105;5uc\x1b[109;5ud\x1b[74;5ue".to_vec();
-    // Code 8, ctrl+space, ctrl+?, ctrl+@, and ctrl+\\ give control bytes, and the filter drops them.
     bytes.extend_from_slice(b"\x1b[8;5u\x1b[32;5u\x1b[63;5u\x1b[64;5u\x1b[92;5uf");
-    // Ctrl+1 gives no control byte, and alt+j is no ctrl key. Their escape bytes drop, and their tails stay.
     bytes.extend_from_slice(b"\x1b[49;5u\x1b[106;3u\x1b[201~");
     assert_eq!(
         parse_all(&bytes),

@@ -319,7 +319,7 @@ pub(crate) const DIACRITICS: [char; 297] = [
 /// [`place`].
 pub fn upload(out: &mut Vec<u8>, id: u32, png: &[u8]) {
     let data = STANDARD.encode(png);
-    // A chunk of 4096 bytes is a multiple of 4, as each chunk but the last must be.
+    // External: each chunk but the last must be a multiple of 4 bytes.
     let chunks = data.as_bytes().chunks(CHUNK);
     let count = chunks.len();
     for (index, chunk) in chunks.enumerate() {
@@ -335,8 +335,7 @@ pub fn upload(out: &mut Vec<u8>, id: u32, png: &[u8]) {
 }
 
 /// Append to `out` the virtual placement of the image `id` in `columns` × `rows` cells, for its Unicode placeholders.
-/// The terminal fits the image in the cells and keeps its aspect. A new size replaces the placement before it, because
-/// it has the same placement id, so the terminal needs the data no second time.
+/// The terminal fits the image in the cells and keeps its aspect. A new size replaces the placement before it.
 pub fn place(out: &mut Vec<u8>, id: u32, columns: u16, rows: u16) {
     write_bytes(
         out,
