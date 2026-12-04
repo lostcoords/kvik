@@ -19,17 +19,13 @@ pub use typescript::strip;
 /// holds them, so a change of either one makes new cache entries.
 pub const STRIP_SOURCES: [&str; 2] = [include_str!("../Cargo.toml"), include_str!("typescript.rs")];
 
-/// The function of `baked.rs` that gives `MODULES` to kvik.
-const MODULES_FUNCTION: &str = r#"
+/// The constant of `baked.rs` that gives `TABLE` to kvik.
+const MODULES_CONSTANT: &str = r#"
 /// The built-in modules that `build.rs` baked.
-pub(crate) fn modules() -> kvik_core::BakedModules {
-    #[expect(unsafe_code, reason = "kvik reads the bytecode without checks")]
-    // SAFETY: `kvik_build::bake` wrote the bytecode with the rquickjs version of kvik, for a target of the byte order
-    // of the build host, which it checks.
-    unsafe {
-        kvik_core::BakedModules::new(MODULES)
-    }
-}
+#[expect(unsafe_code, reason = "kvik reads the bytecode without checks")]
+// SAFETY: `kvik_build::bake` wrote the bytecode with the rquickjs version of kvik, for a target of the byte order of the
+// build host, which it checks.
+pub(crate) const MODULES: kvik_core::BakedModules = unsafe { kvik_core::BakedModules::new(TABLE) };
 "#;
 
 /// Bake the built-in modules of the crate of a build script. Call it from `build.rs`.
@@ -38,8 +34,8 @@ pub(crate) fn modules() -> kvik_core::BakedModules {
 ///   declaration needs its module.
 /// - Each `.ts` file below `modules/` becomes QuickJS bytecode with the name `prefix:` and its path without `.ts`. A
 ///   module of `modules/runtime/` drops `runtime/`: `modules/runtime/fs.ts` is `prefix:fs`.
-/// - `OUT_DIR/baked.rs` gets the table `MODULES` and the function `modules()`. The crate includes the file in a module
-///   of its own and gives `modules()` to `kvik_core::Runtime::register_modules`.
+/// - `OUT_DIR/baked.rs` gets the constant `MODULES`, a `kvik_core::BakedModules`. The crate includes the file in a
+///   module of its own and gives `MODULES` to its `kvik_core::Extension`.
 ///
 /// # Errors
 ///
@@ -54,7 +50,7 @@ pub fn build(prefix: &str) -> Result<(), Box<dyn Error>> {
 }
 
 /// Compile each `.ts` file below `modules` to QuickJS bytecode, and write to `output/baked.rs` the table
-/// `MODULES: &[(&str, &[u8])]` and the function `modules()`, which gives it as a `kvik_core::BakedModules`. The name of
+/// `TABLE: &[(&str, &[u8])]` and the constant `MODULES`, which gives it as a `kvik_core::BakedModules`. The name of
 /// a module is `prefix:` and its path below `modules` without `.ts`. A module below `modules/runtime/` is the code of a
 /// public module, so its name drops `runtime/`: `modules/runtime/fs.ts` is `prefix:fs`. It prints the
 /// `rerun-if-changed` line of `modules`.
@@ -84,7 +80,7 @@ fn bake(modules: &Path, prefix: &str, output: &Path) -> Result<(), Box<dyn Error
 
     let runtime = Runtime::new()?;
     runtime.set_loader(KeepName, EmptyModule);
-    let mut table = String::from("pub(crate) static MODULES: &[(&str, &[u8])] = &[\n");
+    let mut table = String::from("static TABLE: &[(&str, &[u8])] = &[\n");
     for (name, path) in sources {
         let source = std::fs::read_to_string(&path)?;
         let javascript = strip(&path, &source)?;
@@ -95,7 +91,7 @@ fn bake(modules: &Path, prefix: &str, output: &Path) -> Result<(), Box<dyn Error
         writeln!(table, "    ({name:?}, include_bytes!({file:?})),")?;
     }
     table.push_str("];\n");
-    table.push_str(MODULES_FUNCTION);
+    table.push_str(MODULES_CONSTANT);
     std::fs::write(output.join("baked.rs"), table)?;
     Ok(())
 }

@@ -1,5 +1,5 @@
 //! The native modules: Rust functions for the built-in modules. `kvik:internal/native` holds the general natives, and a
-//! host adds its own module with [`crate::Runtime::register_native_module`]. A native reads its state from the app data
+//! host adds its own module with [`crate::Runtime::install`]. A native reads its state from the app data
 //! when its group starts, so a function can hold Rust state.
 
 mod console;

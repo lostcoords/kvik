@@ -280,7 +280,7 @@ mod tests {
         // SAFETY: the test reads no bytecode: the insert panics first.
         #[expect(unsafe_code, reason = "the test needs a table")]
         let table = unsafe { BakedModules::new(&TABLE) };
-        let mut modules = Modules::new(crate::baked::modules());
+        let mut modules = Modules::new(crate::baked::MODULES);
 
         modules.insert_baked(table);
     }

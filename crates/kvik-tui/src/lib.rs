@@ -6,7 +6,7 @@
 //! host talk through [`DisplayInput::Host`] and [`DisplayRequest::Host`], whose values the host and its own
 //! JavaScript define.
 
-// `MODULES` and `modules()`: the built-in modules that `build.rs` baked from `modules/`.
+// `MODULES`: the built-in modules that `build.rs` baked from `modules/`.
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }
@@ -16,7 +16,7 @@ mod term;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use kvik_core::{Error, NativeGroup, Runtime};
+use kvik_core::{Error, Extension, Runtime};
 use rquickjs::Ctx;
 use tokio::sync::oneshot;
 
@@ -25,8 +25,15 @@ pub use display::{Display, DisplayInput, DisplayRequest};
 /// The name of the native module of the terminal interface.
 const NATIVE: &str = "kvik:internal/tui/native";
 
-/// The native groups of [`NATIVE`].
-const GROUPS: [NativeGroup; 1] = [term::add];
+/// The terminal interface. Its modules need no other extension.
+const EXTENSION: Extension = Extension {
+    name: "tui",
+    dependencies: &[],
+    modules: baked::MODULES,
+    native: NATIVE,
+    groups: &[term::add],
+    globals: None,
+};
 
 /// Starts the frame loop of one runtime. [`install`] gives it.
 #[derive(Debug)]
@@ -52,12 +59,15 @@ impl Tui {
 /// # Errors
 ///
 /// Returns [`Error::Stopped`] when the engine has ended, and [`Error::Script`] when the natives do not start.
+///
+/// # Panics
+///
+/// Panics when `runtime` has the terminal interface already.
 pub async fn install(runtime: &Runtime, display: Option<Arc<Display>>) -> Result<Tui, Error> {
     let frames = Rc::new(term::Frames::new(display.clone()));
     runtime.set_app_data(Rc::clone(&frames));
     runtime.set_app_data(term::Handler::default());
-    runtime.register_modules(baked::modules())?;
-    runtime.register_native_module(NATIVE, &GROUPS).await?;
+    runtime.install(&EXTENSION).await?;
     let Some(display) = display else {
         return Ok(Tui { show: None });
     };

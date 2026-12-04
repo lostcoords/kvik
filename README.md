@@ -27,7 +27,8 @@ Deno: a core, and a crate for each group of modules.
 | `kvik-build` | The TypeScript stripper and the bake of the built-in modules of a crate to bytecode, for a build script. |
 
 Each module crate has one `install(&runtime)` function, its TypeScript in `modules/`, its declarations in `types/`,
-and its native module `kvik:internal/<crate>/native`. Install `kvik-web` first: the other modules build on it.
+and its native module `kvik:internal/<crate>/native`. Install `kvik-web` first: the other modules build on it, and an
+install without it panics with the name of the missing extension.
 
 ## A host
 
@@ -39,8 +40,9 @@ runtime.import("/path/to/main.ts").await?;
 tui.show(None);
 ```
 
-A host adds its own natives with `Runtime::register_native_module`, its built-in modules with
-`Runtime::register_modules` and `kvik_build::build` in its build script, and its state with `Runtime::set_app_data`.
+A host adds its own modules as a `kvik_core::Extension` with `Runtime::install`: a name, the extensions that it needs
+first, the modules that `kvik_build::build` baked in its build script, its native module, and an optional module that
+adds globals. It adds its state with `Runtime::set_app_data`.
 
 ## Development
 

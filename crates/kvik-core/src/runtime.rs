@@ -13,7 +13,8 @@ use rquickjs::{AsyncContext, AsyncRuntime, Ctx, Module, Object, Persistent, Valu
 use tokio::sync::{Notify, oneshot};
 
 use crate::error::{Error, Level, Reporter, ScriptError, caught, report_job};
-use crate::loader::{BakedModules, ModuleLoader, Modules, NameResolver};
+use crate::extension::Extension;
+use crate::loader::{ModuleLoader, Modules, NameResolver};
 use crate::native;
 use crate::native::{AppData, ContextAppData};
 use crate::strip::Cache;
@@ -68,6 +69,8 @@ pub struct Runtime {
     stopping: Stopping,
     /// The engine stops each stretch of JavaScript after this time. A busy loop holds the thread, so no timer can stop it.
     deadline: Rc<Cell<Option<Instant>>>,
+    /// The names of the installed extensions, in their order.
+    installed: RefCell<Vec<&'static str>>,
     task: tokio::task::JoinHandle<()>,
 }
 
@@ -161,6 +164,7 @@ impl Runtime {
             stop,
             stopping: Stopping(stopping),
             deadline,
+            installed: RefCell::new(Vec::new()),
             task,
         })
     }
@@ -201,35 +205,44 @@ impl Runtime {
         self.reporter.set_fault(Rc::new(fault));
     }
 
-    /// Add the native module `name`: its exports are the functions that each group of `groups` puts on its object. A
-    /// group reads its state from the app data, so store the state first. Call it before the first import of `name`.
+    /// Add the modules of `extension`, before the first import of one of them: its baked modules and its native
+    /// module, and then the import of its globals module.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Stopped`] when the engine has ended, and [`Error::Script`] when a group fails.
-    pub async fn register_native_module(
-        &self,
-        name: &'static str,
-        groups: &'static [NativeGroup],
-    ) -> Result<(), Error> {
-        let engine = self.access.engine.upgrade().ok_or(Error::Stopped)?;
-        engine.modules.borrow_mut().insert_native(name);
-        self.with(async move |ctx: Ctx<'_>| caught(&ctx, native::install(&ctx, name, groups)))
-            .await
-    }
-
-    /// Add the built-in modules of `modules`. Call it before the first import of one of them.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Stopped`] when the engine has ended.
+    /// Returns [`Error::Stopped`] when the engine has ended, and [`Error::Script`] when a native group or the globals
+    /// module fails.
     ///
     /// # Panics
     ///
-    /// Panics when kvik or an earlier table gives a module of the same name.
-    pub fn register_modules(&self, modules: BakedModules) -> Result<(), Error> {
+    /// Panics when the runtime has `extension` already or lacks one of its dependencies, and when a module of
+    /// `extension` has the name of a module that the runtime has: each one is a fault of the host.
+    pub async fn install(&self, extension: &Extension) -> Result<(), Error> {
+        {
+            let mut installed = self.installed.borrow_mut();
+            assert!(
+                !installed.contains(&extension.name),
+                "the runtime has the extension {} already",
+                extension.name
+            );
+            for dependency in extension.dependencies {
+                assert!(
+                    installed.contains(dependency),
+                    "the extension {} needs the extension {dependency}: install it first",
+                    extension.name
+                );
+            }
+            installed.push(extension.name);
+        }
         let engine = self.access.engine.upgrade().ok_or(Error::Stopped)?;
-        engine.modules.borrow_mut().insert_baked(modules);
+        engine.modules.borrow_mut().insert_baked(extension.modules);
+        engine.modules.borrow_mut().insert_native(extension.native);
+        let (native, groups) = (extension.native, extension.groups);
+        self.with(async move |ctx: Ctx<'_>| caught(&ctx, native::install(&ctx, native, groups)))
+            .await?;
+        if let Some(globals) = extension.globals {
+            self.import(globals).await?;
+        }
         Ok(())
     }
 
@@ -281,6 +294,7 @@ impl Runtime {
             stop,
             stopping,
             deadline: _,
+            installed: _,
             task,
         } = self;
         drop(stopping);
@@ -427,7 +441,7 @@ impl Engine {
     ) -> Result<Self, Error> {
         let engine_error = |error: rquickjs::Error| Error::Script(ScriptError::from_engine(&error));
         let runtime = AsyncRuntime::new().map_err(engine_error)?;
-        let modules = Rc::new(RefCell::new(Modules::new(crate::baked::modules())));
+        let modules = Rc::new(RefCell::new(Modules::new(crate::baked::MODULES)));
         runtime.set_max_stack_size(STACK).await;
         runtime
             .set_loader(
