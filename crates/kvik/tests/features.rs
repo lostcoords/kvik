@@ -12,10 +12,7 @@ async fn each_feature_gives_its_modules_and_its_globals_only_in_a_build_with_it(
     .await
     .unwrap();
 
-    for (name, built) in [
-        ("kvik:net", cfg!(feature = "net")),
-        ("kvik:process", cfg!(feature = "process")),
-    ] {
+    for (name, built) in [("kvik:net", cfg!(feature = "net"))] {
         let imported = runtime.import(name).await;
         if built {
             assert!(imported.is_ok(), "{name}: {imported:?}");

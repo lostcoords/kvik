@@ -14,7 +14,6 @@
 //! one fails with its name.
 //! - `fetch` (default): the globals `fetch`, `Headers`, `Request`, and `Response`.
 //! - `net`: the module `kvik:net`, Unix sockets.
-//! - `process`: the module `kvik:process` and `kvik::programs`.
 
 // `MODULES` and `modules()`: the built-in modules that `build.rs` baked from `modules/`.
 mod baked {
@@ -28,8 +27,6 @@ pub mod error;
 pub mod json;
 mod loader;
 pub mod native;
-#[cfg(feature = "process")]
-pub mod programs;
 mod runtime;
 mod settled;
 mod strip;

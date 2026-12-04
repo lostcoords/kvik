@@ -721,6 +721,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "kvik-process"
+version = "0.1.0-dev"
+dependencies = [
+ "kvik",
+ "kvik-build",
+ "rquickjs",
+ "rustix",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "kvik-term"
 version = "0.1.0-dev"
 dependencies = [

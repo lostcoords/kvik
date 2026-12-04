@@ -11,7 +11,7 @@ import {
   processSpawn,
   processStatus,
   processStop,
-} from "kvik:internal/native";
+} from "kvik:internal/process/native";
 import { isDisturbed, ReadableStream, readAll } from "kvik:internal/streams";
 import type { ChildProcess, CommandOptions, CommandOutput, CommandStatus, Signal } from "kvik:process";
 

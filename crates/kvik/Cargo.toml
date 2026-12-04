@@ -31,8 +31,6 @@ fetch = ["dep:kvik-http"]
 testing = []
 # The module `kvik:net`: Unix sockets.
 net = ["dep:rustix", "rustix/net", "tokio/net"]
-# The module `kvik:process` and `kvik::programs`.
-process = ["dep:rustix", "rustix/process", "tokio/io-util", "tokio/process"]
 
 [build-dependencies]
 # build.rs strips and compiles the built-in modules with the stripper of the runtime.

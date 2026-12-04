@@ -58,8 +58,6 @@ const LEFT_OUT: &[&str] = &[
     "kvik:net",
     #[cfg(not(feature = "net"))]
     "kvik:internal/net",
-    #[cfg(not(feature = "process"))]
-    "kvik:process",
 ];
 
 /// The built-in modules by name, and their prefixes. Only a built-in module imports a module of

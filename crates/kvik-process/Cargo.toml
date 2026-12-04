@@ -1,0 +1,28 @@
+[package]
+name = "kvik-process"
+version.workspace = true
+description = "The module kvik:process of kvik: child programs, each in its own process group."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+kvik = { path = "../kvik" }
+rquickjs = { version = "0.15.0", default-features = false, features = ["std", "classes", "futures", "macro"] }
+# rustix sends the signals of a process group through safe system calls.
+rustix = { version = "1.1", default-features = false, features = ["std", "process"] }
+tokio = { version = "1.53", features = ["io-util", "process", "rt", "sync", "time"] }
+tokio-util = "0.7.19"
+
+[dev-dependencies]
+kvik = { path = "../kvik", features = ["testing"] }
+tokio = { version = "1.53", features = ["macros", "rt"] }
+
+[build-dependencies]
+# build.rs strips and compiles the built-in modules with the stripper of the runtime.
+kvik-build = { path = "../kvik-build" }
+
+[lints]
+workspace = true

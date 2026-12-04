@@ -1,4 +1,4 @@
-//! The native of `kvik:process`: a program that a script starts, without a shell.
+//! The natives of `kvik:internal/process/native`, the native module of `kvik:process`: a program that a script starts, without a shell.
 //! - `processSpawn` starts a program and gives its child. `processStatus` gives the status of the leader at its exit.
 //! - `processRead` reads one chunk of stdout or stderr, and gives `undefined` at the end. `processClose` closes a pipe.
 //! - `processKill` sends a signal to the group. `processStop` stops the group, and a free of the child does too.
@@ -11,7 +11,8 @@ use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{ErrorClass, throw};
+use kvik::error::{ErrorClass, throw};
+
 use crate::programs::{Program, SpawnedStatus, kill_rest_of_group, signal_group, signal_of, spawn_program};
 
 /// The most bytes of one read.
@@ -71,7 +72,7 @@ impl Pipe {
 
 /// Add the functions of `kvik:process` to `object`, the export object of the native module: `processEnv`,
 /// `processSpawn`, `processStatus`, `processKill`, and `processStop` here, and the functions of the pipes.
-pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
+pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
     // A missing variable and a value that is not valid Unicode both give `undefined`.
     object.set(
         "processEnv",
