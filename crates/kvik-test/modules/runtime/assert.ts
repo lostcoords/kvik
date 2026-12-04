@@ -1,5 +1,8 @@
 // Source: https://jsr.io/@std/assert@1.0.19 (MIT license, the Deno authors).
 
+import { buildMessage, diff, diffStr } from "kvik:internal/test/diff";
+import { inspect } from "kvik:internal/web/inspect";
+
 /** An error class that has no checked constructor arguments. */
 type ErrorClass<E extends Error> = abstract new (...args: never[]) => E;
 
@@ -140,117 +143,38 @@ export function equal(a: unknown, b: unknown): boolean {
   })(a, b);
 }
 
-/** The text of `value` in a failure, with no limit. */
-function inspect(value: unknown): string {
-  if (typeof value === "string") return JSON.stringify(value);
-  if (typeof value === "bigint") return `${value}n`;
-  if (Object.is(value, -0)) return "-0";
-  if (typeof value !== "object" || value === null) return String(value);
-  try {
-    return JSON.stringify(value, (_key, item: unknown) => {
-      if (item instanceof Map) return { Map: [...item] };
-      if (item instanceof Set) return { Set: [...item] };
-      if (item instanceof RegExp) return String(item);
-      if (item instanceof Error) return `${item.name}: ${item.message}`;
-      if (item instanceof TypedArray) return Array.from(item);
-      return typeof item === "bigint" ? `${item}n` : item;
-    });
-  } catch {
-    return Object.prototype.toString.call(value);
-  }
-}
-
-/** The most characters of a value in the line of a difference. */
-const SHOWN = 200;
-
-/** A short text of `value` for the line of a difference. */
-function show(value: unknown): string {
-  const text = inspect(value);
-  return text.length > SHOWN ? `${text.slice(0, SHOWN)}…` : text;
-}
-
-/** The path of the key `key` below `path`. */
-function child(path: string, key: string | number | symbol): string {
-  if (typeof key !== "string") return `${path}[${String(key)}]`;
-  if (/^(0|[1-9]\d*)$/.test(key)) return `${path}[${key}]`;
-  return /^[A-Za-z_$][\w$]*$/.test(key) ? `${path}.${key}` : `${path}[${JSON.stringify(key)}]`;
-}
-
-/** The line for the value at `path`. `expected` and `got` are texts. */
-function line(path: string, expected: string, got: string): string {
-  return `at ${path === "" ? "the value" : path}: expected ${expected}, got ${got}`;
-}
-
-/** The line for a value at `path` that differs from its expected value. */
-function leaf(path: string, expected: unknown, actual: unknown): string {
-  return line(path, show(expected), show(actual));
+/**
+ * The text of `value` in a failure, as `format` of std gives it: `Deno.inspect` with the options of std.
+ *
+ * @param value The value.
+ * @returns The text.
+ */
+function format(value: unknown): string {
+  return inspect(value, {
+    depth: Number.POSITIVE_INFINITY,
+    sorted: true,
+    trailingComma: true,
+    compact: false,
+    iterableLimit: Number.POSITIVE_INFINITY,
+    getters: true,
+    strAbbreviateSize: Number.POSITIVE_INFINITY,
+  });
 }
 
 /**
- * The first difference between `actual` and `expected` below `path`, as a line.
- * Call it only when `equal(actual, expected)` is `false`. It asks `equal` about each child, so it follows the same rules.
- * `trail` holds the objects above, so a cycle ends the search.
+ * The diff of `actual` and `expected`, as std adds it to a failure: by the lines of two strings, or else by the lines
+ * of their texts.
+ *
+ * @param actual The actual value.
+ * @param expected The expected value.
+ * @returns The text of the diff.
  */
-function difference(actual: unknown, expected: unknown, path: string, trail: ReadonlySet<unknown>): string {
-  if (typeof actual !== "object" || actual === null || typeof expected !== "object" || expected === null) {
-    return leaf(path, expected, actual);
-  }
-  if (!prototypesEqual(actual, expected)) return line(path, show(expected), `${show(actual)} (another prototype)`);
-  if (trail.has(actual) || actual instanceof Date || STRING_COMPARABLE.has(Object.getPrototypeOf(actual))) {
-    return leaf(path, expected, actual);
-  }
-  const next = new Set(trail).add(actual);
-
-  const items = itemsOf(actual);
-  const wanted = itemsOf(expected);
-  if (items && wanted) {
-    if (items.length !== wanted.length) return line(path, `${wanted.length} items`, String(items.length));
-    for (let index = 0; index < wanted.length; index += 1) {
-      if (!sameValueZero(items[index], wanted[index])) return leaf(child(path, index), wanted[index], items[index]);
-    }
-  } else if (actual instanceof WeakRef && expected instanceof WeakRef) {
-    return difference(actual.deref(), expected.deref(), `${path}.deref()`, next);
-  } else if (actual instanceof Map && expected instanceof Map) {
-    return differenceOfMaps(actual, expected, path, next);
-  } else if (actual instanceof Set && expected instanceof Set) {
-    if (actual.size !== expected.size) return line(path, `${expected.size} values`, String(actual.size));
-    for (const value of expected) {
-      if (![...actual].some((item) => equal(item, value))) return line(path, `the value ${show(value)}`, "none");
-    }
-  } else {
-    if (Array.isArray(expected) && Array.isArray(actual) && actual.length !== expected.length) {
-      return line(path, `${expected.length} items`, String(actual.length));
-    }
-    for (const key of comparedKeys(actual, expected)) {
-      const at = child(path, key);
-      const actualValue = Reflect.get(actual, key);
-      const expectedValue = Reflect.get(expected, key);
-      if (key in expected && !(key in actual)) return line(at, show(expectedValue), "no key");
-      if (key in actual && !(key in expected)) return line(at, "no key", show(actualValue));
-      if (!equal(actualValue, expectedValue)) return difference(actualValue, expectedValue, at, next);
-    }
-  }
-  return leaf(path, expected, actual);
-}
-
-function differenceOfMaps(
-  actual: Map<unknown, unknown>,
-  expected: Map<unknown, unknown>,
-  path: string,
-  trail: ReadonlySet<unknown>,
-): string {
-  if (actual.size !== expected.size) return line(path, `${expected.size} entries`, String(actual.size));
-  for (const [key, value] of expected) {
-    const at = `${path}.get(${show(key)})`;
-    const values = isPrimitive(key)
-      ? actual.has(key)
-        ? [actual.get(key)]
-        : []
-      : [...actual].flatMap(([actualKey, actualValue]) => (equal(actualKey, key) ? [actualValue] : []));
-    if (values.length === 0) return line(at, show(value), "no entry");
-    if (!values.some((actualValue) => equal(actualValue, value))) return difference(values[0], value, at, trail);
-  }
-  return leaf(path, expected, actual);
+function diffMessage(actual: unknown, expected: unknown): string {
+  const stringDiff = typeof actual === "string" && typeof expected === "string";
+  const results = stringDiff
+    ? diffStr(actual, expected)
+    : diff(format(actual).split("\n"), format(expected).split("\n"));
+  return buildMessage(results, stringDiff).join("\n");
 }
 
 /** Throw an `AssertionError` with `message` when `expr` is falsy. */
@@ -266,25 +190,25 @@ export function assertFalse(expr: unknown, message = ""): asserts expr is false 
 /** Throw an `AssertionError` when `actual` and `expected` are not deeply equal. */
 export function assertEquals<T>(actual: T, expected: T, message?: string): void {
   if (equal(actual, expected)) return;
-  throw new AssertionError(`Values are not equal${suffixOf(message)}\n${difference(actual, expected, "", new Set())}`);
+  throw new AssertionError(`Values are not equal${suffixOf(message)}\n${diffMessage(actual, expected)}`);
 }
 
 /** Throw an `AssertionError` when `actual` and `expected` are deeply equal. */
 export function assertNotEquals<T>(actual: T, expected: T, message?: string): void {
   if (!equal(actual, expected)) return;
-  throw new AssertionError(`Expected actual: ${inspect(actual)} not to be: ${inspect(expected)}${suffixOf(message)}`);
+  throw new AssertionError(`Expected actual: ${format(actual)} not to be: ${format(expected)}${suffixOf(message)}`);
 }
 
 /** Throw an `AssertionError` when `Object.is(actual, expected)` is `false`. */
 export function assertStrictEquals<T>(actual: unknown, expected: T, message?: string): asserts actual is T {
   if (Object.is(actual, expected)) return;
-  const actualText = inspect(actual);
-  if (actualText === inspect(expected)) {
+  const actualText = format(actual);
+  if (actualText === format(expected)) {
     throw new AssertionError(
       `Values have the same structure but are not reference-equal${suffixOf(message)}\n\n    ${actualText.replaceAll("\n", "\n    ")}\n`,
     );
   }
-  throw new AssertionError(`Values are not strictly equal${suffixOf(message)}\n${leaf("", expected, actual)}`);
+  throw new AssertionError(`Values are not strictly equal${suffixOf(message)}\n${diffMessage(actual, expected)}`);
 }
 
 /** Throw an `AssertionError` when `actual` is `null` or `undefined`. */
@@ -333,7 +257,7 @@ export function assertArrayIncludes<T>(
   const missing = Array.from(expected).filter((item) => !candidates.some((candidate) => equal(item, candidate)));
   if (missing.length === 0) return;
   throw new AssertionError(
-    `Expected actual: "${inspect(actual)}" to include: "${inspect(expected)}"${suffixOf(message)}\nmissing: ${inspect(missing)}`,
+    `Expected actual: "${format(actual)}" to include: "${format(expected)}"${suffixOf(message)}\nmissing: ${format(missing)}`,
   );
 }
 

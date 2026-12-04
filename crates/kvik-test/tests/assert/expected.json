@@ -1,0 +1,502 @@
+[
+  {
+    "name": "assert",
+    "outcome": ""
+  },
+  {
+    "name": "assert with message",
+    "outcome": "boom"
+  },
+  {
+    "name": "assertFalse",
+    "outcome": "x"
+  },
+  {
+    "name": "assertNotEquals",
+    "outcome": "Expected actual: {\n  a: 1,\n} not to be: {\n  a: 1,\n}."
+  },
+  {
+    "name": "assertNotEquals with message",
+    "outcome": "Expected actual: \"x\" not to be: \"x\": m"
+  },
+  {
+    "name": "assertNotEquals bigint",
+    "outcome": "Expected actual: 1n not to be: 1n."
+  },
+  {
+    "name": "assertExists",
+    "outcome": "Expected actual: \"null\" to not be null or undefined."
+  },
+  {
+    "name": "assertExists with message",
+    "outcome": "Expected actual: \"undefined\" to not be null or undefined: m"
+  },
+  {
+    "name": "assertInstanceOf",
+    "outcome": "Expected object to be an instance of \"Number\" but was \"Date\"."
+  },
+  {
+    "name": "assertInstanceOf same name",
+    "outcome": "Expected object to be an instance of \"A\"."
+  },
+  {
+    "name": "assertInstanceOf function",
+    "outcome": "Expected object to be an instance of \"Number\" but was not an instanced object."
+  },
+  {
+    "name": "assertInstanceOf null",
+    "outcome": "Expected object to be an instance of \"Number\" but was \"null\": m"
+  },
+  {
+    "name": "assertInstanceOf number",
+    "outcome": "Expected object to be an instance of \"Date\" but was \"number\"."
+  },
+  {
+    "name": "assertMatch",
+    "outcome": "Expected actual: \"abc\" to match: \"/x/\"."
+  },
+  {
+    "name": "assertStringIncludes",
+    "outcome": "Expected actual: \"abc\" to contain: \"x\": m"
+  },
+  {
+    "name": "assertArrayIncludes",
+    "outcome": "Expected actual: \"[\n  1,\n  2,\n]\" to include: \"[\n  3,\n]\".\nmissing: [\n  3,\n]"
+  },
+  {
+    "name": "assertArrayIncludes object",
+    "outcome": "Expected actual: \"[\n  {\n    a: 1,\n  },\n]\" to include: \"[\n  {\n    a: 2,\n  },\n]\": m\nmissing: [\n  {\n    a: 2,\n  },\n]"
+  },
+  {
+    "name": "assertArrayIncludes found",
+    "outcome": "ok"
+  },
+  {
+    "name": "assertIsError",
+    "outcome": "Expected \"error\" to be an Error object."
+  },
+  {
+    "name": "assertIsError message",
+    "outcome": "Expected error message to include /x/, but got \"abc\": m"
+  },
+  {
+    "name": "assertIsError string",
+    "outcome": "Expected error message to include \"x\", but got \"abc\"."
+  },
+  {
+    "name": "assertIsError class",
+    "outcome": "Expected error to be instance of \"TypeError\", but was \"Error\"."
+  },
+  {
+    "name": "assertIsError ansi",
+    "outcome": "ok"
+  },
+  {
+    "name": "fail",
+    "outcome": "Failed assertion."
+  },
+  {
+    "name": "fail with message",
+    "outcome": "Failed assertion: m"
+  },
+  {
+    "name": "unreachable",
+    "outcome": "Unreachable."
+  },
+  {
+    "name": "unreachable with message",
+    "outcome": "Unreachable: m"
+  },
+  {
+    "name": "number",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   1\n+   2\n"
+  },
+  {
+    "name": "message",
+    "outcome": "Values are not equal: why\n\n\n    [Diff] Actual / Expected\n\n\n-   1\n+   2\n"
+  },
+  {
+    "name": "deep",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    {\n      a: {\n        b: [\n          1,\n-         2,\n+         3,\n        ],\n      },\n    }\n"
+  },
+  {
+    "name": "missing key",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    {\n+     \"b-c\": 2,\n      a: 1,\n    }\n"
+  },
+  {
+    "name": "extra key",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    {\n      a: 1,\n-     b: 2,\n    }\n"
+  },
+  {
+    "name": "undefined key",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   {\n-     a: undefined,\n-   }\n+   {}\n"
+  },
+  {
+    "name": "array length",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    [\n      1,\n      2,\n+     3,\n    ]\n"
+  },
+  {
+    "name": "prototype",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   Point {\n+   {\n      x: 1,\n    }\n"
+  },
+  {
+    "name": "class field",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Point {\n-     x: 1,\n+     x: 2,\n    }\n"
+  },
+  {
+    "name": "symbol key",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    {\n-     Symbol(s): 1,\n+     Symbol(s): 2,\n    }\n"
+  },
+  {
+    "name": "date",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   1970-01-01T00:00:00.001Z\n+   1970-01-01T00:00:00.002Z\n"
+  },
+  {
+    "name": "typed array",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Uint8Array(2) [\n      1,\n-     2,\n+     3,\n    ]\n"
+  },
+  {
+    "name": "typed array length",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n+   Uint8Array(2) [\n-   Uint8Array(1) [\n      1,\n+     2,\n    ]\n"
+  },
+  {
+    "name": "buffer",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    ArrayBuffer {\n-     [Uint8Contents]: <01>,\n+     [Uint8Contents]: <02>,\n      byteLength: 1,\n    }\n"
+  },
+  {
+    "name": "map",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Map(1) {\n      \"k\" => {\n-       a: 1,\n+       a: 2,\n      },\n    }\n"
+  },
+  {
+    "name": "map entry",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Map(1) {\n-     \"k\" => 1,\n+     \"j\" => 1,\n    }\n"
+  },
+  {
+    "name": "map size",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   Map(1) {\n-     \"k\" => 1,\n-   }\n+   Map(0) {}\n"
+  },
+  {
+    "name": "map object key",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Map(1) {\n      {\n-       k: 1,\n+       k: 2,\n      } => 1,\n    }\n"
+  },
+  {
+    "name": "set",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Set(1) {\n-     1,\n+     2,\n    }\n"
+  },
+  {
+    "name": "set size",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n+   Set(2) {\n-   Set(1) {\n      1,\n+     2,\n    }\n"
+  },
+  {
+    "name": "weak reference",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    WeakRef {}\n"
+  },
+  {
+    "name": "regular expression",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   /a/g\n+   /b/g\n"
+  },
+  {
+    "name": "cycle",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    <ref *1> {\n-     n: 1,\n+     n: 2,\n      self: [Circular *1],\n    }\n"
+  },
+  {
+    "name": "equal",
+    "outcome": "ok"
+  },
+  {
+    "name": "long",
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\n+   y\n\n"
+  },
+  {
+    "name": "number",
+    "outcome": "Values are not strictly equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   1\n+   2\n"
+  },
+  {
+    "name": "message",
+    "outcome": "Values are not strictly equal: m\n\n\n    [Diff] Actual / Expected\n\n\n-   a\n+   b\n\n"
+  },
+  {
+    "name": "NaN",
+    "outcome": "ok"
+  },
+  {
+    "name": "same reference",
+    "outcome": "ok"
+  },
+  {
+    "name": "copy",
+    "outcome": "Values have the same structure but are not reference-equal.\n\n    {\n      a: 1,\n    }\n"
+  },
+  {
+    "name": "copy with message",
+    "outcome": "Values have the same structure but are not reference-equal: m\n\n    [\n      1,\n      2,\n    ]\n"
+  },
+  {
+    "name": "zero",
+    "outcome": "Values are not strictly equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   0\n+   -0\n"
+  },
+  {
+    "name": "throws none",
+    "outcome": "Expected function to throw."
+  },
+  {
+    "name": "throws none with message",
+    "outcome": "Expected function to throw: m"
+  },
+  {
+    "name": "throws returns the error",
+    "outcome": "ok TypeError: hi"
+  },
+  {
+    "name": "throws returns a non-error",
+    "outcome": "ok s"
+  },
+  {
+    "name": "throws wrong class",
+    "outcome": "Expected error to be instance of \"RangeError\", but was \"TypeError\"."
+  },
+  {
+    "name": "throws right class",
+    "outcome": "ok TypeError: hi"
+  },
+  {
+    "name": "throws wrong text",
+    "outcome": "Expected error message to include \"zz\", but got \"hi\"."
+  },
+  {
+    "name": "throws wrong text with message",
+    "outcome": "Expected error message to include \"zz\", but got \"hi\": m"
+  },
+  {
+    "name": "throws non-error with class",
+    "outcome": "A non-Error object was thrown."
+  },
+  {
+    "name": "rejects none",
+    "outcome": "Expected function to reject."
+  },
+  {
+    "name": "rejects sync throw",
+    "outcome": "Function throws when expected to reject."
+  },
+  {
+    "name": "rejects no promise",
+    "outcome": "Function throws when expected to reject: m"
+  },
+  {
+    "name": "rejects returns the error",
+    "outcome": "ok TypeError: t"
+  },
+  {
+    "name": "rejects wrong class",
+    "outcome": "Expected error to be instance of \"RangeError\", but was \"TypeError\"."
+  },
+  {
+    "name": "rejects non-error with class",
+    "outcome": "A non-Error object was rejected."
+  },
+  {
+    "name": "rejects right class",
+    "outcome": "ok TypeError: t"
+  },
+  {
+    "name": "rejects thenable",
+    "outcome": "ok Error: th"
+  },
+  {
+    "name": "the error itself",
+    "outcome": "ok $$true $$true"
+  },
+  {
+    "name": "a class is no assertion error",
+    "outcome": "ok false"
+  },
+  {
+    "name": "assertion error",
+    "outcome": "ok AssertionError"
+  },
+  {
+    "name": "assertion error cause",
+    "outcome": "ok c"
+  },
+  {
+    "name": "equal: NaN",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: zero",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: primitive types",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: object",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: object diff",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: null prototype",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: class",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: derived class",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: derived class and base",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: date",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: date diff",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: date NaN",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: typed array",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: typed array diff",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: typed array type",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: typed array NaN",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: buffer",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: buffer diff",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: shared buffer",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: data view",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: map",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: map diff",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: map object key",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: map object key diff",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: set",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: set diff",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: set object",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: set and map",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: weak ref",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: cycle",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: symbol key",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: symbol key diff",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: undefined key",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: array",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: array diff",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: array and object",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: regular expression",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: regular expression diff",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: URL",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: URL diff",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: search parameters",
+    "outcome": "ok true"
+  },
+  {
+    "name": "equal: error",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: function",
+    "outcome": "ok false"
+  },
+  {
+    "name": "equal: weak map",
+    "outcome": "TypeError: Cannot compare WeakMap instances"
+  },
+  {
+    "name": "equal: weak set",
+    "outcome": "TypeError: Cannot compare WeakSet instances"
+  }
+]
