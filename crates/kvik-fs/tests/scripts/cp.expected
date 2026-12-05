@@ -1,0 +1,38 @@
+sync same file: Error ERR_FS_CP_EINVAL src and dest cannot be the same ~/file | code undefined undefined undefined
+hello
+sync same dir: Error ERR_FS_CP_EINVAL src and dest cannot be the same ~/tree | code undefined undefined undefined
+sync into itself: Error ERR_FS_CP_EINVAL Cannot copy ~/tree/ to a subdirectory of self ~/tree/sub/in | code undefined undefined undefined
+sync dir to file: Error ERR_FS_CP_DIR_TO_NON_DIR Cannot overwrite non-directory ~/file with directory ~/tree | code undefined undefined undefined
+sync file to dir: Error ERR_FS_CP_NON_DIR_TO_DIR Cannot overwrite directory ~/tree with non-directory ~/file | code undefined undefined undefined
+sync dir without recursive: Error ERR_FS_EISDIR Recursive option not enabled, cannot copy a directory: ~/tree/ | code undefined undefined undefined
+sync missing: Error ENOENT ENOENT: no such file or directory, lstat '~/none' | errno,code,syscall,path -2 lstat ~/none
+created nothing: false false
+sync filter promise: TypeError ERR_INVALID_RETURN_VALUE Expected boolean to be returned from the "filter" function but got an instance of Promise. | code undefined undefined undefined
+sync filter skips: ok
+top
+sync exists with errorOnExist: SystemError ERR_FS_CP_EEXIST Target already exists: cp returned EEXIST (~/second already exists) ~/second | code,info,errno,syscall,path 17 cp ~/second info={"message":"~/second already exists","path":"~/second","syscall":"cp","errno":17,"code":"EEXIST"}
+sync keeps without force: ok
+hello
+sync copyFile same: ok
+hello
+async same file: SystemError ERR_FS_CP_EINVAL Invalid src or dest: cp returned EINVAL (src and dest cannot be the same) ~/file | code,info,errno,syscall,path 22 cp ~/file info={"message":"src and dest cannot be the same","path":"~/file","syscall":"cp","errno":22,"code":"EINVAL"}
+hello
+async same dir: SystemError ERR_FS_CP_EINVAL Invalid src or dest: cp returned EINVAL (src and dest cannot be the same) ~/tree | code,info,errno,syscall,path 22 cp ~/tree info={"message":"src and dest cannot be the same","path":"~/tree","syscall":"cp","errno":22,"code":"EINVAL"}
+async into itself: SystemError ERR_FS_CP_EINVAL Invalid src or dest: cp returned EINVAL (cannot copy ~/tree to a subdirectory of self ~/tree/sub/in) ~/tree/sub/in | code,info,errno,syscall,path 22 cp ~/tree/sub/in info={"message":"cannot copy ~/tree to a subdirectory of self ~/tree/sub/in","path":"~/tree/sub/in","syscall":"cp","errno":22,"code":"EINVAL"}
+async dir to file: SystemError ERR_FS_CP_DIR_TO_NON_DIR Cannot overwrite non-directory with directory: cp returned EISDIR (cannot overwrite non-directory ~/file with directory ~/tree) ~/file | code,info,errno,syscall,path 21 cp ~/file info={"message":"cannot overwrite non-directory ~/file with directory ~/tree","path":"~/file","syscall":"cp","errno":21,"code":"EISDIR"}
+async file to dir: SystemError ERR_FS_CP_NON_DIR_TO_DIR Cannot overwrite directory with non-directory: cp returned ENOTDIR (cannot overwrite directory ~/tree with non-directory ~/file) ~/tree | code,info,errno,syscall,path 20 cp ~/tree info={"message":"cannot overwrite directory ~/tree with non-directory ~/file","path":"~/tree","syscall":"cp","errno":20,"code":"ENOTDIR"}
+async dir without recursive: SystemError ERR_FS_EISDIR Path is a directory: cp returned EISDIR (~/tree is a directory (not copied)) ~/tree | code,info,errno,syscall,path 21 cp ~/tree info={"message":"~/tree is a directory (not copied)","path":"~/tree","syscall":"cp","errno":21,"code":"EISDIR"}
+async missing: Error ENOENT ENOENT: no such file or directory, lstat '~/none' | errno,code,syscall,path -2 lstat ~/none
+created nothing: false false
+async exists with errorOnExist: SystemError ERR_FS_CP_EEXIST Target already exists: cp returned EEXIST (~/second already exists) ~/second | code,info,errno,syscall,path 17 cp ~/second info={"message":"~/second already exists","path":"~/second","syscall":"cp","errno":17,"code":"EEXIST"}
+async tree: ok
+sub top sub/leaf
+async filter: ok
+sub sub/leaf
+callback same: SystemError ERR_FS_CP_EINVAL Invalid src or dest: cp returned EINVAL (src and dest cannot be the same) ~/file | code,info,errno,syscall,path 22 cp ~/file info={"message":"src and dest cannot be the same","path":"~/file","syscall":"cp","errno":22,"code":"EINVAL"}
+hello
+link ~/tree/top
+verbatim top
+mode 640
+times 2000000
+hello

@@ -8,7 +8,7 @@ use std::rc::Rc;
 
 use rquickjs::loader::{ImportAttributes, Loader, Resolver};
 use rquickjs::module::Declared;
-use rquickjs::{Ctx, Module};
+use rquickjs::{Ctx, Exception, Module};
 use url::Url;
 
 use crate::error::{ErrorClass, throw};
@@ -77,9 +77,7 @@ impl Modules {
             program: None,
             paths: HashMap::new(),
         };
-        for (name, bytes) in baked.0 {
-            modules.insert(name, Source::Bytecode(bytes));
-        }
+        modules.insert_baked(baked);
         modules.insert_native(native::GENERAL);
         modules
     }
@@ -170,7 +168,15 @@ impl Resolver for NameResolver {
         let modules = self.modules.borrow();
         if let Some(prefix) = modules.prefix(name) {
             let internal = name[prefix.len() + 1..].starts_with("internal/");
-            if internal && modules.prefix(base).is_none() && !base.is_empty() && !self.internal_imports {
+            let private = internal && modules.prefix(base).is_none() && !base.is_empty() && !self.internal_imports;
+            if prefix == "node" && (private || !modules.table.contains_key(name)) {
+                return Err(throw_coded(
+                    ctx,
+                    "ERR_UNKNOWN_BUILTIN_MODULE",
+                    &format!("No such built-in module: {name}"),
+                ));
+            }
+            if private {
                 return Err(throw(
                     ctx,
                     ErrorClass::TypeError,
@@ -198,12 +204,10 @@ impl Resolver for NameResolver {
         } else if let Some(builtin) = modules.node_name(name) {
             return Ok(builtin);
         } else {
-            return Err(throw(
+            return Err(throw_coded(
                 ctx,
-                ErrorClass::TypeError,
-                &format!(
-                    "cannot resolve '{name}': a module name is a built-in name or starts with './', '../', or '/'"
-                ),
+                "ERR_MODULE_NOT_FOUND",
+                &format!("Cannot find package '{}' imported from {base}", package_name(name)),
             ));
         };
 
@@ -211,7 +215,44 @@ impl Resolver for NameResolver {
         if let Some(name) = modules.paths.get(&path) {
             return Ok(name.clone());
         }
+        if modules.program.is_none() && !path.exists() {
+            let importer = if base.is_empty() {
+                String::new()
+            } else {
+                format!(" imported from {base}")
+            };
+            return Err(throw_coded(
+                ctx,
+                "ERR_MODULE_NOT_FOUND",
+                &format!("Cannot find module '{}'{importer}", path.display()),
+            ));
+        }
         Ok(path.to_string_lossy().into_owned())
+    }
+}
+
+/// The name of the package that a bare module name asks for: its first segment, or two with a scope as in `@a/b/c`.
+fn package_name(name: &str) -> &str {
+    let mut end = name.len();
+    let mut segments = name.match_indices('/').map(|(index, _)| index);
+    if name.starts_with('@') {
+        segments.next();
+    }
+    if let Some(index) = segments.next() {
+        end = index;
+    }
+    &name[..end]
+}
+
+/// Throw a new `Error` with the Node `code` and `message`.
+fn throw_coded(ctx: &Ctx<'_>, code: &str, message: &str) -> rquickjs::Error {
+    let built = Exception::from_message(ctx.clone(), message).and_then(|error| {
+        error.set("code", code)?;
+        Ok(error)
+    });
+    match built {
+        Ok(error) => ctx.throw(error.into_value()),
+        Err(error) => error,
     }
 }
 

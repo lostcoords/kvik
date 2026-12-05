@@ -1,12 +1,11 @@
 /**
  * The shared code of `node:fs` and `node:fs/promises`: the checks of the arguments, the flags, `Stats`, `Dirent`, and
- * the operations that give a promise. Each operation of this module checks its arguments with a throw, and gives a
- * promise of its work; `node:fs/promises` turns the throw into a rejection.
+ * the forms of the arguments of `read` and `write`. Each check throws the error of Node for a bad argument.
  */
 
-import type { CodedError } from "kvik:internal/errors";
-import { invalidArgType, invalidArgValue, outOfRange, systemAsync } from "kvik:internal/errors";
 import * as native from "kvik:internal/fs/native";
+import { invalidArgType, invalidArgValue, outOfRange } from "kvik:internal/node/errors";
+import { validateInteger, validateObject } from "kvik:internal/node/validators";
 import type { BufferEncoding } from "node:buffer";
 import { Buffer } from "node:buffer";
 import { fileURLToPath } from "node:url";
@@ -20,10 +19,28 @@ export type OpenMode = string | number;
 /** The permissions of a file, as a number or an octal string. */
 export type Mode = number | string;
 
+/** The bits of the mode that give the kind of a file. */
+const S_IFMT = 0o17_0000;
+
 /** The constants of the system: the flags of `open(2)`, the bits of `access(2)`, and the kinds of a file. */
 export const constants: Readonly<Record<string, number>> = Object.freeze({
   ...native.constants(),
-  S_IFMT: 0o17_0000,
+  UV_FS_O_FILEMAP: 0,
+  UV_FS_O_TEMPORARY: 0,
+  UV_FS_O_SHORT_LIVED: 0,
+  UV_FS_O_SEQUENTIAL: 0,
+  UV_FS_O_RANDOM: 0,
+  UV_FS_SYMLINK_DIR: 1,
+  UV_FS_SYMLINK_JUNCTION: 2,
+  UV_DIRENT_UNKNOWN: 0,
+  UV_DIRENT_FILE: 1,
+  UV_DIRENT_DIR: 2,
+  UV_DIRENT_LINK: 3,
+  UV_DIRENT_FIFO: 4,
+  UV_DIRENT_SOCKET: 5,
+  UV_DIRENT_CHAR: 6,
+  UV_DIRENT_BLOCK: 7,
+  S_IFMT,
   S_IFREG: 0o10_0000,
   S_IFDIR: 0o4_0000,
   S_IFCHR: 0o2_0000,
@@ -51,11 +68,6 @@ export const constants: Readonly<Record<string, number>> = Object.freeze({
   COPYFILE_FICLONE_FORCE: 4,
 });
 
-/** The value of the constant `name`. */
-function constant(name: string): number {
-  return constants[name] ?? 0;
-}
-
 /**
  * The path of `value`, as the system takes it.
  *
@@ -67,7 +79,7 @@ export function pathOf(value: unknown, name = "path"): string {
   let path: string;
   if (typeof value === "string") path = value;
   else if (value instanceof Uint8Array) path = Buffer.from(value.buffer, value.byteOffset, value.byteLength).toString();
-  else if (value instanceof URL && value.protocol === "file:") path = fileURLToPath(value);
+  else if (value instanceof URL) path = fileURLToPath(value);
   else throw invalidArgType(name, "of type string or an instance of Buffer or URL", value);
   if (path.includes("\u0000")) {
     throw invalidArgValue(name, path, "must be a string, Uint8Array, or URL without null bytes");
@@ -82,38 +94,59 @@ export function pathOf(value: unknown, name = "path"): string {
  * @returns The descriptor.
  */
 export function fdOf(value: unknown): number {
-  if (typeof value !== "number") throw invalidArgType("fd", "of type number", value);
-  if (!Number.isInteger(value) || value < 0 || value > 2_147_483_647) {
-    throw outOfRange("fd", Number.isInteger(value) ? ">= 0 && <= 2147483647" : "an integer", value);
-  }
-  return value;
+  validateInteger(value, "fd", 0, 2_147_483_647);
+  return value + 0;
 }
 
-/** The bits of `open(2)` of each flag string of Node. */
-const FLAGS: Readonly<Record<string, readonly string[]>> = {
-  r: ["O_RDONLY"],
-  rs: ["O_RDONLY", "O_SYNC"],
-  sr: ["O_RDONLY", "O_SYNC"],
-  "r+": ["O_RDWR"],
-  "rs+": ["O_RDWR", "O_SYNC"],
-  "sr+": ["O_RDWR", "O_SYNC"],
-  w: ["O_TRUNC", "O_CREAT", "O_WRONLY"],
-  wx: ["O_TRUNC", "O_CREAT", "O_WRONLY", "O_EXCL"],
-  xw: ["O_TRUNC", "O_CREAT", "O_WRONLY", "O_EXCL"],
-  "w+": ["O_TRUNC", "O_CREAT", "O_RDWR"],
-  "wx+": ["O_TRUNC", "O_CREAT", "O_RDWR", "O_EXCL"],
-  "xw+": ["O_TRUNC", "O_CREAT", "O_RDWR", "O_EXCL"],
-  a: ["O_APPEND", "O_CREAT", "O_WRONLY"],
-  ax: ["O_APPEND", "O_CREAT", "O_WRONLY", "O_EXCL"],
-  xa: ["O_APPEND", "O_CREAT", "O_WRONLY", "O_EXCL"],
-  as: ["O_APPEND", "O_CREAT", "O_WRONLY", "O_SYNC"],
-  sa: ["O_APPEND", "O_CREAT", "O_WRONLY", "O_SYNC"],
-  "a+": ["O_APPEND", "O_CREAT", "O_RDWR"],
-  "ax+": ["O_APPEND", "O_CREAT", "O_RDWR", "O_EXCL"],
-  "xa+": ["O_APPEND", "O_CREAT", "O_RDWR", "O_EXCL"],
-  "as+": ["O_APPEND", "O_CREAT", "O_RDWR", "O_SYNC"],
-  "sa+": ["O_APPEND", "O_CREAT", "O_RDWR", "O_SYNC"],
-};
+/**
+ * `value` names a file descriptor, as `readFile` and `writeFile` take one: a 32-bit integer.
+ *
+ * @param value The path or the descriptor.
+ * @returns Whether it is a descriptor.
+ */
+export function isFd(value: unknown): value is number {
+  return typeof value === "number" && (value | 0) === value;
+}
+
+/** The bits of `open(2)` of the flag strings of Node. */
+const FLAGS: Readonly<Record<string, number>> = (() => {
+  const {
+    O_RDONLY = 0,
+    O_RDWR = 0,
+    O_WRONLY = 0,
+    O_CREAT = 0,
+    O_EXCL = 0,
+    O_TRUNC = 0,
+    O_APPEND = 0,
+    O_SYNC = 0,
+  } = native.constants();
+  const write = O_TRUNC | O_CREAT | O_WRONLY;
+  const append = O_APPEND | O_CREAT | O_WRONLY;
+  return {
+    r: O_RDONLY,
+    rs: O_RDONLY | O_SYNC,
+    sr: O_RDONLY | O_SYNC,
+    "r+": O_RDWR,
+    "rs+": O_RDWR | O_SYNC,
+    "sr+": O_RDWR | O_SYNC,
+    w: write,
+    wx: write | O_EXCL,
+    xw: write | O_EXCL,
+    "w+": O_TRUNC | O_CREAT | O_RDWR,
+    "wx+": O_TRUNC | O_CREAT | O_RDWR | O_EXCL,
+    "xw+": O_TRUNC | O_CREAT | O_RDWR | O_EXCL,
+    a: append,
+    ax: append | O_EXCL,
+    xa: append | O_EXCL,
+    as: append | O_SYNC,
+    sa: append | O_SYNC,
+    "a+": O_APPEND | O_CREAT | O_RDWR,
+    "ax+": O_APPEND | O_CREAT | O_RDWR | O_EXCL,
+    "xa+": O_APPEND | O_CREAT | O_RDWR | O_EXCL,
+    "as+": O_APPEND | O_CREAT | O_RDWR | O_SYNC,
+    "sa+": O_APPEND | O_CREAT | O_RDWR | O_SYNC,
+  };
+})();
 
 /**
  * The bits of `open(2)` of `flags`.
@@ -123,45 +156,72 @@ const FLAGS: Readonly<Record<string, readonly string[]>> = {
  * @returns The bits.
  */
 export function flagsOf(flags: unknown, fallback: string): number {
-  if (flags === undefined || flags === null) flags = fallback;
-  if (typeof flags === "number") return flags;
-  const names = typeof flags === "string" ? FLAGS[flags] : undefined;
-  if (names === undefined) throw invalidArgValue("flags", flags);
-  return names.reduce((bits, name) => bits | constant(name), 0);
+  flags ??= fallback;
+  if (typeof flags === "number") {
+    validateInteger(flags, "flags", -2_147_483_648, 2_147_483_647);
+    return flags + 0;
+  }
+  const bits = typeof flags === "string" ? FLAGS[flags] : undefined;
+  if (bits === undefined) throw invalidArgValue("flags", flags);
+  return bits;
 }
 
 /**
  * The permissions of `mode`.
  *
- * @param mode A number, an octal string, or `undefined`.
- * @param fallback The permissions when `mode` is missing.
+ * @param mode A number, an octal string, or `undefined` for `fallback`.
+ * @param fallback The permissions when `mode` is missing. Without it, a missing `mode` is an error.
+ * @param name The name of the argument in an error.
  * @returns The permissions.
  */
-export function modeOf(mode: unknown, fallback: number): number {
-  if (mode === undefined || mode === null) return fallback;
+export function modeOf(mode: unknown, fallback?: number, name = "mode"): number {
+  mode ??= fallback;
   if (typeof mode === "string") {
     if (!/^[0-7]+$/.test(mode)) {
-      throw invalidArgValue("mode", mode, "must be a 32-bit unsigned integer or an octal string");
+      throw invalidArgValue(name, mode, "must be a 32-bit unsigned integer or an octal string");
     }
-    mode = Number.parseInt(mode, 8);
+    return Number.parseInt(mode, 8);
   }
-  if (typeof mode !== "number") throw invalidArgType("mode", "of type number", mode);
-  if (!Number.isInteger(mode) || mode < 0 || mode > 4_294_967_295) {
-    throw outOfRange("mode", ">= 0 && <= 4294967295", mode);
-  }
+  validateInteger(mode, name, 0, 4_294_967_295);
   return mode;
 }
 
 /**
- * The options of a call as an object: a string is the encoding.
+ * The mode of `access` and `copyFile`: the bits 0 to 7, `0` by default.
+ *
+ * @param mode The mode.
+ * @returns The bits.
+ */
+export function bitsOf(mode: unknown): number {
+  if (mode === undefined || mode === null) return 0;
+  validateInteger(mode, "mode", 0, 7);
+  return mode;
+}
+
+/**
+ * Check that `value`, the option `name`, is a boolean.
+ *
+ * @param value The value.
+ * @param name The name of the option, such as `options.recursive`.
+ */
+export function validateBoolean(value: unknown, name: string): asserts value is boolean {
+  if (typeof value !== "boolean") throw invalidArgType(name, "of type boolean", value);
+}
+
+/**
+ * The options of a call as an object: a string is the encoding, and a function or nothing is no option.
  *
  * @param options The options, an encoding, or nothing.
  * @returns The options.
  */
 export function optionsOf<T extends object>(options: unknown): T {
-  if (options === undefined || options === null) return {} as T;
-  if (typeof options === "string") return { encoding: options } as unknown as T;
-  if (typeof options !== "object") throw invalidArgType("options", "of type object", options);
+  if (options === undefined || options === null || typeof options === "function") return {} as T;
+  if (typeof options === "string") options = { encoding: options };
+  else if (typeof options !== "object") throw invalidArgType("options", "one of type string or object", options);
+  const encoding = (options as { encoding?: unknown }).encoding;
+  if (encoding && encoding !== "buffer" && !Buffer.isEncoding(encoding)) {
+    throw invalidArgValue("encoding", encoding, "is invalid encoding");
+  }
   return options as T;
 }
 
@@ -169,12 +229,25 @@ export function optionsOf<T extends object>(options: unknown): T {
  * `bytes` as a `Buffer`, or as text in `encoding`.
  *
  * @param bytes The bytes.
- * @param encoding The encoding, or `undefined` or `"buffer"` for a `Buffer`.
+ * @param encoding The encoding, or `undefined` or `null` for a `Buffer`.
  * @returns The value.
  */
-export function decoded(bytes: Uint8Array, encoding: BufferEncoding | "buffer" | null | undefined): string | Buffer {
+export function decoded(bytes: Uint8Array, encoding: BufferEncoding | null | undefined): string | Buffer {
   const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  return encoding === undefined || encoding === null || encoding === "buffer" ? buffer : buffer.toString(encoding);
+  return encoding ? buffer.toString(encoding) : buffer;
+}
+
+/**
+ * `text`, a name that the system gave, as the value of the `encoding` option of `readdir`, `readlink`, `realpath`, and
+ * `mkdtemp`: a `Buffer` for `"buffer"`, text in the encoding, or `text`.
+ *
+ * @param text The name.
+ * @param encoding The encoding.
+ * @returns The value.
+ */
+export function encoded(text: string, encoding: unknown): string | Buffer {
+  if (encoding === "buffer") return Buffer.from(text);
+  return encoding ? Buffer.from(text).toString(encoding as BufferEncoding) : text;
 }
 
 /** The data of a write: a string or the bytes of a view. */
@@ -194,135 +267,163 @@ export function bytesOf(data: unknown, encoding?: BufferEncoding | null): Uint8A
   throw invalidArgType("data", "of type string or an instance of Buffer, TypedArray, or DataView", data);
 }
 
-/** The kind of the file of `mode`. */
-function kindOf(mode: number): number {
-  return mode & constant("S_IFMT");
+/** The options of `writeFile` and `appendFile`, and what `write` does with them. */
+export interface WriteFileSettings {
+  bytes: Uint8Array;
+  flags: number;
+  mode: number;
+  flush: boolean;
+}
+
+/**
+ * The arguments of `writeFile` and `appendFile`.
+ *
+ * @param data The data.
+ * @param options The options.
+ * @param fallback The flags when the options give none.
+ * @returns The bytes, the flags, the permissions, and whether to flush.
+ */
+export function writeFileOptionsOf(data: unknown, options: unknown, fallback: string): WriteFileSettings {
+  const settings = optionsOf<{ encoding?: BufferEncoding | null; flag?: unknown; mode?: unknown; flush?: unknown }>(
+    options,
+  );
+  const flush = settings.flush ?? false;
+  validateBoolean(flush, "options.flush");
+  return {
+    bytes: bytesOf(data, settings.encoding),
+    flags: flagsOf(settings.flag, fallback),
+    mode: modeOf(settings.mode, 0o666),
+    flush,
+  };
 }
 
 /** The facts of a path, as Node gives them. Each time has its milliseconds and its `Date`. */
 export class Stats {
-  dev: number;
-  mode: number;
-  nlink: number;
-  uid: number;
-  gid: number;
-  rdev: number;
-  blksize: number;
-  ino: number;
-  size: number;
-  blocks: number;
-  atimeMs: number;
-  mtimeMs: number;
-  ctimeMs: number;
-  birthtimeMs: number;
+  dev!: number;
+  mode!: number;
+  nlink!: number;
+  uid!: number;
+  gid!: number;
+  rdev!: number;
+  blksize!: number;
+  ino!: number;
+  size!: number;
+  blocks!: number;
+  atimeMs!: number;
+  mtimeMs!: number;
+  ctimeMs!: number;
+  birthtimeMs!: number;
+  declare atime: Date;
+  declare mtime: Date;
+  declare ctime: Date;
+  declare birthtime: Date;
 
   /** The facts of `facts`, a record of the native. */
   constructor(facts: native.Facts) {
-    this.dev = facts.dev;
-    this.mode = facts.mode;
-    this.nlink = facts.nlink;
-    this.uid = facts.uid;
-    this.gid = facts.gid;
-    this.rdev = facts.rdev;
-    this.blksize = facts.blksize;
-    this.ino = facts.ino;
-    this.size = facts.size;
-    this.blocks = facts.blocks;
-    this.atimeMs = facts.atimeMs;
-    this.mtimeMs = facts.mtimeMs;
-    this.ctimeMs = facts.ctimeMs;
-    this.birthtimeMs = facts.birthtimeMs;
-  }
-
-  get atime(): Date {
-    return new Date(this.atimeMs);
-  }
-
-  get mtime(): Date {
-    return new Date(this.mtimeMs);
-  }
-
-  get ctime(): Date {
-    return new Date(this.ctimeMs);
-  }
-
-  get birthtime(): Date {
-    return new Date(this.birthtimeMs);
+    Object.assign(this, facts);
   }
 
   isFile(): boolean {
-    return kindOf(this.mode) === constant("S_IFREG");
+    return (this.mode & S_IFMT) === constants.S_IFREG;
   }
 
   isDirectory(): boolean {
-    return kindOf(this.mode) === constant("S_IFDIR");
+    return (this.mode & S_IFMT) === constants.S_IFDIR;
   }
 
   isSymbolicLink(): boolean {
-    return kindOf(this.mode) === constant("S_IFLNK");
+    return (this.mode & S_IFMT) === constants.S_IFLNK;
   }
 
   isFIFO(): boolean {
-    return kindOf(this.mode) === constant("S_IFIFO");
+    return (this.mode & S_IFMT) === constants.S_IFIFO;
   }
 
   isSocket(): boolean {
-    return kindOf(this.mode) === constant("S_IFSOCK");
+    return (this.mode & S_IFMT) === constants.S_IFSOCK;
   }
 
   isCharacterDevice(): boolean {
-    return kindOf(this.mode) === constant("S_IFCHR");
+    return (this.mode & S_IFMT) === constants.S_IFCHR;
   }
 
   isBlockDevice(): boolean {
-    return kindOf(this.mode) === constant("S_IFBLK");
+    return (this.mode & S_IFMT) === constants.S_IFBLK;
   }
+}
+
+/** Each time of `Stats`: the first read makes the `Date` of its milliseconds, and an assignment replaces it. */
+for (const name of ["atime", "mtime", "ctime", "birthtime"] as const) {
+  const define = (stats: Stats, value: Date) =>
+    Object.defineProperty(stats, name, { value, writable: true, enumerable: true, configurable: true });
+  Object.defineProperty(Stats.prototype, name, {
+    get(this: Stats) {
+      define(this, new Date(this[`${name}Ms`]));
+      return this[name];
+    },
+    set(this: Stats, value: Date) {
+      define(this, value);
+    },
+    configurable: true,
+  });
+}
+
+/**
+ * The options of `stat` and `lstat`.
+ *
+ * @param options The options.
+ * @returns The options, with `throwIfNoEntry` for a path that is missing.
+ */
+export function statOptionsOf(options: unknown): { throwIfNoEntry: boolean } {
+  const settings = (options ?? {}) as { bigint?: unknown; throwIfNoEntry?: unknown };
+  if (settings.bigint === true) throw invalidArgValue("options.bigint", true, "is not supported");
+  return { throwIfNoEntry: settings.throwIfNoEntry !== false };
 }
 
 /** The kind of a `Dirent`, a `UV_DIRENT_*` number. */
 const kind = Symbol("type");
 
 /** An entry of a directory, as Node gives it. */
-export class Dirent {
-  /** The name of the entry, or its path below the directory of a recursive `readdir`. */
-  name: string;
+export class Dirent<Name extends string | Buffer = string> {
+  /** The name of the entry. */
+  name: Name;
   /** The directory of the entry. */
   parentPath: string;
   [kind]: number;
 
   /** The entry `name` in `parentPath`, of the `UV_DIRENT_*` kind `type`. */
-  constructor(name: string, type: number, parentPath: string) {
+  constructor(name: Name, type: number, parentPath: string) {
     this.name = name;
     this.parentPath = parentPath;
     this[kind] = type;
   }
 
   isFile(): boolean {
-    return this[kind] === 1;
+    return this[kind] === constants.UV_DIRENT_FILE;
   }
 
   isDirectory(): boolean {
-    return this[kind] === 2;
+    return this[kind] === constants.UV_DIRENT_DIR;
   }
 
   isSymbolicLink(): boolean {
-    return this[kind] === 3;
+    return this[kind] === constants.UV_DIRENT_LINK;
   }
 
   isFIFO(): boolean {
-    return this[kind] === 4;
+    return this[kind] === constants.UV_DIRENT_FIFO;
   }
 
   isSocket(): boolean {
-    return this[kind] === 5;
+    return this[kind] === constants.UV_DIRENT_SOCKET;
   }
 
   isCharacterDevice(): boolean {
-    return this[kind] === 6;
+    return this[kind] === constants.UV_DIRENT_CHAR;
   }
 
   isBlockDevice(): boolean {
-    return this[kind] === 7;
+    return this[kind] === constants.UV_DIRENT_BLOCK;
   }
 }
 
@@ -334,99 +435,38 @@ export interface ReaddirOptions {
 }
 
 /** An entry of `readdir`: a name, its bytes, or a `Dirent`. */
-export type ReaddirEntry = string | Buffer | Dirent;
-
-/** The parts of a path, joined with `/`. */
-function joined(folder: string, name: string): string {
-  return folder.endsWith("/") ? `${folder}${name}` : `${folder}/${name}`;
-}
+export type ReaddirEntry = string | Buffer | Dirent<string | Buffer>;
 
 /**
- * The entries of `readdir` from the entries of each directory that `read` gives. A recursive read goes through each
- * directory in breadth-first order, as Node does.
+ * The options of `readdir`.
+ *
+ * @param options The options, or an encoding.
+ * @returns The options.
  */
-function* entriesOf(
-  path: string,
-  options: ReaddirOptions,
-  read: (folder: string) => native.Entry[],
-): Generator<ReaddirEntry, void> {
-  const queue: [string, string][] = [[path, ""]];
-  for (let next = queue.shift(); next !== undefined; next = queue.shift()) {
-    const folder = next[0];
-    const below = next[1];
-    for (const entry of read(folder)) {
-      const name = below === "" ? entry.name : `${below}/${entry.name}`;
-      if (options.recursive === true && entry.kind === 2) queue.push([joined(folder, entry.name), name]);
-      if (options.withFileTypes === true) yield new Dirent(entry.name, entry.kind, folder);
-      else yield options.encoding === "buffer" ? Buffer.from(name) : name;
-    }
+export function readdirOptionsOf(options: unknown): ReaddirOptions {
+  const settings = optionsOf<ReaddirOptions>(options);
+  if (settings.recursive !== undefined && settings.recursive !== null) {
+    validateBoolean(settings.recursive, "options.recursive");
   }
+  return settings;
 }
 
 /**
- * The entries of the directory at `path`.
- *
- * @param path The path.
- * @param options The options.
- * @returns The entries.
- */
-export function readdirSync(path: string, options: ReaddirOptions): ReaddirEntry[] {
-  return [...entriesOf(path, options, native.readdir)];
-}
-
-/**
- * The entries of the directory at `path`, as `readdirSync` gives them.
- *
- * @param path The path.
- * @param options The options.
- * @returns The promise of the entries.
- */
-export async function readdirAsync(path: string, options: ReaddirOptions): Promise<ReaddirEntry[]> {
-  const read = new Map<string, native.Entry[]>();
-  const pending = [path];
-  for (let folder = pending.shift(); folder !== undefined; folder = pending.shift()) {
-    const entries = await systemAsync(native.readdirAsync(folder));
-    read.set(folder, entries);
-    if (options.recursive === true) {
-      for (const entry of entries) if (entry.kind === 2) pending.push(joined(folder, entry.name));
-    }
-  }
-  return [...entriesOf(path, options, (folder) => read.get(folder) ?? [])];
-}
-
-/** The class of an error of Node that wraps a failure of the system, such as `ERR_FS_EISDIR`. */
-class SystemError extends Error {}
-Object.defineProperty(SystemError.prototype, "name", { value: "SystemError", writable: true, configurable: true });
-
-/**
- * `value` names a file descriptor: an integer in the range of an `int32`, as Node checks it.
- *
- * @param value The path or the descriptor.
- * @returns Whether it is a descriptor.
- */
-export function isFd(value: unknown): value is number {
-  return typeof value === "number" && Number.isInteger(value) && value >= -2_147_483_648 && value <= 2_147_483_647;
-}
-
-/**
- * The `SystemError` of Node with the code `ERR_FS_EISDIR`, which `rm` throws for a directory without `recursive`.
+ * The entries of `readdir` from the entries of the native.
  *
  * @param path The path of the directory.
- * @returns The error.
+ * @param settings The options.
+ * @param entries The entries of the native, with the directories below when `recursive`.
+ * @returns The names, the bytes of the names, or the `Dirent`s.
  */
-export function directoryError(path: string): CodedError {
-  const error = new SystemError(`Path is a directory: rm returned EISDIR (is a directory) ${path}`) as CodedError & {
-    info: object;
-    errno: number;
-    syscall: string;
-    path: string;
-  };
-  error.code = "ERR_FS_EISDIR";
-  error.info = { code: "EISDIR", message: "is a directory", path, syscall: "rm", errno: 21 };
-  error.errno = 21;
-  error.syscall = "rm";
-  error.path = path;
-  return error;
+export function readdirResult(path: string, settings: ReaddirOptions, entries: native.Entry[]): ReaddirEntry[] {
+  return entries.map((entry) => {
+    if (settings.withFileTypes) {
+      return new Dirent(encoded(entry.name, settings.encoding), entry.kind, entry.parentPath);
+    }
+    const below = entry.parentPath.slice(path.length).replace(/^\/+/, "");
+    return encoded(below === "" ? entry.name : `${below}/${entry.name}`, settings.encoding);
+  });
 }
 
 /** The options of `rm`. */
@@ -435,50 +475,204 @@ export interface RmOptions {
   recursive?: boolean;
 }
 
-/** The options of `cp`. */
-export interface CopyOptions {
-  /** Replace a file that exists. The default is `true`. */
-  force?: boolean;
-  /** Fail when a file exists, without `force`. */
-  errorOnExist?: boolean;
-  /** Copy a directory and its entries. */
-  recursive?: boolean;
-  /** Keep the times of each file. */
-  preserveTimestamps?: boolean;
-  /** Copy only the paths that `filter` accepts. */
-  filter?: (source: string, destination: string) => boolean | Promise<boolean>;
+/**
+ * The options of `rm`.
+ *
+ * @param options The options.
+ * @returns Whether to remove a directory, and whether a missing path is no failure.
+ */
+export function rmOptionsOf(options: unknown): { recursive: boolean; force: boolean } {
+  if (options === undefined) return { recursive: false, force: false };
+  validateObject(options, "options");
+  const settings = { recursive: false, force: false, retryDelay: 100, maxRetries: 0, ...options };
+  validateBoolean(settings.force, "options.force");
+  validateBoolean(settings.recursive, "options.recursive");
+  validateInteger(settings.retryDelay, "options.retryDelay", 0, 2_147_483_647);
+  validateInteger(settings.maxRetries, "options.maxRetries", 0, 4_294_967_295);
+  return settings;
 }
 
 /**
- * The `SystemError` of Node of `cp` with `code` and `message`.
+ * Check the options of `rmdir`, which has none that it supports.
  *
- * @param code The code, such as `ERR_FS_EISDIR`.
- * @param message The text.
- * @returns The error.
+ * @param options The options.
  */
-export function copyError(code: string, message: string): CodedError {
-  const error = new SystemError(message) as CodedError;
-  error.code = code;
-  return error;
+export function validateRmdirOptions(options: unknown): void {
+  if ((options as { recursive?: unknown } | undefined)?.recursive !== undefined) {
+    throw invalidArgValue("options.recursive", (options as { recursive: unknown }).recursive, "is no longer supported");
+  }
+  if (options !== undefined) validateObject(options, "options");
 }
 
-/** The access bits of `access`, `F_OK` by default. */
-export function accessMode(mode: unknown): number {
-  return mode === undefined ? constant("F_OK") : modeOf(mode, 0);
+/** The options of `mkdir`. */
+export interface MkdirOptions {
+  recursive?: boolean;
+  mode?: Mode;
 }
 
-/** The seconds of a time of `utimes`: a number of seconds, a numeric string, or a `Date`. */
-export function secondsOf(time: unknown, name: string): number {
-  if (time instanceof Date) return time.getTime() / 1000;
-  if (typeof time === "number") return time;
+/**
+ * The options of `mkdir`: a number or a string is the permissions.
+ *
+ * @param options The options, or the permissions.
+ * @returns Whether to create the parents, and the permissions.
+ */
+export function mkdirOptionsOf(options: unknown): { recursive: boolean; mode: number } {
+  const settings = (
+    typeof options === "number" || typeof options === "string" ? { mode: options } : (options ?? {})
+  ) as MkdirOptions;
+  const recursive = settings.recursive === undefined ? false : settings.recursive;
+  validateBoolean(recursive, "options.recursive");
+  return { recursive, mode: modeOf(settings.mode, 0o777, "options.mode") };
+}
+
+/**
+ * The type of a symbolic link: it names the kind of the target on Windows, and makes no difference here.
+ *
+ * @param type The type.
+ */
+export function validateSymlinkType(type: unknown): void {
+  if (type !== undefined && type !== null && type !== "dir" && type !== "file" && type !== "junction") {
+    throw invalidArgValue("type", type, "must be one of: 'dir', 'file', 'junction', null, undefined");
+  }
+}
+
+/**
+ * The length of `truncate` and `ftruncate`: a negative length is 0.
+ *
+ * @param length The length.
+ * @returns The length.
+ */
+export function lengthOf(length: unknown = 0): number {
+  validateInteger(length, "len");
+  return Math.max(0, length);
+}
+
+/**
+ * The id of a user or a group of `chown`: `-1` leaves it as it is.
+ *
+ * @param id The id.
+ * @param name `uid` or `gid`.
+ * @returns The id.
+ */
+export function ownerOf(id: unknown, name: string): number {
+  validateInteger(id, name, -1, 4_294_967_295);
+  return id;
+}
+
+/**
+ * The seconds of a time of `utimes`: a number of seconds, a numeric string, or a `Date`. A negative number is now.
+ *
+ * @param time The time.
+ * @param name The name of the argument.
+ * @returns The seconds since the epoch.
+ */
+export function secondsOf(time: unknown, name = "time"): number {
   if (typeof time === "string" && time.trim() !== "" && Number.isFinite(Number(time))) return Number(time);
-  throw invalidArgType(name, "of type number or an instance of Date", time);
+  if (typeof time === "number" && Number.isFinite(time)) return time < 0 ? Date.now() / 1000 : time;
+  if (time instanceof Date) return time.getTime() / 1000;
+  throw invalidArgType(name, "an instance of Date or an Time in seconds", time);
 }
 
-/** The position of a read or a write: `null` for the current position. */
-export function positionOf(position: unknown): number | null {
+/**
+ * The position of a read or a write: `null` for the current position.
+ *
+ * @param position The position, a number or a bigint, or `undefined` or `null`.
+ * @param length The count of bytes that the call moves.
+ * @returns The position.
+ */
+export function positionOf(position: unknown, length: number): number | null {
   if (position === undefined || position === null) return null;
-  if (typeof position === "bigint") position = Number(position);
-  if (typeof position !== "number") throw invalidArgType("position", "of type number or bigint", position);
+  if (typeof position === "bigint") {
+    const max = 2n ** 63n - 1n - BigInt(length);
+    if (position < -1n || position > max) throw outOfRange("position", `>= -1 && <= ${max}`, position);
+    return position < 0n ? null : Number(position);
+  }
+  if (typeof position !== "number") throw invalidArgType("position", "of type bigint or integer", position);
+  validateInteger(position, "position", -1);
   return position < 0 ? null : position;
+}
+
+/** What a `read` does: into `buffer` from `offset`, at most `length` bytes, at `position`. */
+export interface ReadPlan {
+  buffer: ArrayBufferView;
+  offset: number;
+  length: number;
+  position: number | null;
+}
+
+/**
+ * The arguments of `read` and `readSync` after the file descriptor, in each form of Node: `(buffer, offset, length,
+ * position)`, `(buffer, options)`, `(buffer)`, and for `read` also `(options)` and nothing, which read into a new buffer
+ * of 16 KiB. The checks run before the read, so no call asks for more bytes than the buffer holds.
+ *
+ * @param args The arguments, without the callback.
+ * @returns The plan of the read.
+ */
+export function readPlanOf(args: unknown[]): ReadPlan {
+  let buffer = args[0];
+  let settings: { buffer?: unknown; offset?: unknown; length?: unknown; position?: unknown } = {
+    offset: args[1],
+    length: args[2],
+    position: args[3],
+  };
+  const named = args.length <= 2 || typeof args[1] === "object";
+  if (named) {
+    let given = args[1];
+    if (args.length <= 1 && !ArrayBuffer.isView(buffer)) [buffer, given] = [undefined, buffer];
+    if (given !== undefined && given !== null) validateObject(given, "options");
+    settings = given ?? {};
+    buffer ??= settings.buffer ?? Buffer.alloc(16_384);
+  }
+  if (!ArrayBuffer.isView(buffer)) {
+    throw invalidArgType("buffer", "an instance of Buffer, TypedArray, or DataView", buffer);
+  }
+  const offset = settings.offset ?? 0;
+  validateInteger(offset, "offset", 0);
+  const length = ((named ? (settings.length ?? buffer.byteLength - offset) : settings.length) as number) | 0;
+  const position = positionOf(settings.position, length);
+  if (length !== 0) {
+    if (buffer.byteLength === 0) throw invalidArgValue("buffer", buffer, "is empty and cannot be written");
+    if (length < 0) throw outOfRange("length", ">= 0", length);
+    if (offset + length > buffer.byteLength) throw outOfRange("length", `<= ${buffer.byteLength - offset}`, length);
+  }
+  return { buffer, offset, length, position };
+}
+
+/** What a `write` does: the bytes to write, at `position`. */
+export interface WritePlan {
+  bytes: Uint8Array;
+  position: number | null;
+}
+
+/**
+ * The arguments of `write` and `writeSync` after the file descriptor, in each form of Node: `(buffer, offset, length,
+ * position)`, `(buffer, options)`, and `(string, position, encoding)`.
+ *
+ * @param args The data, then its arguments, without the callback.
+ * @returns The plan of the write.
+ */
+export function writePlanOf(args: unknown[]): WritePlan {
+  const [data, first, second, third] = args;
+  if (typeof data === "string") {
+    const encoding = Buffer.isEncoding(second) ? second : "utf8";
+    if (encoding === "hex" && data.length % 2 !== 0) {
+      throw invalidArgValue("encoding", second, `is invalid for data of length ${data.length}`);
+    }
+    return { bytes: Buffer.from(data, encoding), position: typeof first === "number" && first >= 0 ? first : null };
+  }
+  if (!ArrayBuffer.isView(data)) {
+    throw invalidArgType("buffer", "of type string or an instance of Buffer, TypedArray, or DataView", data);
+  }
+  const settings = (
+    typeof first === "object" && first !== null ? first : { offset: first, length: second, position: third }
+  ) as { offset?: unknown; length?: unknown; position?: unknown };
+  const offset = settings.offset ?? 0;
+  validateInteger(offset, "offset", 0);
+  const length = typeof settings.length === "number" ? settings.length : data.byteLength - offset;
+  if (offset > data.byteLength) throw outOfRange("offset", `<= ${data.byteLength}`, offset);
+  if (length > data.byteLength - offset) throw outOfRange("length", `<= ${data.byteLength - offset}`, length);
+  if (length < 0) throw outOfRange("length", ">= 0", length);
+  validateInteger(length, "length", 0, 2_147_483_647);
+  const position = typeof settings.position === "number" && settings.position >= 0 ? settings.position : null;
+  return { bytes: new Uint8Array(data.buffer, data.byteOffset + offset, length), position };
 }

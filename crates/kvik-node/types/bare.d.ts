@@ -1,0 +1,21 @@
+/** The bare names of the modules of Node: `import path from "path"` is `import path from "node:path"`. */
+
+declare module "buffer" {
+  export * from "node:buffer";
+  export { default } from "node:buffer";
+}
+
+declare module "path" {
+  export * from "node:path";
+  export { default } from "node:path";
+}
+
+declare module "path/posix" {
+  export * from "node:path/posix";
+  export { default } from "node:path/posix";
+}
+
+declare module "url" {
+  export * from "node:url";
+  export { default } from "node:url";
+}

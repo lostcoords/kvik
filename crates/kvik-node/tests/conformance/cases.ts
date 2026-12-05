@@ -3,11 +3,19 @@
  * each case to `expected.json`, and `tests/conformance.rs` compares kvik with it. A case runs a function and gives a
  * value or a thrown error, both as text.
  */
+import bufferModule, * as bufferNamespace from "node:buffer";
 import { Buffer, constants, isAscii, isUtf8, kMaxLength } from "node:buffer";
 import path, { type FormatInputPathObject } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 type Case = [name: string, run: () => unknown];
+
+/** The `inspect` of the runtime under test: `util.inspect` for `generate.ts`, and the `inspect` of kvik for the test. */
+export const hooks: { inspect: (value: unknown) => string } = {
+  inspect: () => {
+    throw new Error("Set hooks.inspect before the cases run.");
+  },
+};
 
 /**
  * The text of a value in a case: bytes in hex with their class, numbers that JSON cannot write, and an error with its
@@ -69,10 +77,17 @@ function over<T>(name: string, inputs: readonly T[], run: (input: T) => unknown)
 const cases: Case[] = [];
 
 const texts = ["", "a", "hello", "héllo wörld", "€", "😀", "a😀b", "\ud800", "x\udc00", "a\u0000b", "\ufeffbom", "日本語"];
-const encodings = [
-  "utf8", "utf-8", "UTF8", "Utf-8", "ucs2", "ucs-2", "utf16le", "UTF-16LE", "latin1", "binary", "ascii",
-  "base64", "base64url", "hex",
-];
+const encodings = ["utf8", "utf16le", "latin1", "ascii", "base64", "base64url", "hex"];
+const aliases = ["utf-8", "UTF8", "Utf-8", "ucs2", "ucs-2", "UCS2", "UTF-16LE", "binary", "BINARY", "Hex", "BASE64"];
+
+cases.push(
+  ...over("encoding alias", aliases, (alias) => {
+    const text = "héllo €😀";
+    const bytes = Buffer.from(text, alias as BufferEncoding);
+    const raw = Buffer.from([0xe9, 0x41, 0xff, 0x80]);
+    return [bytes, bytes.toString(alias as BufferEncoding), Buffer.byteLength(text, alias as BufferEncoding), raw.toString(alias as BufferEncoding)];
+  }),
+);
 
 for (const encoding of encodings) {
   cases.push(
@@ -231,6 +246,14 @@ cases.push(
   ...over("concat error", [5, [1], ["a"], [Buffer.from("a"), null], undefined, null, "ab", {}], (list) =>
     Buffer.concat(list as Buffer[]),
   ),
+  ...over(
+    "concat edge",
+    [
+      [[], -1], [[], 5], [[], "x"], [[], undefined], [[Buffer.from("a")], -1], [[1], -1], [[1], 2], [[Buffer.from("ab"), 1], 2],
+      [[Buffer.from("ab"), 1], undefined], [[Buffer.from("ab")], 0], [[Buffer.from("ab")], 5]
+    ] as unknown[][],
+    (args) => Buffer.concat(args[0] as Buffer[], args[1] as number),
+  ),
   ...over("concat length error", [-1, 1.5, "2", null, Number.NaN, 2 ** 53], (length) =>
     Buffer.concat([Buffer.from("ab")], length as number),
   ),
@@ -242,7 +265,7 @@ cases.push(
   ),
   ...over(
     "isEncoding",
-    [...encodings, "", "x", "utf9", "UCS-2", "Hex", null, undefined, 5, "base64 ", "latin-1"],
+    [...encodings, ...aliases, "utf-16le", "", "x", "utf9", "UCS-2", null, undefined, 5, "base64 ", "latin-1"],
     (value) => Buffer.isEncoding(value as string),
   ),
   ...over(
@@ -592,6 +615,104 @@ cases.push(
     return "no error";
   }],
   ["constants", () => [constants.MAX_LENGTH === kMaxLength, Object.keys(constants), Object.isFrozen(constants) || "not frozen", kMaxLength > 2 ** 30]],
+);
+
+const sliceCalls: unknown[][] = [
+  [], [0], [1], [1, 4], [4, 1], [0, 100], [-1], [0, -1], [1.5, 3.5], ["1", "3"], [Number.NaN, 3], [undefined, 3], [100], [13],
+  [13, 14], [14, 14], [100, 5], [100, 200], [Number.POSITIVE_INFINITY], [0, Number.POSITIVE_INFINITY], [Number.NEGATIVE_INFINITY, 3],
+];
+const methodTexts: Record<string, string> = {
+  utf8: "é€😀", ucs2: "é€😀", latin1: "éa€", ascii: "éab", hex: "6162636g", base64: "YWJjZA==", base64url: "YWJj-_8",
+};
+const writeCalls2: unknown[][] = [
+  [], [0], [3], [7], [8], [9], [20], [-1], [1.5], ["1"], [0, 0], [0, 1], [0, 3], [0, 4], [0, 99], [5, 99], [7, 3], [0, -1],
+  [undefined, 2], [null, null], [3, undefined],
+];
+for (const prefix of Object.keys(methodTexts)) {
+  cases.push(
+    [`${prefix}Slice`, () => sliceCalls.map((args) => {
+      try {
+        return plain((Buffer.from("héllo wörld") as unknown as Record<string, (...values: unknown[]) => unknown>)[`${prefix}Slice`]?.(...args));
+      } catch (error) {
+        return plain(error);
+      }
+    })],
+    [`${prefix}Write`, () => writeCalls2.map((args) => {
+      const target = Buffer.alloc(8, "-");
+      try {
+        const count = (target as unknown as Record<string, (...values: unknown[]) => unknown>)[`${prefix}Write`]?.(methodTexts[prefix], ...args);
+        return plain([count, target]);
+      } catch (error) {
+        return plain(error);
+      }
+    })],
+    [`${prefix}Write error`, () => [undefined, null, 5, {}].map((value) => {
+      try {
+        return plain((Buffer.alloc(4) as unknown as Record<string, (...values: unknown[]) => unknown>)[`${prefix}Write`]?.(value));
+      } catch (error) {
+        return plain(error);
+      }
+    })],
+  );
+}
+
+const inspectMax = bufferModule.INSPECT_MAX_BYTES;
+cases.push(
+  ["parent and offset", () => {
+    const bytes = Buffer.from("abcdef");
+    const slice = bytes.subarray(2);
+    const descriptor = Object.getOwnPropertyDescriptor(Buffer.prototype, "parent");
+    return [
+      bytes.parent === bytes.buffer, bytes.offset === bytes.byteOffset, slice.parent === bytes.buffer, slice.offset - bytes.offset,
+      Buffer.prototype.parent, Buffer.prototype.offset, descriptor?.enumerable, descriptor?.configurable, descriptor?.set,
+    ];
+  }],
+  ["inspect of a buffer", () => [
+    Buffer.from("héllo"), Buffer.alloc(0), Buffer.from("a"), Buffer.alloc(50, 1), Buffer.alloc(51, 1), Buffer.alloc(60, 2),
+    Buffer.from("abcdef").subarray(1, 3), [Buffer.from("a"), Buffer.from("bc")], { b: Buffer.from("héllo") }, { a: { b: [Buffer.from("xyz")] } },
+    new Map([[1, Buffer.from("v")]]),
+  ].map((value) => hooks.inspect(value))],
+  ["inspect of a buffer method", () => {
+    const bytes = Buffer.from("héllo");
+    const custom = (bytes as unknown as Record<symbol, () => string>)[Symbol.for("nodejs.util.inspect.custom")];
+    return [bytes.inspect(), custom?.call(bytes), Buffer.prototype.inspect === custom, bytes.inspect.length];
+  }],
+  ["INSPECT_MAX_BYTES", () => {
+    const results: unknown[] = [inspectMax, bufferNamespace.INSPECT_MAX_BYTES, bufferModule.INSPECT_MAX_BYTES];
+    try {
+      for (const limit of [0, 1, 3, 4]) {
+        bufferModule.INSPECT_MAX_BYTES = limit;
+        results.push(hooks.inspect(Buffer.from("abcd")), Buffer.from("abcd").inspect());
+      }
+      for (const bad of [-1, "3", Number.NaN, null]) {
+        try {
+          bufferModule.INSPECT_MAX_BYTES = bad as number;
+        } catch (error) {
+          results.push(plain(error));
+        }
+      }
+    } finally {
+      bufferModule.INSPECT_MAX_BYTES = inspectMax;
+    }
+    return results;
+  }],
+);
+
+/** The names that kvik has no module for: they are left out of the comparison of the exports. */
+const notImplemented = new Set(["Blob", "File", "resolveObjectURL", "transcode"]);
+
+cases.push(
+  ["surface of Buffer", () => Object.getOwnPropertyNames(Buffer).sort()],
+  ["surface of Buffer.prototype", () => Object.getOwnPropertyNames(Buffer.prototype).sort().map((name) => {
+    const descriptor = Object.getOwnPropertyDescriptor(Buffer.prototype, name);
+    const shape = typeof descriptor?.value === "function" ? descriptor.value.length : typeof descriptor?.get;
+    return [name, shape, descriptor?.enumerable, descriptor?.configurable, descriptor?.writable];
+  })],
+  ["surface of the module", () => [
+    Object.keys(bufferNamespace).filter((name) => !notImplemented.has(name)).sort(),
+    Object.keys(bufferModule).filter((name) => !notImplemented.has(name)).sort(),
+    Object.getOwnPropertyDescriptor(bufferModule, "INSPECT_MAX_BYTES")?.enumerable,
+  ]],
 );
 
 /** A generator of the same numbers in each runtime: the linear congruential generator of Numerical Recipes. */

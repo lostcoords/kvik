@@ -1,7 +1,12 @@
 /** The errors of Node: an error with a `code` and the message of Node. */
 
+/** A line of a stack for a frame in a built-in helper, such as `    at coded (kvik:internal/node/errors:15:27)`. */
+const INTERNAL_FRAME = /^\s+at .*kvik:internal\//;
+
 /**
- * An error of `Class` with the `code` of Node, for the errors that one module raises.
+ * An error of `Class` with the `code` of Node, for the errors that one module raises. The stack drops the leading
+ * frames of the built-in helpers that built the error, so its first frame is the public function, as with
+ * `hideStackFrames` of Node.
  *
  * @param Class The class of the error.
  * @param code The code, such as `ERR_OUT_OF_RANGE`.
@@ -14,6 +19,12 @@ export function coded<T extends Error>(
 ): T & { code: string } {
   const error = new Class(message) as T & { code: string };
   error.code = code;
+  const lines = (error.stack ?? "").split("\n");
+  const hidden = lines.findIndex((line) => !INTERNAL_FRAME.test(line));
+  if (hidden > 0) {
+    const stack = lines.slice(hidden).join("\n");
+    Object.defineProperty(error, "stack", { value: stack, writable: true, enumerable: false, configurable: true });
+  }
   return error;
 }
 

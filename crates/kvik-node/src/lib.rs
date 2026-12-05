@@ -1,23 +1,24 @@
-//! The modules of Node that need no system call: `node:buffer`, `node:path`, and `node:url`, and the globals `Buffer`
-//! and `global`. A host adds them to a runtime with [`install`].
+//! The modules of Node that need no file, network, or process: `node:buffer`, `node:path` with `node:path/posix`, and
+//! `node:url`, their bare names, and the globals `Buffer` and `global`. They read only the working folder, for
+//! `path.resolve`. A host adds them to a runtime with [`install`].
 
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }
-mod process;
+mod system;
 
 use kvik_core::{Error, Extension, Runtime};
 
 /// The name of the native module of the modules of Node.
 pub const NATIVE: &str = "kvik:internal/node/native";
 
-/// The modules of Node that need no system call. They build on the web globals.
+/// The modules of Node that need no file, network, or process. They build on the web globals.
 const EXTENSION: Extension = Extension {
     name: "node",
     dependencies: &["web"],
     modules: baked::MODULES,
     native: NATIVE,
-    groups: &[process::add],
+    groups: &[system::add],
     globals: Some("kvik:internal/node/globals"),
 };
 

@@ -34,15 +34,16 @@ async fn each_module_has_a_default_export_and_named_exports() {
         r#"
         import buffer, { Buffer } from "node:buffer";
         import path, { join, posix } from "node:path";
+        import posixPath from "node:path/posix";
         import url, { fileURLToPath } from "node:url";
         globalThis.result = JSON.stringify([
-          buffer.Buffer === Buffer, path.join === join, path.posix === path, posix === path,
+          buffer.Buffer === Buffer, path.join === join, path.posix === path, posix === path, posixPath === path,
           url.fileURLToPath === fileURLToPath, url.URL === URL, url.URLSearchParams === URLSearchParams,
         ]);
         "#,
     )
     .await;
-    assert_eq!(result, "[true,true,true,true,true,true,true]");
+    assert_eq!(result, "[true,true,true,true,true,true,true,true]");
 }
 
 #[tokio::test(flavor = "local")]
@@ -54,11 +55,12 @@ async fn a_bare_name_is_the_module_of_node() {
         import path from "path";
         import { fileURLToPath } from "url";
         import { join } from "path";
-        globalThis.result = [Buffer.from("a").toString("hex"), path.join("a", "b"), fileURLToPath("file:///x"), join("c", "d")].join(" ");
+        import { basename } from "path/posix";
+        globalThis.result = [Buffer.from("a").toString("hex"), path.join("a", "b"), fileURLToPath("file:///x"), join("c", "d"), basename("/e/f")].join(" ");
         "#,
     )
     .await;
-    assert_eq!(result, "61 a/b /x c/d");
+    assert_eq!(result, "61 a/b /x c/d f");
 }
 
 #[tokio::test(flavor = "local")]
@@ -77,11 +79,12 @@ async fn the_install_adds_the_buffer_and_global_globals() {
         "kvik-node-globals",
         r#"
         import { Buffer } from "node:buffer";
-        globalThis.result = [globalThis.Buffer === Buffer, global === globalThis, Object.keys(globalThis).includes("Buffer")].join(" ");
+        const keys = Object.keys(globalThis);
+        globalThis.result = [globalThis.Buffer === Buffer, global === globalThis, keys.includes("Buffer"), keys.includes("global")].join(" ");
         "#,
     )
     .await;
-    assert_eq!(after, "true true false");
+    assert_eq!(after, "true true false true");
 }
 
 #[tokio::test(flavor = "local")]
@@ -101,90 +104,19 @@ async fn resolve_starts_in_the_working_folder_of_the_process() {
 }
 
 #[tokio::test(flavor = "local")]
-async fn a_slice_shares_the_memory_of_its_buffer() {
+async fn the_stack_of_an_error_of_node_starts_in_the_public_function() {
     let result = run(
-        "kvik-node-slice",
+        "kvik-node-stack",
         r#"
-        import { Buffer } from "node:buffer";
-        const bytes = Buffer.from("abcdef");
-        const slice = bytes.slice(1, 4);
-        const sub = bytes.subarray(-2);
-        slice[0] = 0x58;
-        sub[1] = 0x59;
-        globalThis.result = [bytes.toString(), slice.toString(), sub.toString(), Buffer.isBuffer(slice), Buffer.isBuffer(sub), Buffer.isBuffer(bytes.map((byte) => byte))].join(" ");
-        "#,
-    )
-    .await;
-    assert_eq!(result, "aXcdeY Xcd eY true true true");
-}
-
-#[tokio::test(flavor = "local")]
-async fn text_encodings_follow_node_for_malformed_input() {
-    let result = run(
-        "kvik-node-encodings",
-        r#"
-        import { Buffer } from "node:buffer";
-        const hex = (text, encoding) => Buffer.from(text, encoding).toString("hex");
-        globalThis.result = JSON.stringify({
-          oddHex: hex("abc", "hex"),
-          badHex: hex("abzz", "hex"),
-          firstBadHex: hex("zzab", "hex"),
-          urlSafe: hex("-_-_", "base64"),
-          standard: hex("+/+/", "base64url"),
-          paddingEnds: hex("YQ==YQ==", "base64"),
-          skipped: hex("YW$ Jj\n", "base64"),
-          missingPadding: hex("YWJ", "base64"),
-          lowByte: hex("ŁłŃń", "base64"),
-          utf16: hex("a€😀", "utf16le"),
-          oddUtf16: Buffer.from([0x61, 0x00, 0x62]).toString("utf16le"),
-          lone: hex("\ud800", "utf8"),
-          bom: Buffer.from("﻿a").toString().length,
-          latin1: hex("é€", "latin1"),
-          ascii: Buffer.from([0xe9, 0x41]).toString("ascii"),
-          base64url: Buffer.from([0xfb, 0xff]).toString("base64url"),
-          base64: Buffer.from([0xfb, 0xff]).toString("base64"),
-          length: [Buffer.byteLength("aGVsbG8=", "base64"), Buffer.byteLength("€"), Buffer.byteLength("€", "ucs2")],
-        });
-        "#,
-    )
-    .await;
-    assert_eq!(
-        result,
-        r#"{"oddHex":"ab","badHex":"ab","firstBadHex":"","urlSafe":"fbffbf","standard":"fbffbf","paddingEnds":"61","skipped":"616263","missingPadding":"6162","lowByte":"001083","utf16":"6100ac203dd800de","oddUtf16":"a","lone":"efbfbd","bom":2,"latin1":"e9ac","ascii":"iA","base64url":"-_8","base64":"+/8=","length":[5,3,2]}"#
-    );
-}
-
-#[tokio::test(flavor = "local")]
-async fn an_error_has_the_code_and_the_message_of_node() {
-    let result = run(
-        "kvik-node-errors",
-        r#"
-        import { Buffer } from "node:buffer";
         import path from "node:path";
-        const caught = (run) => {
-          try { run(); } catch (error) { return `${error.name} ${error.code}: ${error.message}`; }
-          return "no error";
-        };
-        globalThis.result = [
-          caught(() => Buffer.alloc(4).readUInt16LE(3)),
-          caught(() => Buffer.alloc(4).writeUInt8(256)),
-          caught(() => Buffer.alloc(4).readUInt8("1")),
-          caught(() => Buffer.from("a").toString("utf9")),
-          caught(() => Buffer.from(5)),
-          caught(() => path.join("a", 1)),
-        ].join("\n");
+        const frames = [];
+        try { path.join("a", 1); } catch (error) { frames.push(error.stack); }
+        try { path.basename("a", 1); } catch (error) { frames.push(error.stack); }
+        globalThis.result = frames.map((stack) => `${/kvik:internal/.test(stack)} ${stack.trim().split("\n")[0].trim().split(" ")[1]}`).join("\n");
         "#,
     )
     .await;
-    assert_eq!(
-        result,
-        "RangeError ERR_OUT_OF_RANGE: The value of \"offset\" is out of range. It must be >= 0 and <= 2. Received 3\n\
-         RangeError ERR_OUT_OF_RANGE: The value of \"value\" is out of range. It must be >= 0 and <= 255. Received 256\n\
-         TypeError ERR_INVALID_ARG_TYPE: The \"offset\" argument must be of type number. Received type string ('1')\n\
-         TypeError ERR_UNKNOWN_ENCODING: Unknown encoding: utf9\n\
-         TypeError ERR_INVALID_ARG_TYPE: The first argument must be of type string or an instance of Buffer, ArrayBuffer, or Array or an Array-like Object. Received type number (5)\n\
-         TypeError ERR_INVALID_ARG_TYPE: The \"path\" argument must be of type string. Received type number (1)"
-    );
+    assert_eq!(result, "false join\nfalse basename");
 }
 
 #[tokio::test(flavor = "local")]

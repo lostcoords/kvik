@@ -40,6 +40,9 @@ interface Context {
   readonly circular: Map<unknown, number>;
 }
 
+/** The key of the method that tells `inspect` how to show an object: `util.inspect.custom` of Node. */
+const CUSTOM_INSPECT = Symbol.for("nodejs.util.inspect.custom");
+
 /** The quotes of a string, in the order of their choice. */
 const QUOTES = ['"', "'", "`"];
 
@@ -83,7 +86,8 @@ export function inspect(value: unknown, options: InspectOptions = {}): string {
 }
 
 /**
- * The text of `value` at the depth `recurseTimes`.
+ * The text of `value` at the depth `recurseTimes`. An object with a `nodejs.util.inspect.custom` method gets the text
+ * that the method returns, or the text of the other value that it returns.
  *
  * @param context The state of the call.
  * @param value The value.
@@ -93,6 +97,35 @@ export function inspect(value: unknown, options: InspectOptions = {}): string {
 function formatValue(context: Context, value: unknown, recurseTimes: number): string {
   if (value === null) return "null";
   if (typeof value !== "object" && typeof value !== "function") return formatPrimitive(context, value);
+  const custom: unknown = Reflect.get(value, CUSTOM_INSPECT);
+  const owner: unknown = Reflect.get(value, "constructor");
+  if (
+    typeof custom === "function" &&
+    custom !== inspect &&
+    !(typeof owner === "function" && owner.prototype === value)
+  ) {
+    const options = {
+      showHidden: false,
+      depth: context.depth,
+      colors: false,
+      customInspect: true,
+      showProxy: false,
+      maxArrayLength: context.iterableLimit,
+      maxStringLength: context.strAbbreviateSize,
+      breakLength: BREAK_LENGTH,
+      compact: context.compact === 0 ? false : context.compact,
+      sorted: context.sorted,
+      getters: context.getters,
+      iterableLimit: context.iterableLimit,
+      strAbbreviateSize: context.strAbbreviateSize,
+      stylize: (text: string) => text,
+    };
+    const result: unknown = custom.call(value, context.depth - recurseTimes, options, inspect);
+    if (result !== value) {
+      if (typeof result !== "string") return formatValue(context, result, recurseTimes);
+      return result.replaceAll("\n", `\n${" ".repeat(context.indentationLevel)}`);
+    }
+  }
   if (context.seen.includes(value)) {
     let index = context.circular.get(value);
     if (index === undefined) {

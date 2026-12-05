@@ -45,19 +45,9 @@ export function fileURLToPath(path: string | URL): string {
     throw coded(TypeError, "ERR_INVALID_FILE_URL_HOST", `File URL host must be "localhost" or empty on ${platform()}`);
   }
   const pathname = file.pathname;
-  for (let index = 0; index < pathname.length; index++) {
-    if (
-      pathname[index] === "%" &&
-      pathname[index + 1] === "2" &&
-      ((pathname.codePointAt(index + 2) ?? 0) | 0x20) === 0x66
-    ) {
-      const error = coded(
-        TypeError,
-        "ERR_INVALID_FILE_URL_PATH",
-        "File URL path must not include encoded / characters",
-      );
-      throw Object.assign(error, { input: file });
-    }
+  if (/%2f/i.test(pathname)) {
+    const error = coded(TypeError, "ERR_INVALID_FILE_URL_PATH", "File URL path must not include encoded / characters");
+    throw Object.assign(error, { input: file });
   }
   if (!pathname.includes("%")) return pathname;
   try {

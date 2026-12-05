@@ -80,6 +80,28 @@ declare module "node:buffer" {
       (value: string | number | Uint8Array, byteOffset?: number, encoding?: BufferEncoding): boolean;
       (value: string | number | Uint8Array, byteOffset: number, end: number, encoding?: BufferEncoding): boolean;
     };
+    /** The `ArrayBuffer` of the bytes, as `buffer`. */
+    readonly parent: ArrayBuffer | undefined;
+    /** The offset of the bytes in `parent`, as `byteOffset`. */
+    readonly offset: number;
+    /** The text of the first `INSPECT_MAX_BYTES` bytes, such as `<Buffer 68 c3 a9>`. `console.log` shows it. */
+    inspect: (depth?: number, options?: unknown) => string;
+    /** The text of the bytes from `start` to `end` in the encoding of the name. A range out of the buffer throws. */
+    utf8Slice: (start?: number, end?: number) => string;
+    ucs2Slice: Buffer["utf8Slice"];
+    latin1Slice: Buffer["utf8Slice"];
+    asciiSlice: Buffer["utf8Slice"];
+    hexSlice: Buffer["utf8Slice"];
+    base64Slice: Buffer["utf8Slice"];
+    base64urlSlice: Buffer["utf8Slice"];
+    /** Write `string` in the encoding of the name from `offset`, with at most `length` bytes. It gives the count of bytes written. */
+    utf8Write: (string: string, offset?: number, length?: number) => number;
+    ucs2Write: Buffer["utf8Write"];
+    latin1Write: Buffer["utf8Write"];
+    asciiWrite: Buffer["utf8Write"];
+    hexWrite: Buffer["utf8Write"];
+    base64Write: Buffer["utf8Write"];
+    base64urlWrite: Buffer["utf8Write"];
     /** Reverse the order of the bytes of each 16-bit, 32-bit, or 64-bit unit. The length must be a multiple of it. */
     swap16: () => this;
     swap32: () => this;
@@ -210,6 +232,8 @@ declare module "node:buffer" {
   export const kMaxLength: number;
   /** The most characters of a string. */
   export const kStringMaxLength: number;
+  /** The count of bytes that the text of a `Buffer` shows. Set it with the default export. */
+  export let INSPECT_MAX_BYTES: number;
   /** `kMaxLength` and `kStringMaxLength` by their names in Node. */
   export const constants: { readonly MAX_LENGTH: number; readonly MAX_STRING_LENGTH: number };
 
@@ -227,6 +251,7 @@ declare module "node:buffer" {
     readonly Buffer: BufferConstructor;
     readonly kMaxLength: number;
     readonly kStringMaxLength: number;
+    INSPECT_MAX_BYTES: number;
     readonly constants: { readonly MAX_LENGTH: number; readonly MAX_STRING_LENGTH: number };
     readonly isUtf8: typeof isUtf8;
     readonly isAscii: typeof isAscii;

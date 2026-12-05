@@ -69,8 +69,40 @@ fn a_bare_name_of_a_module_of_node_is_that_module_and_another_bare_name_fails() 
         &[("main.js", r#"import chalk from "chalk";"#)],
         &["run", "main.js"],
     );
-    assert!(missing.stderr.contains("cannot resolve 'chalk'"), "{}", missing.stderr);
+    assert!(
+        missing.stderr.contains("Cannot find package 'chalk'"),
+        "{}",
+        missing.stderr
+    );
     assert_eq!(missing.code, Some(1));
+}
+
+/// Node gives each name of the list below the outcome that the test expects (checked with `node` 26, with the
+/// importing file as `.`).
+#[test]
+fn a_module_that_is_not_found_has_the_code_and_the_message_of_node() {
+    let run = kvik(
+        "not-found",
+        &[(
+            "main.js",
+            r#"for (const name of ["node:nope", "node:internal/util", "internal/util", "chalk", "@scope/pkg/deep", "./gone.js"]) {
+                 try { await import(name); } catch (error) {
+                   console.log(error.name, error.code, error.message.replaceAll(import.meta.dirname, "."));
+                 }
+               }"#,
+        )],
+        &["run", "main.js"],
+    );
+
+    assert_eq!(
+        run.stdout,
+        "Error ERR_UNKNOWN_BUILTIN_MODULE No such built-in module: node:nope\n\
+         Error ERR_UNKNOWN_BUILTIN_MODULE No such built-in module: node:internal/util\n\
+         Error ERR_MODULE_NOT_FOUND Cannot find package 'internal' imported from ./main.js\n\
+         Error ERR_MODULE_NOT_FOUND Cannot find package 'chalk' imported from ./main.js\n\
+         Error ERR_MODULE_NOT_FOUND Cannot find package '@scope/pkg' imported from ./main.js\n\
+         Error ERR_MODULE_NOT_FOUND Cannot find module './gone.js' imported from ./main.js\n"
+    );
 }
 
 #[test]

@@ -23,9 +23,10 @@ declare module "kvik:internal/fs/native" {
     readonly birthtimeMs: number;
   }
 
-  /** An entry of a directory, with the `UV_DIRENT_*` number of its kind. */
+  /** An entry of a directory: its name, the directory that holds it, and the `UV_DIRENT_*` number of its kind. */
   export interface Entry {
     readonly name: string;
+    readonly parentPath: string;
     readonly kind: number;
   }
 
@@ -39,15 +40,24 @@ declare module "kvik:internal/fs/native" {
   export function statAsync(path: string, follow: boolean): Promise<Facts>;
   export function fstat(fd: number): Facts;
   export function fstatAsync(fd: number): Promise<Facts>;
-  /** The bytes of the file at `path`, opened with the bits `flags`. */
+  /** The bytes of the file at `path`, opened with the bits `flags`, from its position to its end. */
   export function readFile(path: string, flags: number): Uint8Array;
   export function readFileAsync(path: string, flags: number): Promise<Uint8Array>;
   /** At most `length` bytes of `fd` from `position`, or from its position when `null`. Without `length`, each byte to the end. */
   export function readFd(fd: number, length: number | undefined, position: number | null): Uint8Array;
   export function readFdAsync(fd: number, length: number | undefined, position: number | null): Promise<Uint8Array>;
-  /** Write each byte of `data` to the file at `path`, opened with the bits `flags` and the permissions `mode`. */
-  export function writeFile(path: string, data: Uint8Array, flags: number, mode: number): undefined;
-  export function writeFileAsync(path: string, data: Uint8Array, flags: number, mode: number): Promise<undefined>;
+  /**
+   * Write each byte of `data` to the file at `path`, opened with the bits `flags` and the permissions `mode`, and with
+   * `flush` force it to the disk.
+   */
+  export function writeFile(path: string, data: Uint8Array, flags: number, mode: number, flush: boolean): undefined;
+  export function writeFileAsync(
+    path: string,
+    data: Uint8Array,
+    flags: number,
+    mode: number,
+    flush: boolean,
+  ): Promise<undefined>;
   /** Write `data` to `fd` with one call, at `position`, or at its position when `null`, and give the written count. */
   export function writeFd(fd: number, data: Uint8Array, position: number | null): number;
   export function writeFdAsync(fd: number, data: Uint8Array, position: number | null): Promise<number>;
@@ -64,9 +74,12 @@ declare module "kvik:internal/fs/native" {
   export function fchmodAsync(fd: number, mode: number): Promise<undefined>;
   export function truncate(path: string, length: number): undefined;
   export function truncateAsync(path: string, length: number): Promise<undefined>;
-  /** The entries of the directory at `path`, by the bytes of their names. */
-  export function readdir(path: string): Entry[];
-  export function readdirAsync(path: string): Promise<Entry[]>;
+  /**
+   * The entries of the directory at `path`, by the bytes of their names. A recursive call goes on with the directories
+   * below, in breadth-first order.
+   */
+  export function readdir(path: string, recursive: boolean): Entry[];
+  export function readdirAsync(path: string, recursive: boolean): Promise<Entry[]>;
   /** Create a directory. A recursive call gives the first directory that it created. */
   export function mkdir(path: string, recursive: boolean, mode: number): string | undefined;
   export function mkdirAsync(path: string, recursive: boolean, mode: number): Promise<string | undefined>;
@@ -74,16 +87,23 @@ declare module "kvik:internal/fs/native" {
   export function rmdirAsync(path: string): Promise<undefined>;
   export function unlink(path: string): undefined;
   export function unlinkAsync(path: string): Promise<undefined>;
-  /** Remove the file, the link, or the directory and its entries at `path`. */
-  export function rmTree(path: string): undefined;
-  export function rmTreeAsync(path: string): Promise<undefined>;
+  /**
+   * Remove the file or the link at `path`, or with `recursive` a directory and its entries. A missing path is no
+   * failure with `force`. A directory without `recursive` fails with the `ERR_FS_EISDIR` of Node.
+   */
+  export function rm(path: string, recursive: boolean, force: boolean): undefined;
+  export function rmAsync(path: string, recursive: boolean, force: boolean): Promise<undefined>;
   export function rename(source: string, destination: string): undefined;
   export function renameAsync(source: string, destination: string): Promise<undefined>;
-  /** Copy a file. An `exclusive` copy fails when `destination` exists. */
+  /** Copy a file. A copy onto the same file changes nothing. An `exclusive` copy fails when `destination` exists. */
   export function copyFile(source: string, destination: string, exclusive: boolean): undefined;
   export function copyFileAsync(source: string, destination: string, exclusive: boolean): Promise<undefined>;
-  export function realpath(path: string): string;
-  export function realpathAsync(path: string): Promise<string>;
+  /**
+   * The absolute path of `path` without links. A failure of the `native` form names `realpath` and `path`, and the other
+   * form names `lstat` and the first part of the path that it cannot read.
+   */
+  export function realpath(path: string, native: boolean): string;
+  export function realpathAsync(path: string, native: boolean): Promise<string>;
   export function readlink(path: string): string;
   export function readlinkAsync(path: string): Promise<string>;
   export function symlink(target: string, path: string): undefined;
@@ -92,7 +112,7 @@ declare module "kvik:internal/fs/native" {
   export function linkAsync(existing: string, path: string): Promise<undefined>;
   export function chmod(path: string, mode: number): undefined;
   export function chmodAsync(path: string, mode: number): Promise<undefined>;
-  /** Set the owner and the group, of the target of a link when `follow`. */
+  /** Set the owner and the group, of the target of a link when `follow`. An id of -1 leaves it as it is. */
   export function chown(path: string, uid: number, gid: number, follow: boolean): undefined;
   export function chownAsync(path: string, uid: number, gid: number, follow: boolean): Promise<undefined>;
   /** Set the times, in seconds since the epoch, of the target of a link when `follow`. */

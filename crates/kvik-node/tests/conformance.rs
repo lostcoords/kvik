@@ -3,14 +3,22 @@
 
 #[tokio::test(flavor = "local")]
 async fn the_modules_give_what_node_gives() {
-    let runtime = kvik_core::testing::runtime("kvik-node-conformance").await;
+    let runtime = kvik_core::Runtime::new_with(kvik_core::Options {
+        cache: Some(kvik_core::testing::folder("kvik-node-conformance")),
+        internal_imports: true,
+        ..kvik_core::Options::default()
+    })
+    .await
+    .unwrap();
     kvik_web::install(&runtime).await.unwrap();
     kvik_node::install(&runtime).await.unwrap();
 
     let cases = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/conformance/cases.ts");
     let source = format!(
         r#"
-        import {{ cases, outcome, summary }} from "{cases}";
+        import {{ inspect }} from "kvik:internal/web/inspect";
+        import {{ cases, hooks, outcome, summary }} from "{cases}";
+        hooks.inspect = inspect;
         const expected = {expected};
         const differences = [];
         if (expected.length !== cases.length) differences.push(`${{cases.length}} cases, ${{expected.length}} expected`);

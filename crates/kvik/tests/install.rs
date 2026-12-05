@@ -18,10 +18,12 @@ async fn each_feature_gives_its_modules_and_its_globals_only_in_a_build_with_it(
             assert!(imported.is_ok(), "{name}: {imported:?}");
         } else {
             let text = imported.unwrap_err().to_string();
-            assert!(
-                text.contains(&format!("no built-in module has the name '{name}'")),
-                "{text}"
-            );
+            let message = if name.starts_with("node:") {
+                format!("No such built-in module: {name}")
+            } else {
+                format!("no built-in module has the name '{name}'")
+            };
+            assert!(text.contains(&message), "{text}");
         }
     }
     let globals = runtime

@@ -1,9 +1,10 @@
 /**
  * POSIX paths, as `node:path` of Node gives them. Each function works on the text: it reads no file. `resolve` and
  * `relative` start in the working folder of the process. Each argument that is no string throws a `TypeError` with the
- * code `ERR_INVALID_ARG_TYPE`. There is no `win32`, and no `matchesGlob`.
+ * code `ERR_INVALID_ARG_TYPE`. There is no `win32`, and no `matchesGlob`. `node:path` is `node:path/posix`, and each
+ * module has its bare name, `path` and `path/posix`.
  */
-declare module "node:path" {
+declare module "node:path/posix" {
   /** The parts of a path that `format` takes. */
   export interface FormatInputPathObject {
     /** The root, such as `/`. */
@@ -76,4 +77,9 @@ declare module "node:path" {
 
   const path: PlatformPath;
   export default path;
+}
+
+declare module "node:path" {
+  export * from "node:path/posix";
+  export { default } from "node:path/posix";
 }

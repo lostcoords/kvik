@@ -3,15 +3,17 @@
 //! tokio and gives a promise. A failure throws, or rejects with, a [`SystemError`] that names the system call and the
 //! paths as Node does.
 
+use std::collections::VecDeque;
 use std::fs::{self, File, OpenOptions};
 use std::hash::{BuildHasher, RandomState};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::os::fd::{BorrowedFd, IntoRawFd, RawFd};
-use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
-use std::path::{Path, PathBuf};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Component, Path, PathBuf};
 
 use rquickjs::{Ctx, FromJs, Function, IntoJs, Object, Promise, TypedArray, Value};
-use rustix::fs::{AtFlags, Mode, OFlags, Timespec, Timestamps};
+use rustix::fs::{AtFlags, Mode, OFlags, Stat, Timespec, Timestamps};
+use rustix::io::Errno;
 
 use kvik_core::bytes::Bytes;
 use kvik_core::error::{ErrorClass, throw};
@@ -78,27 +80,31 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
     operations! { ctx, object;
         "access" => |path: String, mode: u32| access(&path, mode);
         "stat" => |path: String, follow: bool| stat(&path, follow);
-        "fstat" => |fd: RawFd| fstat(fd);
-        "readFile" => |path: String, flags: u32| read_file(&path, flags);
+        "fstat" => |fd: RawFd| {
+            rustix::fs::fstat(borrow(fd)).map(|stat| Facts::new(&stat)).map_err(|errno| SystemError::from_errno(errno, "fstat"))
+        };
+        "readFile" => |path: String, flags: i32| read_file(&path, flags);
         "readFd" => |fd: RawFd, length: Option<usize>, position: Option<u64>| read_fd(fd, length, position);
-        "writeFile" => |path: String, data: Data, flags: u32, mode: u32| write_file(&path, &data.0, flags, mode);
+        "writeFile" => |path: String, data: Data, flags: i32, mode: u32, flush: bool| {
+            write_file(&path, &data.0, flags, mode, flush)
+        };
         "writeFd" => |fd: RawFd, data: Data, position: Option<u64>| write_fd(fd, &data.0, position);
-        "open" => |path: String, flags: u32, mode: u32| open(&path, flags, mode);
+        "open" => |path: String, flags: i32, mode: u32| open_file(&path, flags, mode).map(IntoRawFd::into_raw_fd);
         "close" => |fd: RawFd| close(fd);
         "fsync" => |fd: RawFd| on_fd(fd, "fsync", |fd| rustix::fs::fsync(fd));
         "ftruncate" => |fd: RawFd, length: u64| on_fd(fd, "ftruncate", |fd| rustix::fs::ftruncate(fd, length));
         "fchmod" => |fd: RawFd, mode: u32| on_fd(fd, "fchmod", |fd| rustix::fs::fchmod(fd, permissions(mode)));
         "truncate" => |path: String, length: u64| truncate(&path, length);
-        "readdir" => |path: String| read_dir(&path);
+        "readdir" => |path: String, recursive: bool| read_dir(&path, recursive);
         "mkdir" => |path: String, recursive: bool, mode: u32| make_dir(&path, recursive, mode);
         "rmdir" => |path: String| fs::remove_dir(&path).map_err(|error| failure(&error, "rmdir", &path));
         "unlink" => |path: String| fs::remove_file(&path).map_err(|error| failure(&error, "unlink", &path));
-        "rmTree" => |path: String| remove_tree(&path);
+        "rm" => |path: String, recursive: bool, force: bool| remove(&path, recursive, force);
         "rename" => |source: String, destination: String| {
             fs::rename(&source, &destination).map_err(|error| failure(&error, "rename", &source).dest(destination))
         };
         "copyFile" => |source: String, destination: String, exclusive: bool| copy_file(&source, &destination, exclusive);
-        "realpath" => |path: String| real_path(&path);
+        "realpath" => |path: String, native: bool| real_path(&path, native);
         "readlink" => |path: String| {
             fs::read_link(&path).map(text).map_err(|error| failure(&error, "readlink", &path))
         };
@@ -109,9 +115,9 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
             fs::hard_link(&existing, &path).map_err(|error| failure(&error, "link", &existing).dest(path))
         };
         "chmod" => |path: String, mode: u32| {
-            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).map_err(|error| failure(&error, "chmod", &path))
+            rustix::fs::chmod(&path, permissions(mode)).map_err(|errno| path_failure(errno, "chmod", &path))
         };
-        "chown" => |path: String, uid: u32, gid: u32, follow: bool| change_owner(&path, uid, gid, follow);
+        "chown" => |path: String, uid: i64, gid: i64, follow: bool| change_owner(&path, uid, gid, follow);
         "utimes" => |path: String, atime: f64, mtime: f64, follow: bool| set_times(&path, atime, mtime, follow);
         "futimes" => |fd: RawFd, atime: f64, mtime: f64| {
             on_fd(fd, "futime", |fd| rustix::fs::futimens(fd, &timestamps(atime, mtime)))
@@ -127,6 +133,11 @@ fn failure(error: &io::Error, syscall: &'static str, path: &str) -> SystemError 
     SystemError::new(error, syscall).path(path)
 }
 
+/// The record of `errno` from `syscall` on `path`.
+fn path_failure(errno: Errno, syscall: &'static str, path: &str) -> SystemError {
+    SystemError::from_errno(errno, syscall).path(path)
+}
+
 /// The text of `path`. A part that is not UTF-8 becomes U+FFFD.
 #[expect(clippy::needless_pass_by_value, reason = "a map of a result gives the path by value")]
 fn text(path: PathBuf) -> String {
@@ -135,7 +146,7 @@ fn text(path: PathBuf) -> String {
 
 /// The permission bits of `mode`, without the bits of the file type.
 fn permissions(mode: u32) -> Mode {
-    Mode::from_raw_mode(rustix::fs::RawMode::try_from(mode & 0o7777).unwrap_or_default())
+    Mode::from_bits_truncate(rustix::fs::RawMode::try_from(mode & 0o7777).unwrap_or_default())
 }
 
 /// The file descriptor `fd` that the script gives, as Node takes it.
@@ -149,21 +160,14 @@ fn borrow(fd: RawFd) -> BorrowedFd<'static> {
 }
 
 /// Run `call` on `fd`. A failure is a record of `syscall` without a path.
-fn on_fd(fd: RawFd, syscall: &'static str, call: impl FnOnce(BorrowedFd<'_>) -> rustix::io::Result<()>) -> Done<()> {
-    call(borrow(fd)).map_err(|errno| SystemError::new(&errno.into(), syscall))
-}
-
-/// A file that owns a copy of `fd`, for the calls of the standard library.
-fn file_of(fd: RawFd, syscall: &'static str) -> Done<File> {
-    rustix::io::dup(borrow(fd))
-        .map(File::from)
-        .map_err(|errno| SystemError::new(&errno.into(), syscall))
+fn on_fd<T>(fd: RawFd, syscall: &'static str, call: impl FnOnce(BorrowedFd<'_>) -> rustix::io::Result<T>) -> Done<T> {
+    call(borrow(fd)).map_err(|errno| SystemError::from_errno(errno, syscall))
 }
 
 /// `access(path, mode)`: check that the process can reach `path` with the bits of `mode`, such as `R_OK`.
 fn access(path: &str, mode: u32) -> Done<()> {
     rustix::fs::access(path, rustix::fs::Access::from_bits_retain(mode.cast_signed()))
-        .map_err(|errno| failure(&errno.into(), "access", path))
+        .map_err(|errno| path_failure(errno, "access", path))
 }
 
 /// The facts of a path, which `node:fs` makes a `Stats` of. Each time is in milliseconds since the epoch.
@@ -198,72 +202,58 @@ fn milliseconds(seconds: i64, nanoseconds: i64) -> f64 {
 impl Facts {
     #[expect(
         clippy::cast_precision_loss,
-        reason = "each field is a number in JavaScript, as in Node"
+        clippy::cast_lossless,
+        reason = "each field is a number in JavaScript, as in Node, and its type depends on the system"
     )]
-    fn new(metadata: &fs::Metadata) -> Self {
-        let birthtime = metadata
-            .created()
-            .ok()
-            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-            .map_or(0.0, |since| since.as_secs_f64() * 1000.0);
+    fn new(stat: &Stat) -> Self {
+        #[cfg(target_vendor = "apple")]
+        let birthtime_ms = milliseconds(stat.st_birthtime, stat.st_birthtime_nsec);
+        #[cfg(not(target_vendor = "apple"))]
+        let birthtime_ms = milliseconds(stat.st_ctime, stat.st_ctime_nsec);
         Self {
-            dev: metadata.dev() as f64,
-            mode: f64::from(metadata.mode()),
-            nlink: metadata.nlink() as f64,
-            uid: f64::from(metadata.uid()),
-            gid: f64::from(metadata.gid()),
-            rdev: metadata.rdev() as f64,
-            blksize: metadata.blksize() as f64,
-            ino: metadata.ino() as f64,
-            size: metadata.size() as f64,
-            blocks: metadata.blocks() as f64,
-            atime_ms: milliseconds(metadata.atime(), metadata.atime_nsec()),
-            mtime_ms: milliseconds(metadata.mtime(), metadata.mtime_nsec()),
-            ctime_ms: milliseconds(metadata.ctime(), metadata.ctime_nsec()),
-            birthtime_ms: birthtime,
+            dev: stat.st_dev as f64,
+            mode: stat.st_mode as f64,
+            nlink: stat.st_nlink as f64,
+            uid: stat.st_uid as f64,
+            gid: stat.st_gid as f64,
+            rdev: stat.st_rdev as f64,
+            blksize: stat.st_blksize as f64,
+            ino: stat.st_ino as f64,
+            size: stat.st_size as f64,
+            blocks: stat.st_blocks as f64,
+            atime_ms: milliseconds(stat.st_atime, stat.st_atime_nsec),
+            mtime_ms: milliseconds(stat.st_mtime, stat.st_mtime_nsec),
+            ctime_ms: milliseconds(stat.st_ctime, stat.st_ctime_nsec),
+            birthtime_ms,
         }
     }
 }
 
 /// `stat(path, follow)`: the facts of `path`, of the target of a link when `follow`.
 fn stat(path: &str, follow: bool) -> Done<Facts> {
-    let metadata = if follow {
-        fs::metadata(path)
+    let (stat, syscall) = if follow {
+        (rustix::fs::stat(path), "stat")
     } else {
-        fs::symlink_metadata(path)
+        (rustix::fs::lstat(path), "lstat")
     };
-    metadata
-        .map(|metadata| Facts::new(&metadata))
-        .map_err(|error| failure(&error, if follow { "stat" } else { "lstat" }, path))
-}
-
-/// `fstat(fd)`: the facts of the file of `fd`.
-fn fstat(fd: RawFd) -> Done<Facts> {
-    file_of(fd, "fstat")?
-        .metadata()
-        .map(|metadata| Facts::new(&metadata))
-        .map_err(|error| SystemError::new(&error, "fstat"))
+    stat.map(|stat| Facts::new(&stat))
+        .map_err(|errno| path_failure(errno, syscall, path))
 }
 
 /// Open `path` with the bits `flags` of `open(2)` and the permissions `mode` of a new file.
-fn open_file(path: &str, flags: u32, mode: u32) -> Done<File> {
+fn open_file(path: &str, flags: i32, mode: u32) -> Done<File> {
     rustix::fs::open(
         path,
-        OFlags::from_bits_retain(flags) | OFlags::CLOEXEC,
+        OFlags::from_bits_retain(flags.cast_unsigned()) | OFlags::CLOEXEC,
         permissions(mode),
     )
     .map(File::from)
-    .map_err(|errno| failure(&errno.into(), "open", path))
-}
-
-/// `open(path, flags, mode)`: the file descriptor of `path`, which the script closes.
-fn open(path: &str, flags: u32, mode: u32) -> Done<RawFd> {
-    open_file(path, flags, mode).map(IntoRawFd::into_raw_fd)
+    .map_err(|errno| path_failure(errno, "open", path))
 }
 
 /// `close(fd)`: close the file descriptor `fd`.
 fn close(fd: RawFd) -> Done<()> {
-    rustix::io::fcntl_getfd(borrow(fd)).map_err(|errno| SystemError::new(&errno.into(), "close"))?;
+    on_fd(fd, "close", |fd| rustix::io::fcntl_getfd(fd))?;
     #[expect(unsafe_code, reason = "a script closes its file descriptor by number, as in Node")]
     // SAFETY: the descriptor is open, and the script owns it, as in Node.
     unsafe {
@@ -272,55 +262,65 @@ fn close(fd: RawFd) -> Done<()> {
     Ok(())
 }
 
-/// The bytes of `file` from its position to its end.
-fn read_to_end(mut file: &File) -> Done<Vec<u8>> {
+/// `readFile(path, flags)`: the bytes of the file at `path`, from its position to its end.
+fn read_file(path: &str, flags: i32) -> Done<Bytes> {
     let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)
+    io::Read::read_to_end(&mut &open_file(path, flags, 0o666)?, &mut bytes)
         .map_err(|error| SystemError::new(&error, "read"))?;
-    Ok(bytes)
-}
-
-/// `readFile(path, flags)`: the bytes of the file at `path`.
-fn read_file(path: &str, flags: u32) -> Done<Bytes> {
-    let file = open_file(path, flags, 0o666)?;
-    read_to_end(&file).map(Bytes)
+    Ok(Bytes(bytes))
 }
 
 /// `readFd(fd, length, position)`: at most `length` bytes of `fd` from `position`, or from its position. Without
 /// `length`, every byte to the end.
 fn read_fd(fd: RawFd, length: Option<usize>, position: Option<u64>) -> Done<Bytes> {
+    let fd = borrow(fd);
+    let fail = |errno| SystemError::from_errno(errno, "read");
     let Some(length) = length else {
-        return read_to_end(&file_of(fd, "read")?).map(Bytes);
+        let (mut bytes, mut chunk) = (Vec::new(), vec![0; 65_536]);
+        loop {
+            match rustix::io::read(fd, &mut chunk) {
+                Ok(0) => return Ok(Bytes(bytes)),
+                Ok(count) => bytes.extend_from_slice(&chunk[..count]),
+                Err(Errno::INTR) => {}
+                Err(errno) => return Err(fail(errno)),
+            }
+        }
     };
     let mut bytes = vec![0; length];
     let read = match position {
-        Some(position) => rustix::io::pread(borrow(fd), &mut bytes, position),
-        None => rustix::io::read(borrow(fd), &mut bytes),
+        Some(position) => rustix::io::pread(fd, &mut bytes, position),
+        None => rustix::io::read(fd, &mut bytes),
     }
-    .map_err(|errno| SystemError::new(&errno.into(), "read"))?;
+    .map_err(fail)?;
     bytes.truncate(read);
     Ok(Bytes(bytes))
 }
 
-/// `writeFile(path, data, flags, mode)`: write each byte of `data` to the file at `path`.
-fn write_file(path: &str, data: &[u8], flags: u32, mode: u32) -> Done<()> {
+/// `writeFile(path, data, flags, mode, flush)`: write each byte of `data` to the file at `path`, and with `flush` force
+/// it to the disk.
+fn write_file(path: &str, data: &[u8], flags: i32, mode: u32, flush: bool) -> Done<()> {
     let mut file = open_file(path, flags, mode)?;
-    file.write_all(data).map_err(|error| SystemError::new(&error, "write"))
+    file.write_all(data)
+        .map_err(|error| SystemError::new(&error, "write"))?;
+    if flush {
+        file.sync_all().map_err(|error| SystemError::new(&error, "fsync"))?;
+    }
+    Ok(())
 }
 
 /// `writeFd(fd, data, position)`: write `data` to `fd` at `position`, or at its position, with one call, and give the
 /// count of the written bytes.
 fn write_fd(fd: RawFd, data: &[u8], position: Option<u64>) -> Done<usize> {
-    match position {
-        Some(position) => rustix::io::pwrite(borrow(fd), data, position),
-        None => rustix::io::write(borrow(fd), data),
-    }
-    .map_err(|errno| SystemError::new(&errno.into(), "write"))
+    on_fd(fd, "write", |fd| match position {
+        Some(position) => rustix::io::pwrite(fd, data, position),
+        None => rustix::io::write(fd, data),
+    })
 }
 
 /// `truncate(path, length)`: cut or grow the file at `path` to `length` bytes.
 fn truncate(path: &str, length: u64) -> Done<()> {
     let file = OpenOptions::new()
+        .read(true)
         .write(true)
         .open(path)
         .map_err(|error| failure(&error, "open", path))?;
@@ -328,10 +328,12 @@ fn truncate(path: &str, length: u64) -> Done<()> {
         .map_err(|error| SystemError::new(&error, "ftruncate"))
 }
 
-/// One entry of a directory: its name, and its kind as the `UV_DIRENT_*` number of libuv.
+/// One entry of a directory: its name, the directory that holds it, and its kind as the `UV_DIRENT_*` number of libuv.
 #[derive(IntoJs)]
+#[qjs(rename_all = "camelCase")]
 struct Entry {
     name: String,
+    parent_path: String,
     kind: u8,
 }
 
@@ -358,23 +360,36 @@ fn kind_number(kind: fs::FileType) -> u8 {
     }
 }
 
-/// `readdir(path)`: the entries of the directory at `path`, by the bytes of their names, as libuv sorts them.
-fn read_dir(path: &str) -> Done<Vec<Entry>> {
-    let fail = |error: io::Error| failure(&error, "scandir", path);
+/// `readdir(path, recursive)`: the entries of the directory at `path`, by the bytes of their names, as libuv sorts
+/// them. A recursive call goes on with the directories in breadth-first order, as Node does.
+fn read_dir(path: &str, recursive: bool) -> Done<Vec<Entry>> {
     let mut entries = Vec::new();
-    for entry in fs::read_dir(path).map_err(fail)? {
-        let entry = entry.map_err(fail)?;
-        let kind = entry.file_type().map_or(0, kind_number);
-        entries.push((entry.file_name(), kind));
+    let mut folders = VecDeque::from([path.to_owned()]);
+    while let Some(folder) = folders.pop_front() {
+        let fail = |error: io::Error| failure(&error, "scandir", &folder);
+        let mut found = Vec::new();
+        for entry in fs::read_dir(&folder).map_err(fail)? {
+            let entry = entry.map_err(fail)?;
+            found.push((entry.file_name(), entry.file_type().map_or(0, kind_number)));
+        }
+        found.sort_by(|first, second| first.0.as_encoded_bytes().cmp(second.0.as_encoded_bytes()));
+        for (name, kind) in found {
+            let name = name.to_string_lossy().into_owned();
+            if recursive && kind == 2 {
+                folders.push_back(if folder.ends_with('/') {
+                    format!("{folder}{name}")
+                } else {
+                    format!("{folder}/{name}")
+                });
+            }
+            entries.push(Entry {
+                name,
+                parent_path: folder.clone(),
+                kind,
+            });
+        }
     }
-    entries.sort_by(|first, second| first.0.as_encoded_bytes().cmp(second.0.as_encoded_bytes()));
-    Ok(entries
-        .into_iter()
-        .map(|(name, kind)| Entry {
-            name: name.to_string_lossy().into_owned(),
-            kind,
-        })
-        .collect())
+    Ok(entries)
 }
 
 /// `mkdir(path, recursive, mode)`: create the directory at `path`. A recursive call also creates the missing parents,
@@ -395,9 +410,20 @@ fn make_dir(path: &str, recursive: bool, mode: u32) -> Done<Option<String>> {
     Ok(first)
 }
 
-/// `rmTree(path)`: remove the file, the link, or the directory and its entries at `path`.
-fn remove_tree(path: &str) -> Done<()> {
-    let metadata = fs::symlink_metadata(path).map_err(|error| failure(&error, "lstat", path))?;
+/// `rm(path, recursive, force)`: remove the file or the link at `path`, or the directory and its entries with
+/// `recursive`. A directory without `recursive` is the `ERR_FS_EISDIR` of Node, and a missing path is no failure with
+/// `force`.
+fn remove(path: &str, recursive: bool, force: bool) -> Done<()> {
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if force && error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(failure(&error, "lstat", path)),
+    };
+    if metadata.is_dir() && !recursive {
+        let mut error = path_failure(Errno::ISDIR, "rm", path).wrapped("ERR_FS_EISDIR", "Path is a directory");
+        error.description = "is a directory";
+        return Err(error);
+    }
     if metadata.is_dir() {
         fs::remove_dir_all(path)
     } else {
@@ -406,44 +432,80 @@ fn remove_tree(path: &str) -> Done<()> {
     .map_err(|error| failure(&error, "rm", path))
 }
 
-/// `copyFile(source, destination, exclusive)`: copy the file at `source` to `destination`. An `exclusive` copy fails
-/// when `destination` exists.
+/// `copyFile(source, destination, exclusive)`: copy the file at `source` to `destination`, as libuv does: copying a
+/// file onto itself changes nothing, and an `exclusive` copy fails when `destination` exists.
 fn copy_file(source: &str, destination: &str, exclusive: bool) -> Done<()> {
     let fail = |error: io::Error| failure(&error, "copyfile", source).dest(destination);
-    if !exclusive {
-        return fs::copy(source, destination).map(drop).map_err(fail);
-    }
     let mut from = File::open(source).map_err(fail)?;
-    let mode = from.metadata().map_err(fail)?.permissions().mode();
+    let facts = from.metadata().map_err(fail)?;
     let mut to = OpenOptions::new()
         .write(true)
-        .create_new(true)
-        .mode(mode)
+        .create(true)
+        .create_new(exclusive)
+        .mode(facts.mode())
         .open(destination)
         .map_err(fail)?;
+    let target = to.metadata().map_err(fail)?;
+    if (target.dev(), target.ino()) == (facts.dev(), facts.ino()) {
+        return Ok(());
+    }
+    to.set_len(0).map_err(fail)?;
+    to.set_permissions(facts.permissions()).map_err(fail)?;
     io::copy(&mut from, &mut to).map(drop).map_err(fail)
 }
 
-/// `realpath(path)`: the absolute path of `path` without links, `.`, and `..`. A failure names the absolute path and
-/// `lstat`, as the `realpath` of Node does.
-fn real_path(path: &str) -> Done<String> {
-    fs::canonicalize(path).map(text).map_err(|error| {
-        let absolute = std::path::absolute(path).map_or_else(|_| path.to_owned(), text);
-        failure(&error, "lstat", &absolute)
-    })
+/// `realpath(path, native)`: the absolute path of `path` without links, `.`, and `..`. The `native` form is
+/// `realpath(3)`, and a failure names `realpath` and `path`. The other form is the `realpath` of Node, which first
+/// removes each `..` with the part before it, and in a failure names `lstat` or `stat` and the first part of the path
+/// that it cannot read.
+fn real_path(path: &str, native: bool) -> Done<String> {
+    if native {
+        return fs::canonicalize(path)
+            .map(text)
+            .map_err(|error| failure(&error, "realpath", path));
+    }
+    let mut target = PathBuf::new();
+    for part in std::path::absolute(path).unwrap_or_else(|_| path.into()).components() {
+        match part {
+            Component::ParentDir => {
+                target.pop();
+            }
+            Component::CurDir => {}
+            _ => target.push(part),
+        }
+    }
+    let error = match fs::canonicalize(&target) {
+        Ok(real) => return Ok(text(real)),
+        Err(error) => error,
+    };
+    let mut resolved = PathBuf::new();
+    for part in target.components() {
+        resolved.push(part);
+        match fs::symlink_metadata(&resolved) {
+            Err(error) => return Err(failure(&error, "lstat", &text(resolved))),
+            Ok(metadata) if metadata.is_symlink() => match fs::canonicalize(&resolved) {
+                Ok(real) => resolved = real,
+                Err(error) => return Err(failure(&error, "stat", &text(resolved))),
+            },
+            Ok(_) => {}
+        }
+    }
+    Err(failure(&error, "lstat", &text(resolved)))
 }
 
 /// `chown(path, uid, gid, follow)`: give the file at `path` the owner `uid` and the group `gid`, of the target of a
-/// link when `follow`.
-fn change_owner(path: &str, uid: u32, gid: u32, follow: bool) -> Done<()> {
-    let (owner, group) = (rustix::fs::Uid::from_raw(uid), rustix::fs::Gid::from_raw(gid));
+/// link when `follow`. A number below 0 leaves the owner or the group as it is.
+fn change_owner(path: &str, uid: i64, gid: i64, follow: bool) -> Done<()> {
+    let known = |id: i64| u32::try_from(id).ok().filter(|id| *id != u32::MAX);
+    let owner = known(uid).map(rustix::fs::Uid::from_raw);
+    let group = known(gid).map(rustix::fs::Gid::from_raw);
     let flags = if follow {
         AtFlags::empty()
     } else {
         AtFlags::SYMLINK_NOFOLLOW
     };
-    rustix::fs::chownat(rustix::fs::CWD, path, Some(owner), Some(group), flags)
-        .map_err(|errno| failure(&errno.into(), if follow { "chown" } else { "lchown" }, path))
+    rustix::fs::chownat(rustix::fs::CWD, path, owner, group, flags)
+        .map_err(|errno| path_failure(errno, if follow { "chown" } else { "lchown" }, path))
 }
 
 /// The time of `seconds`, a number of seconds since the epoch.
@@ -476,14 +538,15 @@ fn set_times(path: &str, atime: f64, mtime: f64, follow: bool) -> Done<()> {
         AtFlags::SYMLINK_NOFOLLOW
     };
     rustix::fs::utimensat(rustix::fs::CWD, path, &timestamps(atime, mtime), flags)
-        .map_err(|errno| failure(&errno.into(), if follow { "utime" } else { "lutime" }, path))
+        .map_err(|errno| path_failure(errno, if follow { "utime" } else { "lutime" }, path))
 }
 
 /// `mkdtemp(prefix)`: create a directory with `prefix` and 6 random characters, and give its path.
 fn make_temporary_dir(prefix: &str) -> Done<String> {
     const CHARACTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let template = format!("{prefix}XXXXXX");
     let random = RandomState::new();
-    for attempt in 0_u64.. {
+    for attempt in 0..100_u64 {
         let mut seed = random.hash_one(attempt);
         let mut path = String::from(prefix);
         for _ in 0..6 {
@@ -492,11 +555,11 @@ fn make_temporary_dir(prefix: &str) -> Done<String> {
         }
         match fs::DirBuilder::new().mode(0o700).create(&path) {
             Ok(()) => return Ok(path),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {}
-            Err(error) => return Err(failure(&error, "mkdtemp", &format!("{prefix}XXXXXX"))),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(failure(&error, "mkdtemp", &template)),
         }
     }
-    unreachable!("the loop returns at its 100th attempt")
+    Err(path_failure(Errno::EXIST, "mkdtemp", &template))
 }
 
 /// `constants()`: the flags of `open(2)` and the bits of `access(2)` on this system, by the names of Node.
@@ -529,6 +592,8 @@ fn constants(ctx: Ctx<'_>) -> rquickjs::Result<Object<'_>> {
     for (name, bits) in access {
         object.set(name, bits.bits())?;
     }
+    #[cfg(target_vendor = "apple")]
+    object.set("O_SYMLINK", 0x20_0000_u32)?;
     Ok(object)
 }
 
@@ -551,7 +616,7 @@ mod tests {
         for name in ["b", "a", "_", "é", "10", "9"] {
             std::fs::write(folder.join(name), "").unwrap();
         }
-        let names: Vec<String> = read_dir(folder.to_str().unwrap())
+        let names: Vec<String> = read_dir(folder.to_str().unwrap(), false)
             .unwrap()
             .into_iter()
             .map(|entry| entry.name)

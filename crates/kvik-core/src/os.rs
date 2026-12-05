@@ -37,6 +37,16 @@ impl OsError {
     }
 }
 
+/// The error of Node that wraps a failure of the system, such as `ERR_FS_EISDIR` of `rm`: a `SystemError` of Node with
+/// `info`, and the message `Path is a directory: rm returned EISDIR (is a directory) a`.
+#[derive(Debug, IntoJs)]
+pub struct Wrapper {
+    /// The code of the error of Node, such as `ERR_FS_EISDIR`.
+    pub code: &'static str,
+    /// The start of its message, such as `Path is a directory`.
+    pub text: &'static str,
+}
+
 /// The record of an error of the operating system that a module of Node throws. `kvik:internal/errors` makes the
 /// error of Node from it: `ENOENT: no such file or directory, open 'a.txt'`, with `errno`, `code`, `syscall`, `path`,
 /// and `dest`.
@@ -54,28 +64,41 @@ pub struct SystemError {
     pub path: Option<String>,
     /// The second path of the call, such as the destination of a rename.
     pub dest: Option<String>,
+    /// The error of Node that wraps this failure, when there is one.
+    pub wrapper: Option<Box<Wrapper>>,
 }
 
 impl SystemError {
-    /// The record of `error` from the system call `syscall`, without paths.
+    /// The record of `error` from the system call `syscall`, without paths. An error without a number takes the code of
+    /// its kind.
     pub fn new(error: &io::Error, syscall: &'static str) -> Self {
-        let code = code(error).unwrap_or("EIO");
-        let errno = error
-            .raw_os_error()
-            .or_else(|| {
-                NAMES
-                    .iter()
-                    .find(|(_, name)| *name == code)
-                    .map(|(errno, _)| errno.raw_os_error())
-            })
-            .unwrap_or(0);
+        if let Some(errno) = Errno::from_io_error(error) {
+            return Self::from_errno(errno, syscall);
+        }
+        let known = code(error).and_then(|name| ERRORS.iter().find(|row| row.1 == name));
+        let (errno, name, text) = known.copied().unwrap_or((Errno::IO, "EIO", "i/o error"));
+        Self::from_row(errno.raw_os_error(), name, text, syscall)
+    }
+
+    /// The record of `errno` from the system call `syscall`, without paths. A number that libuv does not know is
+    /// `UNKNOWN`.
+    pub fn from_errno(errno: Errno, syscall: &'static str) -> Self {
+        let (name, text) = ERRORS
+            .iter()
+            .find(|row| row.0 == errno)
+            .map_or(("UNKNOWN", "unknown error"), |row| (row.1, row.2));
+        Self::from_row(errno.raw_os_error(), name, text, syscall)
+    }
+
+    fn from_row(errno: i32, code: &'static str, description: &'static str, syscall: &'static str) -> Self {
         Self {
             code,
             errno: -errno,
-            description: description(code),
+            description,
             syscall,
             path: None,
             dest: None,
+            wrapper: None,
         }
     }
 
@@ -92,114 +115,86 @@ impl SystemError {
         self.dest = Some(dest.into());
         self
     }
-}
 
-/// The text of libuv for the POSIX name `code`, as `uv_strerror` gives it.
-fn description(code: &str) -> &'static str {
-    match code {
-        "E2BIG" => "argument list too long",
-        "EACCES" => "permission denied",
-        "EADDRINUSE" => "address already in use",
-        "EADDRNOTAVAIL" => "address not available",
-        "EAFNOSUPPORT" => "address family not supported",
-        "EAGAIN" | "EWOULDBLOCK" => "resource temporarily unavailable",
-        "EALREADY" => "connection already in progress",
-        "EBADF" => "bad file descriptor",
-        "EBUSY" => "resource busy or locked",
-        "ECANCELED" => "operation canceled",
-        "ECONNABORTED" => "software caused connection abort",
-        "ECONNREFUSED" => "connection refused",
-        "ECONNRESET" => "connection reset by peer",
-        "EEXIST" => "file already exists",
-        "EFAULT" => "bad address in system call argument",
-        "EFBIG" => "file too large",
-        "EHOSTUNREACH" => "host is unreachable",
-        "EINTR" => "interrupted system call",
-        "EINVAL" => "invalid argument",
-        "EISCONN" => "socket is already connected",
-        "EISDIR" => "illegal operation on a directory",
-        "ELOOP" => "too many symbolic links encountered",
-        "EMFILE" => "too many open files",
-        "EMLINK" => "too many links",
-        "EMSGSIZE" => "message too long",
-        "ENAMETOOLONG" => "name too long",
-        "ENETUNREACH" => "network is unreachable",
-        "ENFILE" => "file table overflow",
-        "ENOBUFS" => "no buffer space available",
-        "ENODEV" => "no such device",
-        "ENOENT" => "no such file or directory",
-        "ENOMEM" => "not enough memory",
-        "ENOSPC" => "no space left on device",
-        "ENOSYS" => "function not implemented",
-        "ENOTCONN" => "socket is not connected",
-        "ENOTDIR" => "not a directory",
-        "ENOTEMPTY" => "directory not empty",
-        "ENOTSOCK" => "socket operation on non-socket",
-        "ENOTSUP" => "operation not supported on socket",
-        "EPERM" => "operation not permitted",
-        "EPIPE" => "broken pipe",
-        "EROFS" => "read-only file system",
-        "ESPIPE" => "invalid seek",
-        "ESRCH" => "no such process",
-        "ETIMEDOUT" => "connection timed out",
-        "ETXTBSY" => "text file is busy",
-        "EXDEV" => "cross-device link not permitted",
-        _ => "i/o error",
+    /// The record that the error of Node `code` wraps, with a message that starts with `text`.
+    #[must_use]
+    pub fn wrapped(mut self, code: &'static str, text: &'static str) -> Self {
+        self.wrapper = Some(Box::new(Wrapper { code, text }));
+        self
     }
 }
 
-/// The POSIX name of each error number.
-const NAMES: &[(Errno, &str)] = &[
-    (Errno::TOOBIG, "E2BIG"),
-    (Errno::ACCESS, "EACCES"),
-    (Errno::ADDRINUSE, "EADDRINUSE"),
-    (Errno::ADDRNOTAVAIL, "EADDRNOTAVAIL"),
-    (Errno::AFNOSUPPORT, "EAFNOSUPPORT"),
-    (Errno::AGAIN, "EAGAIN"),
-    (Errno::ALREADY, "EALREADY"),
-    (Errno::BADF, "EBADF"),
-    (Errno::BUSY, "EBUSY"),
-    (Errno::CANCELED, "ECANCELED"),
-    (Errno::CONNABORTED, "ECONNABORTED"),
-    (Errno::CONNREFUSED, "ECONNREFUSED"),
-    (Errno::CONNRESET, "ECONNRESET"),
-    (Errno::EXIST, "EEXIST"),
-    (Errno::FAULT, "EFAULT"),
-    (Errno::FBIG, "EFBIG"),
-    (Errno::HOSTUNREACH, "EHOSTUNREACH"),
-    (Errno::INTR, "EINTR"),
-    (Errno::INVAL, "EINVAL"),
-    (Errno::IO, "EIO"),
-    (Errno::ISCONN, "EISCONN"),
-    (Errno::ISDIR, "EISDIR"),
-    (Errno::LOOP, "ELOOP"),
-    (Errno::MFILE, "EMFILE"),
-    (Errno::MLINK, "EMLINK"),
-    (Errno::MSGSIZE, "EMSGSIZE"),
-    (Errno::NAMETOOLONG, "ENAMETOOLONG"),
-    (Errno::NETUNREACH, "ENETUNREACH"),
-    (Errno::NFILE, "ENFILE"),
-    (Errno::NOBUFS, "ENOBUFS"),
-    (Errno::NODEV, "ENODEV"),
-    (Errno::NOENT, "ENOENT"),
-    (Errno::NOMEM, "ENOMEM"),
-    (Errno::NOSPC, "ENOSPC"),
-    (Errno::NOSYS, "ENOSYS"),
-    (Errno::NOTCONN, "ENOTCONN"),
-    (Errno::NOTDIR, "ENOTDIR"),
-    (Errno::NOTEMPTY, "ENOTEMPTY"),
-    (Errno::NOTSOCK, "ENOTSOCK"),
-    (Errno::NOTSUP, "ENOTSUP"),
-    (Errno::PERM, "EPERM"),
-    (Errno::PIPE, "EPIPE"),
-    (Errno::PROTONOSUPPORT, "EPROTONOSUPPORT"),
-    (Errno::ROFS, "EROFS"),
-    (Errno::SPIPE, "ESPIPE"),
-    (Errno::SRCH, "ESRCH"),
-    (Errno::TIMEDOUT, "ETIMEDOUT"),
-    (Errno::TXTBSY, "ETXTBSY"),
-    (Errno::XDEV, "EXDEV"),
-    (Errno::SOCKTNOSUPPORT, "ESOCKTNOSUPPORT"),
+/// Each error of the system that libuv names: the number, the POSIX name, and the text of `uv_strerror`, as
+/// `util.getSystemErrorMap()` of Node gives them.
+const ERRORS: &[(Errno, &str, &str)] = &[
+    (Errno::TOOBIG, "E2BIG", "argument list too long"),
+    (Errno::ACCESS, "EACCES", "permission denied"),
+    (Errno::ADDRINUSE, "EADDRINUSE", "address already in use"),
+    (Errno::ADDRNOTAVAIL, "EADDRNOTAVAIL", "address not available"),
+    (Errno::AFNOSUPPORT, "EAFNOSUPPORT", "address family not supported"),
+    (Errno::AGAIN, "EAGAIN", "resource temporarily unavailable"),
+    (Errno::ALREADY, "EALREADY", "connection already in progress"),
+    (Errno::BADF, "EBADF", "bad file descriptor"),
+    (Errno::BUSY, "EBUSY", "resource busy or locked"),
+    (Errno::CANCELED, "ECANCELED", "operation canceled"),
+    (Errno::CONNABORTED, "ECONNABORTED", "software caused connection abort"),
+    (Errno::CONNREFUSED, "ECONNREFUSED", "connection refused"),
+    (Errno::CONNRESET, "ECONNRESET", "connection reset by peer"),
+    (Errno::DESTADDRREQ, "EDESTADDRREQ", "destination address required"),
+    (Errno::EXIST, "EEXIST", "file already exists"),
+    (Errno::FAULT, "EFAULT", "bad address in system call argument"),
+    (Errno::FBIG, "EFBIG", "file too large"),
+    (Errno::HOSTDOWN, "EHOSTDOWN", "host is down"),
+    (Errno::HOSTUNREACH, "EHOSTUNREACH", "host is unreachable"),
+    (Errno::ILSEQ, "EILSEQ", "illegal byte sequence"),
+    (Errno::INTR, "EINTR", "interrupted system call"),
+    (Errno::INVAL, "EINVAL", "invalid argument"),
+    (Errno::IO, "EIO", "i/o error"),
+    (Errno::ISCONN, "EISCONN", "socket is already connected"),
+    (Errno::ISDIR, "EISDIR", "illegal operation on a directory"),
+    (Errno::LOOP, "ELOOP", "too many symbolic links encountered"),
+    (Errno::MFILE, "EMFILE", "too many open files"),
+    (Errno::MLINK, "EMLINK", "too many links"),
+    (Errno::MSGSIZE, "EMSGSIZE", "message too long"),
+    (Errno::NAMETOOLONG, "ENAMETOOLONG", "name too long"),
+    (Errno::NETDOWN, "ENETDOWN", "network is down"),
+    (Errno::NETUNREACH, "ENETUNREACH", "network is unreachable"),
+    (Errno::NFILE, "ENFILE", "file table overflow"),
+    (Errno::NOBUFS, "ENOBUFS", "no buffer space available"),
+    (Errno::NODATA, "ENODATA", "no data available"),
+    (Errno::NODEV, "ENODEV", "no such device"),
+    (Errno::NOENT, "ENOENT", "no such file or directory"),
+    (Errno::NOEXEC, "ENOEXEC", "exec format error"),
+    (Errno::NOMEM, "ENOMEM", "not enough memory"),
+    (Errno::NOPROTOOPT, "ENOPROTOOPT", "protocol not available"),
+    (Errno::NOSPC, "ENOSPC", "no space left on device"),
+    (Errno::NOSYS, "ENOSYS", "function not implemented"),
+    (Errno::NOTCONN, "ENOTCONN", "socket is not connected"),
+    (Errno::NOTDIR, "ENOTDIR", "not a directory"),
+    (Errno::NOTEMPTY, "ENOTEMPTY", "directory not empty"),
+    (Errno::NOTSOCK, "ENOTSOCK", "socket operation on non-socket"),
+    (Errno::NOTSUP, "ENOTSUP", "operation not supported on socket"),
+    (Errno::NOTTY, "ENOTTY", "inappropriate ioctl for device"),
+    (Errno::NXIO, "ENXIO", "no such device or address"),
+    (Errno::OVERFLOW, "EOVERFLOW", "value too large for defined data type"),
+    (Errno::PERM, "EPERM", "operation not permitted"),
+    (Errno::PIPE, "EPIPE", "broken pipe"),
+    (Errno::PROTO, "EPROTO", "protocol error"),
+    (Errno::PROTONOSUPPORT, "EPROTONOSUPPORT", "protocol not supported"),
+    (Errno::PROTOTYPE, "EPROTOTYPE", "protocol wrong type for socket"),
+    (Errno::RANGE, "ERANGE", "result too large"),
+    (Errno::ROFS, "EROFS", "read-only file system"),
+    (
+        Errno::SHUTDOWN,
+        "ESHUTDOWN",
+        "cannot send after transport endpoint shutdown",
+    ),
+    (Errno::SOCKTNOSUPPORT, "ESOCKTNOSUPPORT", "socket type not supported"),
+    (Errno::SPIPE, "ESPIPE", "invalid seek"),
+    (Errno::SRCH, "ESRCH", "no such process"),
+    (Errno::TIMEDOUT, "ETIMEDOUT", "connection timed out"),
+    (Errno::TXTBSY, "ETXTBSY", "text file is busy"),
+    (Errno::XDEV, "EXDEV", "cross-device link not permitted"),
 ];
 
 /// The class that Deno gives to `error`.
@@ -238,7 +233,7 @@ fn class(error: &io::Error) -> &'static str {
 fn code(error: &io::Error) -> Option<&'static str> {
     use io::ErrorKind;
     if let Some(errno) = Errno::from_io_error(error) {
-        return NAMES.iter().find(|(known, _)| *known == errno).map(|(_, name)| *name);
+        return ERRORS.iter().find(|row| row.0 == errno).map(|row| row.1);
     }
     match error.kind() {
         ErrorKind::AddrInUse => Some("EADDRINUSE"),
@@ -256,7 +251,7 @@ fn code(error: &io::Error) -> Option<&'static str> {
         ErrorKind::BrokenPipe => Some("EPIPE"),
         ErrorKind::TimedOut => Some("ETIMEDOUT"),
         ErrorKind::PermissionDenied => Some("EACCES"),
-        ErrorKind::WouldBlock => Some("EWOULDBLOCK"),
+        ErrorKind::WouldBlock => Some("EAGAIN"),
         _ => None,
     }
 }
@@ -303,6 +298,27 @@ mod tests {
 
         let canceled = SystemError::new(&io::Error::new(io::ErrorKind::NotFound, "gone"), "stat");
         assert_eq!((canceled.code, canceled.errno), ("ENOENT", -2));
+    }
+
+    #[test]
+    fn an_error_number_has_the_name_and_the_text_of_libuv_and_an_unknown_one_is_unknown() {
+        for (errno, code, text) in [
+            (Errno::NXIO, "ENXIO", "no such device or address"),
+            (Errno::NOTTY, "ENOTTY", "inappropriate ioctl for device"),
+            (Errno::OVERFLOW, "EOVERFLOW", "value too large for defined data type"),
+            (Errno::RANGE, "ERANGE", "result too large"),
+            (Errno::ILSEQ, "EILSEQ", "illegal byte sequence"),
+        ] {
+            let error = SystemError::from_errno(errno, "read");
+            assert_eq!(
+                (error.code, error.description, error.errno),
+                (code, text, -errno.raw_os_error())
+            );
+        }
+        assert_eq!(
+            SystemError::from_errno(Errno::from_raw_os_error(9999), "read").code,
+            "UNKNOWN"
+        );
     }
 
     #[test]

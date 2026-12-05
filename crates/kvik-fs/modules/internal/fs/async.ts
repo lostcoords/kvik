@@ -3,9 +3,8 @@
  * the callback form of `node:fs` throws a bad argument, and `node:fs/promises` rejects with it.
  */
 
-import { systemAsync, systemError } from "kvik:internal/errors";
+import { systemAsync } from "kvik:internal/errors";
 import type {
-  CopyOptions,
   Mode,
   OpenMode,
   PathLike,
@@ -13,26 +12,38 @@ import type {
   ReaddirOptions,
   RmOptions,
   WriteData,
+  WriteFileSettings,
 } from "kvik:internal/fs/core";
 import {
-  accessMode,
+  bitsOf,
   bytesOf,
-  copyError,
   decoded,
-  directoryError,
+  encoded,
   fdOf,
   flagsOf,
   isFd,
+  lengthOf,
+  mkdirOptionsOf,
   modeOf,
   optionsOf,
+  ownerOf,
   pathOf,
-  positionOf,
-  readdirAsync,
+  readdirOptionsOf,
+  readdirResult,
+  readPlanOf,
+  rmOptionsOf,
   Stats,
   secondsOf,
+  statOptionsOf,
+  validateRmdirOptions,
+  validateSymlinkType,
+  writeFileOptionsOf,
+  writePlanOf,
 } from "kvik:internal/fs/core";
 import * as native from "kvik:internal/fs/native";
-import type { BufferEncoding } from "node:buffer";
+import type { Buffer, BufferEncoding } from "node:buffer";
+
+export { cp } from "kvik:internal/fs/cp";
 
 /** The options of `readFile`. */
 export interface ReadFileOptions {
@@ -45,95 +56,17 @@ export interface WriteFileOptions {
   encoding?: BufferEncoding | null;
   mode?: Mode;
   flag?: OpenMode;
-}
-
-/** The options of `mkdir`. */
-export interface MkdirOptions {
-  recursive?: boolean;
-  mode?: Mode;
+  flush?: boolean;
 }
 
 /** The options of `stat` and `lstat`. */
 export interface StatOptions {
-  bigint?: boolean;
+  bigint?: false;
 }
 
-export function access(path: PathLike, mode?: number): Promise<void> {
-  return systemAsync(native.accessAsync(pathOf(path), accessMode(mode))).then(() => undefined);
-}
-
-export function stat(path: PathLike, _options?: StatOptions): Promise<Stats> {
-  return systemAsync(native.statAsync(pathOf(path), true)).then((facts) => new Stats(facts));
-}
-
-export function lstat(path: PathLike, _options?: StatOptions): Promise<Stats> {
-  return systemAsync(native.statAsync(pathOf(path), false)).then((facts) => new Stats(facts));
-}
-
-export function fstat(fd: number, _options?: StatOptions): Promise<Stats> {
-  return systemAsync(native.fstatAsync(fdOf(fd))).then((facts) => new Stats(facts));
-}
-
-export function readFile(
-  path: PathLike | number,
-  options?: ReadFileOptions | BufferEncoding | null,
-): Promise<string | Uint8Array> {
-  const settings = optionsOf<ReadFileOptions>(options);
-  const bytes = isFd(path)
-    ? native.readFdAsync(fdOf(path), undefined, null)
-    : native.readFileAsync(pathOf(path), flagsOf(settings.flag, "r"));
-  return systemAsync(bytes).then((read) => decoded(read, settings.encoding));
-}
-
-/** Write `data` to `path` with the flags `fallback` when the options give none. */
-function write(
-  path: PathLike | number,
-  data: WriteData,
-  options: WriteFileOptions | BufferEncoding | null | undefined,
-  fallback: string,
-): Promise<void> {
-  const settings = optionsOf<WriteFileOptions>(options);
-  const bytes = bytesOf(data, settings.encoding);
-  if (isFd(path)) return writeAll(fdOf(path), bytes);
-  const done = native.writeFileAsync(
-    pathOf(path),
-    bytes,
-    flagsOf(settings.flag, fallback),
-    modeOf(settings.mode, 0o666),
-  );
-  return systemAsync(done).then(() => undefined);
-}
-
-/** Write each byte of `bytes` to `fd`. */
-async function writeAll(fd: number, bytes: Uint8Array): Promise<void> {
-  let written = 0;
-  while (written < bytes.byteLength) {
-    written += await systemAsync(native.writeFdAsync(fd, bytes.subarray(written), null));
-  }
-}
-
-export function writeFile(
-  path: PathLike | number,
-  data: WriteData,
-  options?: WriteFileOptions | BufferEncoding | null,
-): Promise<void> {
-  return write(path, data, options, "w");
-}
-
-export function appendFile(
-  path: PathLike | number,
-  data: WriteData,
-  options?: WriteFileOptions | BufferEncoding | null,
-): Promise<void> {
-  return write(path, data, options, "a");
-}
-
-export function open(path: PathLike, flags?: OpenMode, mode?: Mode): Promise<number> {
-  return systemAsync(native.openAsync(pathOf(path), flagsOf(flags, "r"), modeOf(mode, 0o666)));
-}
-
-export function close(fd: number): Promise<void> {
-  return systemAsync(native.closeAsync(fdOf(fd))).then(() => undefined);
+/** The options of `realpath`, `readlink`, and `mkdtemp`. */
+export interface EncodingOptions {
+  encoding?: BufferEncoding | "buffer" | null;
 }
 
 /** The bytes that a `read` gives: the count, and the buffer. */
@@ -148,186 +81,223 @@ export interface WriteResult<T> {
   buffer: T;
 }
 
-/** Read at most `length` bytes of `fd` at `position` into `buffer` from `offset`. */
-export function read<T extends ArrayBufferView>(
-  fd: number,
-  buffer: T,
-  offset = 0,
-  length?: number,
-  position?: number | bigint | null,
-): Promise<ReadResult<T>> {
-  const target = bytesOf(buffer);
-  const count = length ?? target.byteLength - offset;
-  return systemAsync(native.readFdAsync(fdOf(fd), count, positionOf(position))).then((bytes) => {
-    target.set(bytes, offset);
-    return { bytesRead: bytes.byteLength, buffer };
+export function access(path: PathLike, mode?: number): Promise<void> {
+  return systemAsync(native.accessAsync(pathOf(path), bitsOf(mode)));
+}
+
+export function stat(path: PathLike, options?: StatOptions): Promise<Stats> {
+  statOptionsOf(options);
+  return systemAsync(native.statAsync(pathOf(path), true)).then((facts) => new Stats(facts));
+}
+
+export function lstat(path: PathLike, options?: StatOptions): Promise<Stats> {
+  statOptionsOf(options);
+  return systemAsync(native.statAsync(pathOf(path), false)).then((facts) => new Stats(facts));
+}
+
+export function fstat(fd: number, options?: StatOptions): Promise<Stats> {
+  statOptionsOf(options);
+  return systemAsync(native.fstatAsync(fdOf(fd))).then((facts) => new Stats(facts));
+}
+
+export function readFile(
+  path: PathLike | number,
+  options?: ReadFileOptions | BufferEncoding | null,
+): Promise<string | Buffer> {
+  const settings = optionsOf<ReadFileOptions>(options);
+  let bytes: Promise<Uint8Array>;
+  if (isFd(path)) {
+    bytes = native.readFdAsync(fdOf(path), undefined, null);
+  } else {
+    const target = pathOf(path);
+    bytes = native.readFileAsync(target, flagsOf(settings.flag, "r")).catch((record: object) => {
+      throw record instanceof Error ? record : { ...record, path: target };
+    });
+  }
+  return systemAsync(bytes).then((read) => decoded(read, settings.encoding));
+}
+
+/** Write each byte of `settings.bytes` to `fd`, and with `settings.flush` force it to the disk. */
+async function writeAll(fd: number, settings: WriteFileSettings): Promise<void> {
+  let written = 0;
+  while (written < settings.bytes.byteLength) {
+    written += await systemAsync(native.writeFdAsync(fd, settings.bytes.subarray(written), null));
+  }
+  if (settings.flush) await systemAsync(native.fsyncAsync(fd));
+}
+
+/** Write `data` to `path` with the flags `fallback` when the options give none. */
+function writeTo(
+  path: PathLike | number,
+  data: WriteData,
+  options: WriteFileOptions | BufferEncoding | null | undefined,
+  fallback: string,
+): Promise<void> {
+  const settings = writeFileOptionsOf(data, options, fallback);
+  if (isFd(path)) return writeAll(fdOf(path), settings);
+  return systemAsync(
+    native.writeFileAsync(pathOf(path), settings.bytes, settings.flags, settings.mode, settings.flush),
+  );
+}
+
+export function writeFile(
+  path: PathLike | number,
+  data: WriteData,
+  options?: WriteFileOptions | BufferEncoding | null,
+): Promise<void> {
+  return writeTo(path, data, options, "w");
+}
+
+export function appendFile(
+  path: PathLike | number,
+  data: WriteData,
+  options?: WriteFileOptions | BufferEncoding | null,
+): Promise<void> {
+  return writeTo(path, data, options, "a");
+}
+
+export function open(path: PathLike, flags?: OpenMode, mode?: Mode): Promise<number> {
+  return systemAsync(native.openAsync(pathOf(path), flagsOf(flags, "r"), modeOf(mode, 0o666)));
+}
+
+export function close(fd: number): Promise<void> {
+  return systemAsync(native.closeAsync(fdOf(fd)));
+}
+
+/** Read from `fd` into a buffer, in any form of the arguments of `read`: `(buffer, offset, length, position)`. */
+export function read(fd: number, ...args: unknown[]): Promise<ReadResult<ArrayBufferView>> {
+  const plan = readPlanOf(args);
+  const descriptor = fdOf(fd);
+  if (plan.length === 0) return Promise.resolve({ bytesRead: 0, buffer: plan.buffer });
+  return systemAsync(native.readFdAsync(descriptor, plan.length, plan.position)).then((bytes) => {
+    bytesOf(plan.buffer).set(bytes, plan.offset);
+    return { bytesRead: bytes.byteLength, buffer: plan.buffer };
   });
 }
 
-/** Write `data` to `fd` with one call, at `position`, or at the position of `fd`. */
-export function writeData<T extends WriteData>(
-  fd: number,
-  data: T,
-  offset?: number,
-  length?: number,
-  position?: number | null,
-): Promise<WriteResult<T>> {
-  let bytes = bytesOf(data);
-  if (typeof data !== "string")
-    bytes = bytes.subarray(offset ?? 0, length === undefined ? undefined : (offset ?? 0) + length);
-  const at = typeof data === "string" ? positionOf(offset) : positionOf(position);
-  return systemAsync(native.writeFdAsync(fdOf(fd), bytes, at)).then((bytesWritten) => ({ bytesWritten, buffer: data }));
+/** Write to `fd` with one call, in any form of the arguments of `write`: `(buffer, offset, length, position)`. */
+export function write(fd: number, data: unknown, ...args: unknown[]): Promise<WriteResult<WriteData>> {
+  const plan = writePlanOf([data, ...args]);
+  return systemAsync(native.writeFdAsync(fdOf(fd), plan.bytes, plan.position)).then((bytesWritten) => ({
+    bytesWritten,
+    buffer: data as WriteData,
+  }));
 }
 
 export function fsync(fd: number): Promise<void> {
-  return systemAsync(native.fsyncAsync(fdOf(fd))).then(() => undefined);
+  return systemAsync(native.fsyncAsync(fdOf(fd)));
 }
 
-export function ftruncate(fd: number, length = 0): Promise<void> {
-  return systemAsync(native.ftruncateAsync(fdOf(fd), length)).then(() => undefined);
+export function ftruncate(fd: number, length?: number): Promise<void> {
+  return systemAsync(native.ftruncateAsync(fdOf(fd), lengthOf(length)));
 }
 
 export function fchmod(fd: number, mode: Mode): Promise<void> {
-  return systemAsync(native.fchmodAsync(fdOf(fd), modeOf(mode, 0))).then(() => undefined);
+  return systemAsync(native.fchmodAsync(fdOf(fd), modeOf(mode)));
 }
 
 export function futimes(fd: number, atime: number | string | Date, mtime: number | string | Date): Promise<void> {
-  const done = native.futimesAsync(fdOf(fd), secondsOf(atime, "atime"), secondsOf(mtime, "mtime"));
-  return systemAsync(done).then(() => undefined);
+  const times = [secondsOf(atime, "atime"), secondsOf(mtime, "mtime")] as const;
+  return systemAsync(native.futimesAsync(fdOf(fd), ...times));
 }
 
-export function truncate(path: PathLike, length = 0): Promise<void> {
-  return systemAsync(native.truncateAsync(pathOf(path), length)).then(() => undefined);
+export function truncate(path: PathLike, length?: number): Promise<void> {
+  const size = lengthOf(length);
+  return systemAsync(native.truncateAsync(pathOf(path), size));
 }
 
 export function readdir(path: PathLike, options?: ReaddirOptions | BufferEncoding | null): Promise<ReaddirEntry[]> {
-  return readdirAsync(pathOf(path), optionsOf<ReaddirOptions>(options));
+  const target = pathOf(path);
+  const settings = readdirOptionsOf(options);
+  return systemAsync(native.readdirAsync(target, settings.recursive === true)).then((entries) =>
+    readdirResult(target, settings, entries),
+  );
 }
 
-export function mkdir(path: PathLike, options?: MkdirOptions | Mode): Promise<string | undefined> {
-  const settings = typeof options === "object" && options !== null ? options : { mode: options };
-  const done = native.mkdirAsync(pathOf(path), settings.recursive === true, modeOf(settings.mode, 0o777));
-  return systemAsync(done);
+export function mkdir(
+  path: PathLike,
+  options?: { recursive?: boolean; mode?: Mode } | Mode,
+): Promise<string | undefined> {
+  const settings = mkdirOptionsOf(options);
+  return systemAsync(native.mkdirAsync(pathOf(path), settings.recursive, settings.mode));
 }
 
-export function rmdir(path: PathLike, _options?: object): Promise<void> {
-  return systemAsync(native.rmdirAsync(pathOf(path))).then(() => undefined);
+export function rmdir(path: PathLike, options?: object): Promise<void> {
+  const target = pathOf(path);
+  validateRmdirOptions(options);
+  return systemAsync(native.rmdirAsync(target));
 }
 
 export function unlink(path: PathLike): Promise<void> {
-  return systemAsync(native.unlinkAsync(pathOf(path))).then(() => undefined);
+  return systemAsync(native.unlinkAsync(pathOf(path)));
 }
 
 export function rm(path: PathLike, options?: RmOptions): Promise<void> {
-  const target = pathOf(path);
-  const settings = options ?? {};
-  return (async () => {
-    let facts: native.Facts;
-    try {
-      facts = await native.statAsync(target, false);
-    } catch (failure) {
-      const error = systemError(failure) as { code?: string };
-      if (settings.force === true && error.code === "ENOENT") return;
-      throw error;
-    }
-    if (new Stats(facts).isDirectory() && settings.recursive !== true) throw directoryError(target);
-    await systemAsync(native.rmTreeAsync(target));
-  })();
+  const settings = rmOptionsOf(options);
+  return systemAsync(native.rmAsync(pathOf(path), settings.recursive, settings.force));
 }
 
 export function rename(oldPath: PathLike, newPath: PathLike): Promise<void> {
-  return systemAsync(native.renameAsync(pathOf(oldPath, "oldPath"), pathOf(newPath, "newPath"))).then(() => undefined);
+  return systemAsync(native.renameAsync(pathOf(oldPath, "oldPath"), pathOf(newPath, "newPath")));
 }
 
 export function copyFile(source: PathLike, destination: PathLike, mode?: number): Promise<void> {
-  const exclusive = (modeOf(mode, 0) & 1) !== 0;
-  const done = native.copyFileAsync(pathOf(source, "src"), pathOf(destination, "dest"), exclusive);
-  return systemAsync(done).then(() => undefined);
+  const exclusive = (bitsOf(mode) & 1) !== 0;
+  return systemAsync(native.copyFileAsync(pathOf(source, "src"), pathOf(destination, "dest"), exclusive));
 }
 
-export function realpath(
+/** The absolute path of `path` without links, in the form of the `realpath` of Node that is made of `lstat` calls. */
+export function realpath(path: PathLike, options?: EncodingOptions | BufferEncoding | null): Promise<string | Buffer> {
+  const settings = optionsOf<EncodingOptions>(options);
+  return systemAsync(native.realpathAsync(pathOf(path), false)).then((real) => encoded(real, settings.encoding));
+}
+
+/** The absolute path of `path` without links, in the form of `realpath(3)`. */
+export function realpathNative(
   path: PathLike,
-  options?: { encoding?: BufferEncoding | "buffer" | null } | BufferEncoding | null,
-): Promise<string | Uint8Array> {
-  const settings = optionsOf<{ encoding?: BufferEncoding | "buffer" | null }>(options);
-  return systemAsync(native.realpathAsync(pathOf(path))).then((real) =>
-    settings.encoding === "buffer" ? decoded(new TextEncoder().encode(real), "buffer") : real,
-  );
+  options?: EncodingOptions | BufferEncoding | null,
+): Promise<string | Buffer> {
+  const settings = optionsOf<EncodingOptions>(options);
+  return systemAsync(native.realpathAsync(pathOf(path), true)).then((real) => encoded(real, settings.encoding));
 }
 
-export function readlink(path: PathLike, _options?: object | string | null): Promise<string> {
-  return systemAsync(native.readlinkAsync(pathOf(path)));
+export function readlink(path: PathLike, options?: EncodingOptions | BufferEncoding | null): Promise<string | Buffer> {
+  const settings = optionsOf<EncodingOptions>(options);
+  return systemAsync(native.readlinkAsync(pathOf(path))).then((link) => encoded(link, settings.encoding));
 }
 
-export function symlink(target: PathLike, path: PathLike, _type?: string | null): Promise<void> {
-  return systemAsync(native.symlinkAsync(pathOf(target, "target"), pathOf(path))).then(() => undefined);
+export function symlink(target: PathLike, path: PathLike, type?: string | null): Promise<void> {
+  validateSymlinkType(type);
+  return systemAsync(native.symlinkAsync(pathOf(target, "target"), pathOf(path)));
 }
 
 export function link(existingPath: PathLike, newPath: PathLike): Promise<void> {
-  const done = native.linkAsync(pathOf(existingPath, "existingPath"), pathOf(newPath, "newPath"));
-  return systemAsync(done).then(() => undefined);
+  return systemAsync(native.linkAsync(pathOf(existingPath, "existingPath"), pathOf(newPath, "newPath")));
 }
 
 export function chmod(path: PathLike, mode: Mode): Promise<void> {
-  return systemAsync(native.chmodAsync(pathOf(path), modeOf(mode, 0))).then(() => undefined);
+  return systemAsync(native.chmodAsync(pathOf(path), modeOf(mode)));
 }
 
 export function chown(path: PathLike, uid: number, gid: number): Promise<void> {
-  return systemAsync(native.chownAsync(pathOf(path), uid, gid, true)).then(() => undefined);
+  return systemAsync(native.chownAsync(pathOf(path), ownerOf(uid, "uid"), ownerOf(gid, "gid"), true));
 }
 
 export function lchown(path: PathLike, uid: number, gid: number): Promise<void> {
-  return systemAsync(native.chownAsync(pathOf(path), uid, gid, false)).then(() => undefined);
+  return systemAsync(native.chownAsync(pathOf(path), ownerOf(uid, "uid"), ownerOf(gid, "gid"), false));
 }
 
 export function utimes(path: PathLike, atime: number | string | Date, mtime: number | string | Date): Promise<void> {
-  const done = native.utimesAsync(pathOf(path), secondsOf(atime, "atime"), secondsOf(mtime, "mtime"), true);
-  return systemAsync(done).then(() => undefined);
+  const times = [secondsOf(atime), secondsOf(mtime)] as const;
+  return systemAsync(native.utimesAsync(pathOf(path), ...times, true));
 }
 
 export function lutimes(path: PathLike, atime: number | string | Date, mtime: number | string | Date): Promise<void> {
-  const done = native.utimesAsync(pathOf(path), secondsOf(atime, "atime"), secondsOf(mtime, "mtime"), false);
-  return systemAsync(done).then(() => undefined);
+  const times = [secondsOf(atime), secondsOf(mtime)] as const;
+  return systemAsync(native.utimesAsync(pathOf(path), ...times, false));
 }
 
-export function mkdtemp(prefix: string, _options?: object | string | null): Promise<string> {
-  return systemAsync(native.mkdtempAsync(pathOf(prefix, "prefix")));
-}
-
-/** Copy `source` to `destination`, as `cp` of Node does. */
-async function copy(source: string, destination: string, options: CopyOptions): Promise<void> {
-  if (options.filter !== undefined && !(await options.filter(source, destination))) return;
-  const from = new Stats(await systemAsync(native.statAsync(source, false)));
-  if (from.isDirectory()) {
-    if (options.recursive !== true) {
-      throw copyError("ERR_FS_EISDIR", `Recursive option is required to copy a directory: ${source}`);
-    }
-    await systemAsync(native.mkdirAsync(destination, true, from.mode & 0o7777));
-    for (const entry of await systemAsync(native.readdirAsync(source))) {
-      await copy(`${source}/${entry.name}`, `${destination}/${entry.name}`, options);
-    }
-    return;
-  }
-  const exists = await native.statAsync(destination, false).then(
-    () => true,
-    () => false,
-  );
-  if (exists && options.force === false) {
-    if (options.errorOnExist === true)
-      throw copyError("ERR_FS_CP_EEXIST", `Target already exists: cp returned EEXIST (${destination} already exists)`);
-    return;
-  }
-  if (from.isSymbolicLink()) {
-    if (exists) await systemAsync(native.unlinkAsync(destination));
-    await systemAsync(native.symlinkAsync(await systemAsync(native.readlinkAsync(source)), destination));
-    return;
-  }
-  await systemAsync(native.copyFileAsync(source, destination, false));
-  if (options.preserveTimestamps === true) {
-    await systemAsync(native.utimesAsync(destination, from.atimeMs / 1000, from.mtimeMs / 1000, true));
-  }
-}
-
-export function cp(source: PathLike, destination: PathLike, options?: CopyOptions): Promise<void> {
-  return copy(pathOf(source, "src"), pathOf(destination, "dest"), options ?? {});
+export function mkdtemp(prefix: string, options?: EncodingOptions | BufferEncoding | null): Promise<string | Buffer> {
+  const settings = optionsOf<EncodingOptions>(options);
+  return systemAsync(native.mkdtempAsync(pathOf(prefix, "prefix"))).then((made) => encoded(made, settings.encoding));
 }

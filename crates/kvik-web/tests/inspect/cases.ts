@@ -19,6 +19,21 @@ class Named extends Error {
   override name = "Named";
 }
 
+const CUSTOM = Symbol.for("nodejs.util.inspect.custom");
+
+/** An object that `inspect` shows with the text or the value that `show` gives. */
+function customInspect(
+  show: (depth: number, options: { stylize: unknown }, inspect: (value: unknown, options?: unknown) => string) => unknown,
+): object {
+  return { [CUSTOM]: show };
+}
+
+class HasCustom {
+  [CUSTOM](): string {
+    return "<has custom>";
+  }
+}
+
 const cyclic: Record<string, unknown> = { name: "self" };
 cyclic.self = cyclic;
 const pair: unknown[] = [1];
@@ -135,4 +150,16 @@ export const cases: [string, () => unknown][] = [
   ["type error without a stack", () => withoutStack(new TypeError("bad type"))],
   ["named error without a stack", () => withoutStack(new Named("custom"))],
   ["error with a code and without a stack", () => Object.assign(withoutStack(new Error("failed")), { code: "ENOENT" })],
+  ["custom inspect with a text", () => ({ custom: customInspect(() => "<custom>") })],
+  ["custom inspect in an array", () => [customInspect(() => "<custom>"), 1]],
+  ["custom inspect on lines", () => ({ outer: { custom: customInspect(() => "a\nb") } })],
+  ["custom inspect with an object", () => customInspect(() => ({ replaced: [1, 2] }))],
+  [
+    "custom inspect arguments",
+    () => ({
+      shown: customInspect((depth, options, inspect) => `${depth} ${typeof options.stylize} ${inspect({ a: [1] }, options)}`),
+    }),
+  ],
+  ["custom inspect of a prototype", () => HasCustom.prototype],
+  ["custom inspect of an instance", () => new HasCustom()],
 ];

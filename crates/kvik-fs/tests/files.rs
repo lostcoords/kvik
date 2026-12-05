@@ -1,12 +1,11 @@
 //! The work of `node:fs` on real files, with the results that Node gives for the same calls.
 
+mod common;
+
 #[tokio::test(flavor = "local")]
 async fn the_sync_callback_and_promise_forms_give_the_results_of_node() {
     let folder = kvik_core::testing::folder("kvik-fs-files");
-    let runtime = kvik_core::testing::runtime("kvik-fs-files").await;
-    kvik_web::install(&runtime).await.unwrap();
-    kvik_node::install(&runtime).await.unwrap();
-    kvik_fs::install(&runtime).await.unwrap();
+    let runtime = common::runtime("kvik-fs-files").await;
 
     let source = r#"
         import fs from "node:fs";
@@ -98,4 +97,39 @@ async fn the_sync_callback_and_promise_forms_give_the_results_of_node() {
             "after the call, callback null pq",
         ]
     );
+}
+
+#[tokio::test(flavor = "local")]
+async fn cp_checks_the_paths_before_it_changes_anything_and_keeps_the_files_of_node() {
+    let (result, node) = common::run_script("cp").await;
+    assert_eq!(result, node);
+}
+
+#[tokio::test(flavor = "local")]
+async fn the_arguments_and_the_results_of_each_operation_are_those_of_node() {
+    let (result, node) = common::run_script("behaviors").await;
+    assert_eq!(result, node);
+}
+
+/// Node does not order the calls on one `FileHandle`: its writes `a`, `b`, `c` give `acb`. Here a call waits for the calls
+/// before it, and `close` waits for all of them.
+#[tokio::test(flavor = "local")]
+async fn the_calls_on_a_file_handle_run_in_order_and_close_waits_for_them() {
+    let folder = kvik_core::testing::folder("kvik-fs-handle-order");
+    let runtime = common::runtime("kvik-fs-handle-order").await;
+    let source = r#"
+        import fs from "node:fs";
+        import * as promises from "node:fs/promises";
+        const path = `${FOLDER}/order`;
+        const handle = await promises.open(path, "w+");
+        const calls = [handle.write("a"), handle.write("b"), handle.write("c")];
+        const closing = handle.close();
+        const afterClose = handle.write("d").then(() => "written", (error) => error.code);
+        await Promise.all(calls);
+        await closing;
+        globalThis.result = `${fs.readFileSync(path, "utf8")} ${await afterClose} ${handle.fd}`;
+    "#
+    .replace("FOLDER", &format!("{:?}", folder.display().to_string()));
+    let result = kvik_core::testing::run_module(&runtime, "kvik-fs-handle-order", &source).await;
+    assert_eq!(result, "abc EBADF -1");
 }

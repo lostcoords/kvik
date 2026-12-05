@@ -408,5 +408,40 @@
     "name": "error with a code and without a stack",
     "default": "[Error: failed] { code: \"ENOENT\" }",
     "std": "[Error: failed] {\n  code: \"ENOENT\",\n}"
+  },
+  {
+    "name": "custom inspect with a text",
+    "default": "{ custom: <custom> }",
+    "std": "{\n  custom: <custom>,\n}"
+  },
+  {
+    "name": "custom inspect in an array",
+    "default": "[ <custom>, 1 ]",
+    "std": "[\n  <custom>,\n  1,\n]"
+  },
+  {
+    "name": "custom inspect on lines",
+    "default": "{\n  outer: {\n    custom: a\n    b\n  }\n}",
+    "std": "{\n  outer: {\n    custom: a\n    b,\n  },\n}"
+  },
+  {
+    "name": "custom inspect with an object",
+    "default": "{ replaced: [ 1, 2 ] }",
+    "std": "{\n  replaced: [\n    1,\n    2,\n  ],\n}"
+  },
+  {
+    "name": "custom inspect arguments",
+    "default": "{ shown: 3 function { a: [ 1 ] } }",
+    "std": "{\n  shown: Infinity function {\n    a: [\n      1\n    ]\n  },\n}"
+  },
+  {
+    "name": "custom inspect of a prototype",
+    "default": "{}",
+    "std": "{}"
+  },
+  {
+    "name": "custom inspect of an instance",
+    "default": "<has custom>",
+    "std": "<has custom>"
   }
 ]

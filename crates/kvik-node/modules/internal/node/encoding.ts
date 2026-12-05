@@ -18,26 +18,24 @@ const NAMES: Readonly<Record<string, Encoding>> = {
   hex: "hex",
 };
 
-/** The value of each base64 character of both alphabets, and 255 for another byte. Node reads the low byte of a unit. */
-const SEXTETS = new Uint8Array(256).fill(255);
-const DIGITS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-for (let index = 0; index < DIGITS.length; index++) SEXTETS[DIGITS.charCodeAt(index)] = index;
-SEXTETS[0x2d] = 62;
-SEXTETS[0x5f] = 63;
-
-/** The value of each hex digit, and 255 for another byte. */
-const NIBBLES = new Uint8Array(256).fill(255);
-const HEX_DIGITS = "0123456789abcdef";
-for (let index = 0; index < HEX_DIGITS.length; index++) {
-  NIBBLES[HEX_DIGITS.charCodeAt(index)] = index;
-  NIBBLES[HEX_DIGITS.toUpperCase().charCodeAt(index)] = index;
-}
-
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /** The characters that one call of `String.fromCharCode` takes. */
 const CHUNK = 4096;
+
+/**
+ * The string whose UTF-16 units are the items of `units`.
+ *
+ * @param units The units, each one below 65536.
+ */
+function charsOf(units: Uint8Array | Uint16Array): string {
+  let text = "";
+  for (let start = 0; start < units.length; start += CHUNK) {
+    text += String.fromCharCode.apply(null, units.subarray(start, start + CHUNK) as unknown as number[]);
+  }
+  return text;
+}
 
 /**
  * The canonical encoding of `name`, or `undefined` when `name` is no encoding. The case does not matter.
@@ -93,26 +91,15 @@ export function decode(bytes: Uint8Array, encoding: Encoding): string {
     case "utf8":
       return decoder.decode(bytes);
     case "utf16le": {
-      let text = "";
-      const length = bytes.length >> 1;
-      for (let start = 0; start < length; start += CHUNK) {
-        const units: number[] = [];
-        for (let index = start; index < Math.min(length, start + CHUNK); index++) {
-          units.push((bytes[index * 2] as number) | ((bytes[index * 2 + 1] as number) << 8));
-        }
-        text += String.fromCharCode(...units);
-      }
-      return text;
+      const units = new Uint16Array(bytes.length >> 1);
+      new Uint8Array(units.buffer).set(new Uint8Array(bytes.buffer, bytes.byteOffset, units.length * 2));
+      return charsOf(units);
     }
     case "latin1":
     case "ascii": {
-      const mask = encoding === "ascii" ? 0x7f : 0xff;
-      let text = "";
-      for (let start = 0; start < bytes.length; start += CHUNK) {
-        const units = Array.from(bytes.subarray(start, start + CHUNK), (byte) => byte & mask);
-        text += String.fromCharCode(...units);
-      }
-      return text;
+      const text = charsOf(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.length));
+      if (encoding === "latin1") return text;
+      return text.replace(/[\x80-\xff]/g, (character) => String.fromCharCode(character.charCodeAt(0) & 0x7f));
     }
     case "base64":
       return bytes.toBase64();
@@ -124,93 +111,53 @@ export function decode(bytes: Uint8Array, encoding: Encoding): string {
 }
 
 /**
- * The bytes of a base64 or base64url text. A text that the engine takes as a whole goes the fast way. Both alphabets are valid, a character outside them is skipped, and the first
- * `=` ends the text. The bits of an incomplete last byte are dropped. As in Node, only the low byte of a UTF-16 unit
- * counts, so U+0141 is `A` and U+D83D is `=`.
+ * `text` with each UTF-16 unit above 0xFF cut to its low byte. Node decodes a base64 or hex text from the low bytes of
+ * its units: U+0141 is `A`, and U+D83D is `=`.
+ *
+ * @param text The base64 or hex text.
+ */
+function lowBytes(text: string): string {
+  return text.replace(/[\u0100-\uffff]/g, (unit) => String.fromCharCode(unit.charCodeAt(0) & 0xff));
+}
+
+/**
+ * The bytes of a base64 or base64url text. Both alphabets are valid, a character outside them is skipped, and the first
+ * `=` ends the text. A last digit with no byte and the bits of an incomplete last byte are dropped. A text that the
+ * engine takes as it is goes the fast way.
  *
  * @param text The base64 text.
  */
 function fromBase64(text: string): Uint8Array {
-  for (const alphabet of ["base64", "base64url"] as const) {
-    try {
-      return Uint8Array.fromBase64(text, { alphabet, lastChunkHandling: "loose" });
-    } catch {}
+  try {
+    return Uint8Array.fromBase64(text, { lastChunkHandling: "loose" });
+  } catch {
+    const bytes = lowBytes(text);
+    const end = bytes.indexOf("=");
+    const digits = (end === -1 ? bytes : bytes.slice(0, end))
+      .replace(/[^A-Za-z0-9+/_-]/g, "")
+      .replaceAll("-", "+")
+      .replaceAll("_", "/");
+    return Uint8Array.fromBase64(digits.length % 4 === 1 ? digits.slice(0, -1) : digits, {
+      lastChunkHandling: "loose",
+    });
   }
-  const bytes = new Uint8Array((text.length * 3) >> 2);
-  let written = 0;
-  let bits = 0;
-  let count = 0;
-  for (let index = 0; index < text.length; index++) {
-    const code = text.charCodeAt(index) & 0xff;
-    if (code === 0x3d) break;
-    const sextet = SEXTETS[code] as number;
-    if (sextet === 255) continue;
-    bits = (bits << 6) | sextet;
-    count += 6;
-    if (count >= 8) {
-      count -= 8;
-      bytes[written++] = (bits >> count) & 0xff;
-      bits &= (1 << count) - 1;
-    }
-  }
-  return bytes.subarray(0, written);
 }
 
 /**
  * The bytes of a hex text: each pair of hex digits is a byte. The bytes end before the first pair with a character
- * that is no hex digit, and a lone digit at the end is dropped. As in Node, only the low byte of a UTF-16 unit counts.
+ * that is no hex digit, and a lone digit at the end is dropped. A text that the engine takes as it is goes the fast
+ * way.
  *
  * @param text The hex text.
  */
 function fromHex(text: string): Uint8Array {
-  if (text.length % 2 === 0) {
-    try {
-      return Uint8Array.fromHex(text);
-    } catch {
-      return decodeHex(text);
-    }
+  try {
+    return Uint8Array.fromHex(text);
+  } catch {
+    const digits = lowBytes(text);
+    const invalid = digits.search(/[^0-9a-fA-F]/);
+    return Uint8Array.fromHex(digits.slice(0, (invalid === -1 ? digits.length : invalid) & ~1));
   }
-  return decodeHex(text);
-}
-
-/**
- * The bytes of the pairs of hex digits at the start of `text`.
- *
- * @param text The hex text.
- */
-function decodeHex(text: string): Uint8Array {
-  const bytes = new Uint8Array(text.length >> 1);
-  let written = 0;
-  for (; written < bytes.length; written++) {
-    const high = NIBBLES[text.charCodeAt(written * 2) & 0xff] as number;
-    const low = NIBBLES[text.charCodeAt(written * 2 + 1) & 0xff] as number;
-    if (high === 255 || low === 255) break;
-    bytes[written] = high * 16 + low;
-  }
-  return bytes.subarray(0, written);
-}
-
-/**
- * The number of bytes of `text` in UTF-8, with U+FFFD for a lone surrogate.
- *
- * @param text The string.
- */
-export function utf8Length(text: string): number {
-  let length = 0;
-  for (let index = 0; index < text.length; index++) {
-    const unit = text.charCodeAt(index);
-    if (unit < 0x80) {
-      length += 1;
-    } else if (unit < 0x8_00) {
-      length += 2;
-    } else if (unit >= 0xd8_00 && unit < 0xdc_00 && (text.charCodeAt(index + 1) & 0xfc_00) === 0xdc_00) {
-      length += 4;
-      index += 1;
-    } else {
-      length += 3;
-    }
-  }
-  return length;
 }
 
 /**
@@ -223,7 +170,7 @@ export function utf8Length(text: string): number {
 export function byteLength(text: string, encoding: Encoding): number {
   switch (encoding) {
     case "utf8":
-      return utf8Length(text);
+      return encoder.encode(text).length;
     case "utf16le":
       return text.length * 2;
     case "latin1":

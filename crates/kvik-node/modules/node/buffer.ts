@@ -1,13 +1,6 @@
 /** The code of `node:buffer`. Its declaration is `types/buffer.d.ts`. */
 
-import {
-  decode,
-  type Encoding,
-  encode,
-  byteLength as encodedLength,
-  encodingOf,
-  utf8Length,
-} from "kvik:internal/node/encoding";
+import { decode, type Encoding, encode, byteLength as encodedLength, encodingOf } from "kvik:internal/node/encoding";
 import {
   bufferOutOfBounds,
   coded,
@@ -18,7 +11,7 @@ import {
   unknownEncoding,
 } from "kvik:internal/node/errors";
 import { validateInteger, validateNumber, validateString } from "kvik:internal/node/validators";
-import type { BufferConstructor, BufferEncoding } from "node:buffer";
+import type { BufferConstructor, BufferEncoding, Buffer as BufferInterface } from "node:buffer";
 
 export const kMaxLength = 2 ** 31 - 1;
 export const kStringMaxLength = 2 ** 30 - 1;
@@ -30,8 +23,15 @@ export const constants = Object.defineProperties(
   },
 ) as { readonly MAX_LENGTH: number; readonly MAX_STRING_LENGTH: number };
 
-/** The bytes of a `Buffer` that no value of an integer type shares: the scratch of the float reads and writes. */
-const scratch = new DataView(new ArrayBuffer(8));
+/** The count of bytes that the text of a `Buffer` shows. The default export sets it. */
+export let INSPECT_MAX_BYTES = 50;
+
+/** The bytes of a `Buffer` that no value of an integer type shares: the scratch of the float and bigint accessors. */
+const scratchBytes = new Uint8Array(8);
+const scratch = new DataView(scratchBytes.buffer);
+
+const nativeIndexOf = Uint8Array.prototype.indexOf;
+const nativeLastIndexOf = Uint8Array.prototype.lastIndexOf;
 
 const WANTED_BYTES = "an instance of Buffer or Uint8Array";
 
@@ -41,20 +41,18 @@ const WANTED_BYTES = "an instance of Buffer or Uint8Array";
  * @param value The value to test.
  */
 function isArrayBuffer(value: unknown): value is ArrayBuffer {
-  const tag = Object.prototype.toString.call(value);
-  return tag === "[object ArrayBuffer]" || tag === "[object SharedArrayBuffer]";
+  return value instanceof ArrayBuffer || value instanceof SharedArrayBuffer;
 }
 
 /**
- * Check an integer argument against its range, with the default range of an offset.
+ * Check an integer argument against its range, from 0 to `max`.
  *
  * @param value The argument.
  * @param name Its name in the message.
- * @param min The least value.
  * @param max The greatest value.
  */
-function validateOffset(value: unknown, name: string, min = 0, max = kMaxLength): asserts value is number {
-  validateInteger(value, name, min, max);
+function validateOffset(value: unknown, name: string, max = kMaxLength): asserts value is number {
+  validateInteger(value, name, 0, max);
 }
 
 /**
@@ -82,12 +80,27 @@ function boundsError(value: unknown, length: number, type?: string): never {
  * @param size The count of bytes.
  */
 function checkBounds(bytes: Uint8Array, offset: unknown, size: number): asserts offset is number {
-  validateNumber(offset, "offset");
-  if (bytes[offset] === undefined || bytes[offset + size - 1] === undefined) boundsError(offset, bytes.length - size);
+  if (typeof offset !== "number") validateNumber(offset, "offset");
+  if (bytes[offset as number] === undefined || bytes[(offset as number) + size - 1] === undefined) {
+    boundsError(offset, bytes.length - size);
+  }
 }
 
 /**
- * The integer of `size` bytes at `offset`.
+ * Check the arguments of `readUIntLE` and the others, which take the count of bytes after the offset.
+ *
+ * @param offset The offset of the argument.
+ * @param byteLength The count of bytes, from 1 to 6.
+ */
+function checkVariable(offset: unknown, byteLength: unknown): asserts byteLength is number {
+  if (offset === undefined) throw invalidArgType("offset", "of type number", offset);
+  if (typeof byteLength !== "number" || !(byteLength >= 1 && byteLength <= 6) || !Number.isInteger(byteLength)) {
+    boundsError(byteLength, 6, "byteLength");
+  }
+}
+
+/**
+ * The integer of `size` bytes at `offset`. The sizes 1, 2, and 4 have no loop.
  *
  * @param bytes The bytes.
  * @param offset The offset of the argument.
@@ -97,15 +110,29 @@ function checkBounds(bytes: Uint8Array, offset: unknown, size: number): asserts 
  */
 function readInteger(bytes: Uint8Array, offset: unknown, size: number, little: boolean, signed: boolean): number {
   checkBounds(bytes, offset, size);
-  let value = 0;
-  for (let index = 0; index < size; index++) {
-    value = value * 256 + (bytes[little ? offset + size - 1 - index : offset + index] as number);
+  const first = bytes[offset] as number;
+  let value = first;
+  if (size === 2) {
+    const last = bytes[offset + 1] as number;
+    value = little ? first + last * 256 : first * 256 + last;
+  } else if (size === 4) {
+    const second = bytes[offset + 1] as number;
+    const third = bytes[offset + 2] as number;
+    const last = bytes[offset + 3] as number;
+    value = little
+      ? first + second * 2 ** 8 + third * 2 ** 16 + last * 2 ** 24
+      : first * 2 ** 24 + second * 2 ** 16 + third * 2 ** 8 + last;
+  } else if (size !== 1) {
+    value = 0;
+    for (let index = 0; index < size; index++) {
+      value = value * 256 + (bytes[little ? offset + size - 1 - index : offset + index] as number);
+    }
   }
   return signed && value >= 2 ** (size * 8 - 1) ? value - 2 ** (size * 8) : value;
 }
 
 /**
- * Write the integer `value` of `size` bytes at `offset`.
+ * Write the integer `input` of `size` bytes at `offset`. The sizes 1, 2, and 4 have no loop.
  *
  * @param bytes The bytes.
  * @param input The value.
@@ -123,21 +150,41 @@ function writeInteger(
   little: boolean,
   signed: boolean,
 ): number {
-  const number = +(input as number);
+  const value = +(input as number);
   const min = signed ? -(2 ** (size * 8 - 1)) : 0;
   const max = signed ? 2 ** (size * 8 - 1) - 1 : 2 ** (size * 8) - 1;
-  if (number > max || number < min) {
+  if (value > max || value < min) {
     let range = `>= ${min} and <= ${max}`;
     if (size > 4)
       range = signed ? `>= -(2 ** ${size * 8 - 1}) and < 2 ** ${size * 8 - 1}` : `>= 0 and < 2 ** ${size * 8}`;
-    throw outOfRange("value", range, number);
+    throw outOfRange("value", range, value);
   }
   checkBounds(bytes, offset, size);
-  let rest = Math.trunc(number);
-  if (rest < 0) rest += 2 ** (size * 8);
-  for (let index = 0; index < size; index++) {
-    bytes[little ? offset + index : offset + size - 1 - index] = rest % 256;
-    rest = Math.floor(rest / 256);
+  if (size === 1 || size === 2 || size === 4) {
+    const wrapped = value | 0;
+    if (size === 1) {
+      bytes[offset] = wrapped;
+    } else if (size === 2) {
+      bytes[little ? offset : offset + 1] = wrapped;
+      bytes[little ? offset + 1 : offset] = wrapped >> 8;
+    } else if (little) {
+      bytes[offset] = wrapped;
+      bytes[offset + 1] = wrapped >> 8;
+      bytes[offset + 2] = wrapped >> 16;
+      bytes[offset + 3] = wrapped >> 24;
+    } else {
+      bytes[offset + 3] = wrapped;
+      bytes[offset + 2] = wrapped >> 8;
+      bytes[offset + 1] = wrapped >> 16;
+      bytes[offset] = wrapped >> 24;
+    }
+  } else {
+    let rest = Math.trunc(value);
+    if (rest < 0) rest += 2 ** (size * 8);
+    for (let index = 0; index < size; index++) {
+      bytes[little ? offset + index : offset + size - 1 - index] = rest % 256;
+      rest = Math.floor(rest / 256);
+    }
   }
   return offset + size;
 }
@@ -152,11 +199,8 @@ function writeInteger(
  */
 function readBigInteger(bytes: Uint8Array, offset: unknown, little: boolean, signed: boolean): bigint {
   checkBounds(bytes, offset, 8);
-  let value = 0n;
-  for (let index = 0; index < 8; index++) {
-    value = (value << 8n) | BigInt(bytes[little ? offset + 7 - index : offset + index] as number);
-  }
-  return signed ? BigInt.asIntN(64, value) : value;
+  for (let index = 0; index < 8; index++) scratchBytes[index] = bytes[offset + index] as number;
+  return signed ? scratch.getBigInt64(0, little) : scratch.getBigUint64(0, little);
 }
 
 /**
@@ -177,11 +221,9 @@ function writeBigInteger(bytes: Uint8Array, value: unknown, offset: unknown, lit
     throw outOfRange("value", range, value);
   }
   checkBounds(bytes, offset, 8);
-  let rest = BigInt.asUintN(64, value as bigint);
-  for (let index = 0; index < 8; index++) {
-    bytes[little ? offset + index : offset + 7 - index] = Number(rest & 0xffn);
-    rest >>= 8n;
-  }
+  if (signed) scratch.setBigInt64(0, value as bigint, little);
+  else scratch.setBigUint64(0, value as bigint, little);
+  for (let index = 0; index < 8; index++) bytes[offset + index] = scratchBytes[index] as number;
   return offset + 8;
 }
 
@@ -195,7 +237,7 @@ function writeBigInteger(bytes: Uint8Array, value: unknown, offset: unknown, lit
  */
 function readFloat(bytes: Uint8Array, offset: unknown, size: number, little: boolean): number {
   checkBounds(bytes, offset, size);
-  for (let index = 0; index < size; index++) scratch.setUint8(index, bytes[offset + index] as number);
+  for (let index = 0; index < size; index++) scratchBytes[index] = bytes[offset + index] as number;
   return size === 4 ? scratch.getFloat32(0, little) : scratch.getFloat64(0, little);
 }
 
@@ -214,56 +256,8 @@ function writeFloat(bytes: Uint8Array, value: unknown, offset: unknown, size: nu
   checkBounds(bytes, offset, size);
   if (size === 4) scratch.setFloat32(0, number, little);
   else scratch.setFloat64(0, number, little);
-  for (let index = 0; index < size; index++) bytes[offset + index] = scratch.getUint8(index);
+  for (let index = 0; index < size; index++) bytes[offset + index] = scratchBytes[index] as number;
   return offset + size;
-}
-
-/**
- * The unsigned or signed integer of `byteLength` bytes at `offset`, for `readUIntLE` and the others.
- *
- * @param bytes The bytes.
- * @param offset The offset of the argument.
- * @param byteLength The count of bytes.
- * @param little The first byte is the least significant.
- * @param signed The bytes are a two's complement integer.
- */
-function readVariable(
-  bytes: Uint8Array,
-  offset: unknown,
-  byteLength: unknown,
-  little: boolean,
-  signed: boolean,
-): number {
-  if (offset === undefined) throw invalidArgType("offset", "of type number", offset);
-  if (typeof byteLength !== "number" || !(byteLength >= 1 && byteLength <= 6) || !Number.isInteger(byteLength)) {
-    boundsError(byteLength, 6, "byteLength");
-  }
-  return readInteger(bytes, offset, byteLength, little, signed);
-}
-
-/**
- * Write the integer `value` of `byteLength` bytes at `offset`, for `writeUIntLE` and the others.
- *
- * @param bytes The bytes.
- * @param value The value.
- * @param offset The offset of the argument.
- * @param byteLength The count of bytes.
- * @param little The first byte is the least significant.
- * @param signed The value is a two's complement integer.
- */
-function writeVariable(
-  bytes: Uint8Array,
-  value: unknown,
-  offset: unknown,
-  byteLength: unknown,
-  little: boolean,
-  signed: boolean,
-): number {
-  if (offset === undefined) throw invalidArgType("offset", "of type number", offset);
-  if (typeof byteLength !== "number" || !(byteLength >= 1 && byteLength <= 6) || !Number.isInteger(byteLength)) {
-    boundsError(byteLength, 6, "byteLength");
-  }
-  return writeInteger(bytes, value, offset, byteLength, little, signed);
 }
 
 /**
@@ -292,8 +286,24 @@ function bytesOf(view: ArrayBufferView): Uint8Array {
 }
 
 /**
+ * `needle` from its second byte on is in `haystack` at `index`.
+ *
+ * @param haystack The bytes to search.
+ * @param needle The bytes to find.
+ * @param index Where the first byte of `needle` is in `haystack`.
+ * @param size The count of bytes to compare.
+ */
+function continuesAt(haystack: Uint8Array, needle: Uint8Array, index: number, size: number): boolean {
+  for (let inner = 1; inner < size; inner++) {
+    if (haystack[index + inner] !== needle[inner]) return false;
+  }
+  return true;
+}
+
+/**
  * The index of the first match of `needle` in `haystack` from `start`, or the last match at or before `start`. A match
- * of UTF-16 text sits at an even index.
+ * of UTF-16 text sits at an even index. The native search of a byte array finds each place where the first byte of
+ * `needle` is, and the bytes after it are compared here.
  *
  * @param haystack The bytes to search.
  * @param needle The bytes to find.
@@ -323,21 +333,26 @@ function indexOfBytes(
   if (needle.length === 0) return start;
   if (length === 0 || start <= -1) return -1;
   if ((forward && needle.length + start > length) || needle.length > length) return -1;
-  const step = aligned ? 2 : 1;
   const size = aligned ? needle.length - (needle.length % 2) : needle.length;
   const limit = aligned ? length - (length % 2) : length;
   if (size === 0 || size > limit) return -1;
-  const matchesAt = (index: number): boolean => {
-    for (let inner = 0; inner < size; inner++) {
-      if (haystack[index + inner] !== needle[inner]) return false;
-    }
-    return true;
-  };
+  const first = needle[0] as number;
   let index = aligned ? start - (start % 2) : start;
   if (forward) {
-    for (; index + size <= limit; index += step) if (matchesAt(index)) return index;
+    while (index + size <= limit) {
+      index = nativeIndexOf.call(haystack, first, index);
+      if (index === -1 || index + size > limit) return -1;
+      if ((!aligned || index % 2 === 0) && continuesAt(haystack, needle, index, size)) return index;
+      index++;
+    }
   } else {
-    for (index = Math.min(index, limit - size); index >= 0; index -= step) if (matchesAt(index)) return index;
+    index = Math.min(index, limit - size);
+    while (index >= 0) {
+      index = nativeLastIndexOf.call(haystack, first, index);
+      if (index === -1) return -1;
+      if ((!aligned || index % 2 === 0) && continuesAt(haystack, needle, index, size)) return index;
+      index--;
+    }
   }
   return -1;
 }
@@ -440,7 +455,23 @@ function adjustOffset(offset: unknown, length: number): number {
 }
 
 /**
- * Swap the bytes of each unit of `size` bytes.
+ * The index that an argument of `utf8Slice`, `utf8Write`, and the others gives: its integer part, 0 for `NaN`.
+ *
+ * @param value The argument.
+ * @param fallback The index when there is no argument.
+ * @param outside The name of the argument for the error of an encoding of bytes, or `undefined` for the other error.
+ */
+function indexArgument(value: unknown, fallback: number, outside?: string): number {
+  if (value === undefined) return fallback;
+  const index = Math.trunc(Number(value)) || 0;
+  if (index >= 0) return index;
+  throw outside === undefined
+    ? coded(RangeError, "ERR_OUT_OF_RANGE", "Index out of range")
+    : bufferOutOfBounds(outside);
+}
+
+/**
+ * Swap the bytes of each unit of `size` bytes, in place.
  *
  * @param bytes The bytes.
  * @param size The size of a unit.
@@ -448,31 +479,35 @@ function adjustOffset(offset: unknown, length: number): number {
 function swap(bytes: Uint8Array, size: number): void {
   if (bytes.length % size !== 0) throw invalidBufferSize(`${size * 8}-bits`);
   for (let start = 0; start < bytes.length; start += size) {
-    bytes.subarray(start, start + size).reverse();
+    for (let index = 0; index < size / 2; index++) {
+      const other = start + size - 1 - index;
+      const byte = bytes[start + index] as number;
+      bytes[start + index] = bytes[other] as number;
+      bytes[other] = byte;
+    }
   }
 }
 
-/** A `Uint8Array` with the methods of Node. `Buffer.prototype` is its prototype. */
-class FastBuffer extends Uint8Array<ArrayBuffer> {
-  declare readonly readUint8: FastBuffer["readUInt8"];
-  declare readonly readUint16LE: FastBuffer["readUInt16LE"];
-  declare readonly readUint16BE: FastBuffer["readUInt16BE"];
-  declare readonly readUint32LE: FastBuffer["readUInt32LE"];
-  declare readonly readUint32BE: FastBuffer["readUInt32BE"];
-  declare readonly readUintLE: FastBuffer["readUIntLE"];
-  declare readonly readUintBE: FastBuffer["readUIntBE"];
-  declare readonly readBigUint64LE: FastBuffer["readBigUInt64LE"];
-  declare readonly readBigUint64BE: FastBuffer["readBigUInt64BE"];
-  declare readonly writeUint8: FastBuffer["writeUInt8"];
-  declare readonly writeUint16LE: FastBuffer["writeUInt16LE"];
-  declare readonly writeUint16BE: FastBuffer["writeUInt16BE"];
-  declare readonly writeUint32LE: FastBuffer["writeUInt32LE"];
-  declare readonly writeUint32BE: FastBuffer["writeUInt32BE"];
-  declare readonly writeUintLE: FastBuffer["writeUIntLE"];
-  declare readonly writeUintBE: FastBuffer["writeUIntBE"];
-  declare readonly writeBigUint64LE: FastBuffer["writeBigUInt64LE"];
-  declare readonly writeBigUint64BE: FastBuffer["writeBigUInt64BE"];
+/** The members that the tables `ACCESSORS` and `ENCODING_METHODS` add to the prototype of a `Buffer`. */
+type Generated = Pick<
+  BufferInterface,
+  Exclude<
+    Extract<
+      keyof BufferInterface,
+      `read${string}` | `write${string}` | `${string}Slice` | `${string}Write` | "parent" | "offset"
+    >,
+    "write"
+  >
+>;
 
+const Bytes = Uint8Array as unknown as new (
+  source: number | ArrayLike<number> | ArrayBuffer,
+  byteOffset?: number,
+  length?: number,
+) => Uint8Array<ArrayBuffer> & Generated;
+
+/** A `Uint8Array` with the methods of Node. `Buffer.prototype` is its prototype. */
+class FastBuffer extends Bytes {
   constructor(source: number | ArrayLike<number> | ArrayBuffer, byteOffset?: number, length?: number) {
     super(source as ArrayBuffer, byteOffset, length);
   }
@@ -486,7 +521,7 @@ class FastBuffer extends Uint8Array<ArrayBuffer> {
     else from = Math.trunc(from) || 0;
     const to = end === undefined || Number(end) > length ? length : Math.trunc(Number(end)) || 0;
     if (to <= from) return "";
-    return decode(this.subarray(from, to), encodingOrThrow(encoding));
+    return decode(from === 0 && to === length ? this : this.subarray(from, to), encodingOrThrow(encoding));
   }
 
   toJSON(): { type: "Buffer"; data: number[] } {
@@ -494,9 +529,16 @@ class FastBuffer extends Uint8Array<ArrayBuffer> {
   }
 
   equals(other: unknown): boolean {
-    if (!(other instanceof Uint8Array))
-      throw invalidArgType("otherBuffer", "an instance of Buffer or Uint8Array", other);
-    return this === other || compareBytes(this, other) === 0;
+    if (!(other instanceof Uint8Array)) throw invalidArgType("otherBuffer", WANTED_BYTES, other);
+    return this === other || (this.length === other.length && compareBytes(this, other) === 0);
+  }
+
+  /** The text of the first `INSPECT_MAX_BYTES` bytes, such as `<Buffer 68 c3 a9>`. */
+  inspect(_depth?: unknown, _options?: unknown): string {
+    const remaining = this.length - INSPECT_MAX_BYTES;
+    let text = this.toString("hex", 0, INSPECT_MAX_BYTES).replace(/../g, "$& ").trimEnd();
+    if (remaining > 0) text += ` ... ${remaining} more byte${remaining > 1 ? "s" : ""}`;
+    return `<${this.constructor.name} ${text}>`;
   }
 
   compare(
@@ -514,7 +556,7 @@ class FastBuffer extends Uint8Array<ArrayBuffer> {
     }
     let targetTo = target.length;
     if (targetEnd !== undefined) {
-      validateOffset(targetEnd, "targetEnd", 0, target.length);
+      validateOffset(targetEnd, "targetEnd", target.length);
       targetTo = targetEnd;
     }
     let sourceFrom = 0;
@@ -524,7 +566,7 @@ class FastBuffer extends Uint8Array<ArrayBuffer> {
     }
     let sourceTo = this.length;
     if (sourceEnd !== undefined) {
-      validateOffset(sourceEnd, "sourceEnd", 0, this.length);
+      validateOffset(sourceEnd, "sourceEnd", this.length);
       sourceTo = sourceEnd;
     }
     if (sourceFrom >= sourceTo) return targetFrom >= targetTo ? 0 : -1;
@@ -580,7 +622,7 @@ class FastBuffer extends Uint8Array<ArrayBuffer> {
       count = size;
       start = 0;
     } else {
-      validateOffset(offset, "offset", 0, size);
+      validateOffset(offset, "offset", size);
       start = offset;
       const remaining = size - start;
       if (length === undefined) {
@@ -589,7 +631,7 @@ class FastBuffer extends Uint8Array<ArrayBuffer> {
         name = length;
         count = remaining;
       } else {
-        validateOffset(length, "length", 0, size);
+        validateOffset(length, "length", size);
         count = Math.min(length, remaining);
       }
     }
@@ -628,7 +670,7 @@ class FastBuffer extends Uint8Array<ArrayBuffer> {
     } else {
       validateOffset(from, "offset");
       if (to === undefined) to = this.length;
-      else validateOffset(to, "end", 0, this.length);
+      else validateOffset(to, "end", this.length);
       if (from >= (to as number)) return this;
     }
     const first = from as number;
@@ -679,182 +721,6 @@ class FastBuffer extends Uint8Array<ArrayBuffer> {
     swap(this, 8);
     return this;
   }
-
-  readUInt8(offset: unknown = 0): number {
-    return readInteger(this, offset, 1, true, false);
-  }
-
-  readUInt16LE(offset: unknown = 0): number {
-    return readInteger(this, offset, 2, true, false);
-  }
-
-  readUInt16BE(offset: unknown = 0): number {
-    return readInteger(this, offset, 2, false, false);
-  }
-
-  readUInt32LE(offset: unknown = 0): number {
-    return readInteger(this, offset, 4, true, false);
-  }
-
-  readUInt32BE(offset: unknown = 0): number {
-    return readInteger(this, offset, 4, false, false);
-  }
-
-  readUIntLE(offset: unknown, byteLength: unknown): number {
-    return readVariable(this, offset, byteLength, true, false);
-  }
-
-  readUIntBE(offset: unknown, byteLength: unknown): number {
-    return readVariable(this, offset, byteLength, false, false);
-  }
-
-  readInt8(offset: unknown = 0): number {
-    return readInteger(this, offset, 1, true, true);
-  }
-
-  readInt16LE(offset: unknown = 0): number {
-    return readInteger(this, offset, 2, true, true);
-  }
-
-  readInt16BE(offset: unknown = 0): number {
-    return readInteger(this, offset, 2, false, true);
-  }
-
-  readInt32LE(offset: unknown = 0): number {
-    return readInteger(this, offset, 4, true, true);
-  }
-
-  readInt32BE(offset: unknown = 0): number {
-    return readInteger(this, offset, 4, false, true);
-  }
-
-  readIntLE(offset: unknown, byteLength: unknown): number {
-    return readVariable(this, offset, byteLength, true, true);
-  }
-
-  readIntBE(offset: unknown, byteLength: unknown): number {
-    return readVariable(this, offset, byteLength, false, true);
-  }
-
-  readBigUInt64LE(offset: unknown = 0): bigint {
-    return readBigInteger(this, offset, true, false);
-  }
-
-  readBigUInt64BE(offset: unknown = 0): bigint {
-    return readBigInteger(this, offset, false, false);
-  }
-
-  readBigInt64LE(offset: unknown = 0): bigint {
-    return readBigInteger(this, offset, true, true);
-  }
-
-  readBigInt64BE(offset: unknown = 0): bigint {
-    return readBigInteger(this, offset, false, true);
-  }
-
-  readFloatLE(offset: unknown = 0): number {
-    return readFloat(this, offset, 4, true);
-  }
-
-  readFloatBE(offset: unknown = 0): number {
-    return readFloat(this, offset, 4, false);
-  }
-
-  readDoubleLE(offset: unknown = 0): number {
-    return readFloat(this, offset, 8, true);
-  }
-
-  readDoubleBE(offset: unknown = 0): number {
-    return readFloat(this, offset, 8, false);
-  }
-
-  writeUInt8(value: unknown, offset: unknown = 0): number {
-    return writeInteger(this, value, offset, 1, true, false);
-  }
-
-  writeUInt16LE(value: unknown, offset: unknown = 0): number {
-    return writeInteger(this, value, offset, 2, true, false);
-  }
-
-  writeUInt16BE(value: unknown, offset: unknown = 0): number {
-    return writeInteger(this, value, offset, 2, false, false);
-  }
-
-  writeUInt32LE(value: unknown, offset: unknown = 0): number {
-    return writeInteger(this, value, offset, 4, true, false);
-  }
-
-  writeUInt32BE(value: unknown, offset: unknown = 0): number {
-    return writeInteger(this, value, offset, 4, false, false);
-  }
-
-  writeUIntLE(value: unknown, offset: unknown, byteLength: unknown): number {
-    return writeVariable(this, value, offset, byteLength, true, false);
-  }
-
-  writeUIntBE(value: unknown, offset: unknown, byteLength: unknown): number {
-    return writeVariable(this, value, offset, byteLength, false, false);
-  }
-
-  writeInt8(value: unknown, offset: unknown = 0): number {
-    return writeInteger(this, value, offset, 1, true, true);
-  }
-
-  writeInt16LE(value: unknown, offset: unknown = 0): number {
-    return writeInteger(this, value, offset, 2, true, true);
-  }
-
-  writeInt16BE(value: unknown, offset: unknown = 0): number {
-    return writeInteger(this, value, offset, 2, false, true);
-  }
-
-  writeInt32LE(value: unknown, offset: unknown = 0): number {
-    return writeInteger(this, value, offset, 4, true, true);
-  }
-
-  writeInt32BE(value: unknown, offset: unknown = 0): number {
-    return writeInteger(this, value, offset, 4, false, true);
-  }
-
-  writeIntLE(value: unknown, offset: unknown, byteLength: unknown): number {
-    return writeVariable(this, value, offset, byteLength, true, true);
-  }
-
-  writeIntBE(value: unknown, offset: unknown, byteLength: unknown): number {
-    return writeVariable(this, value, offset, byteLength, false, true);
-  }
-
-  writeBigUInt64LE(value: unknown, offset: unknown = 0): number {
-    return writeBigInteger(this, value, offset, true, false);
-  }
-
-  writeBigUInt64BE(value: unknown, offset: unknown = 0): number {
-    return writeBigInteger(this, value, offset, false, false);
-  }
-
-  writeBigInt64LE(value: unknown, offset: unknown = 0): number {
-    return writeBigInteger(this, value, offset, true, true);
-  }
-
-  writeBigInt64BE(value: unknown, offset: unknown = 0): number {
-    return writeBigInteger(this, value, offset, false, true);
-  }
-
-  writeFloatLE(value: unknown, offset: unknown = 0): number {
-    return writeFloat(this, value, offset, 4, true);
-  }
-
-  writeFloatBE(value: unknown, offset: unknown = 0): number {
-    return writeFloat(this, value, offset, 4, false);
-  }
-
-  writeDoubleLE(value: unknown, offset: unknown = 0): number {
-    return writeFloat(this, value, offset, 8, true);
-  }
-
-  writeDoubleBE(value: unknown, offset: unknown = 0): number {
-    return writeFloat(this, value, offset, 8, false);
-  }
 }
 
 Object.defineProperty(FastBuffer.prototype, "toLocaleString", {
@@ -863,16 +729,132 @@ Object.defineProperty(FastBuffer.prototype, "toLocaleString", {
   configurable: true,
 });
 
-/** The methods with `UInt` get a twin with `Uint`, as in Node. */
-for (const name of Object.getOwnPropertyNames(FastBuffer.prototype)) {
-  if (/^(read|write)(Big)?UInt/.test(name)) {
-    const target = FastBuffer.prototype as unknown as Record<string, unknown>;
-    Object.defineProperty(target, name.replace("UInt", "Uint"), {
-      value: target[name],
-      writable: true,
-      configurable: true,
-    });
+/** The `size` of the rows of `ACCESSORS` for `readUIntLE` and the others, which take the count of bytes. */
+const VARIABLE = 6;
+
+/**
+ * The integer and float accessors of a `Buffer`: the name after `read` and `write`, the count of bytes, the first byte
+ * is the least significant, and the value has a sign. `UInt` names also get the twin with `Uint`.
+ */
+const ACCESSORS: readonly (readonly [name: string, size: number, little: boolean, signed: boolean])[] = [
+  ["UInt8", 1, true, false],
+  ["UInt16LE", 2, true, false],
+  ["UInt16BE", 2, false, false],
+  ["UInt32LE", 4, true, false],
+  ["UInt32BE", 4, false, false],
+  ["UIntLE", VARIABLE, true, false],
+  ["UIntBE", VARIABLE, false, false],
+  ["Int8", 1, true, true],
+  ["Int16LE", 2, true, true],
+  ["Int16BE", 2, false, true],
+  ["Int32LE", 4, true, true],
+  ["Int32BE", 4, false, true],
+  ["IntLE", VARIABLE, true, true],
+  ["IntBE", VARIABLE, false, true],
+  ["BigUInt64LE", 8, true, false],
+  ["BigUInt64BE", 8, false, false],
+  ["BigInt64LE", 8, true, true],
+  ["BigInt64BE", 8, false, true],
+  ["FloatLE", 4, true, true],
+  ["FloatBE", 4, false, true],
+  ["DoubleLE", 8, true, true],
+  ["DoubleBE", 8, false, true],
+];
+
+/** The prefix of the methods `utf8Slice` and `utf8Write` of each encoding. */
+const ENCODING_METHODS: Readonly<Record<string, Encoding>> = {
+  utf8: "utf8",
+  ucs2: "utf16le",
+  latin1: "latin1",
+  ascii: "ascii",
+  hex: "hex",
+  base64: "base64",
+  base64url: "base64url",
+};
+
+const prototype = FastBuffer.prototype as unknown as Record<string | symbol, unknown>;
+
+for (const [name, size, little, signed] of ACCESSORS) {
+  let read: unknown;
+  let write: unknown;
+  if (name.startsWith("Big")) {
+    read = function (this: Uint8Array, offset: unknown = 0) {
+      return readBigInteger(this, offset, little, signed);
+    };
+    write = function (this: Uint8Array, value: unknown, offset: unknown = 0) {
+      return writeBigInteger(this, value, offset, little, signed);
+    };
+  } else if (name.startsWith("Float") || name.startsWith("Double")) {
+    read = function (this: Uint8Array, offset: unknown = 0) {
+      return readFloat(this, offset, size, little);
+    };
+    write = function (this: Uint8Array, value: unknown, offset: unknown = 0) {
+      return writeFloat(this, value, offset, size, little);
+    };
+  } else if (size === VARIABLE) {
+    read = function (this: Uint8Array, offset: unknown, byteLength: unknown) {
+      checkVariable(offset, byteLength);
+      return readInteger(this, offset, byteLength, little, signed);
+    };
+    write = function (this: Uint8Array, value: unknown, offset: unknown, byteLength: unknown) {
+      checkVariable(offset, byteLength);
+      return writeInteger(this, value, offset, byteLength, little, signed);
+    };
+  } else {
+    read = function (this: Uint8Array, offset: unknown) {
+      return readInteger(this, offset === undefined ? 0 : offset, size, little, signed);
+    };
+    write = function (this: Uint8Array, value: unknown, offset: unknown = 0) {
+      return writeInteger(this, value, offset, size, little, signed);
+    };
   }
+  for (const alias of new Set([name, name.replace("UInt", "Uint")])) {
+    prototype[`read${alias}`] = read;
+    prototype[`write${alias}`] = write;
+  }
+}
+
+for (const [prefix, encoding] of Object.entries(ENCODING_METHODS)) {
+  const strict = encoding === "utf8" || encoding === "latin1" || encoding === "ascii";
+  prototype[`${prefix}Slice`] = function (this: FastBuffer, start?: unknown, end?: unknown): string {
+    const from = indexArgument(start, 0);
+    const to = indexArgument(end, this.length);
+    if (to <= from) return "";
+    if (to > this.length) throw coded(RangeError, "ERR_OUT_OF_RANGE", "Index out of range");
+    return decode(from === 0 && to === this.length ? this : this.subarray(from, to), encoding);
+  };
+  prototype[`${prefix}Write`] = function (this: Uint8Array, text: unknown, offset?: unknown, length?: unknown): number {
+    const start = indexArgument(offset, 0, strict ? "offset" : undefined);
+    if (start > this.length) throw bufferOutOfBounds("offset");
+    const remaining = this.length - start;
+    let count = indexArgument(length, remaining, strict ? "length" : undefined);
+    if (count > remaining) {
+      if (strict) throw bufferOutOfBounds("length");
+      count = remaining;
+    }
+    return writeText(this, text, start, count, encoding);
+  };
+}
+
+Object.defineProperties(FastBuffer.prototype, {
+  parent: {
+    get(this: unknown) {
+      return this instanceof FastBuffer ? this.buffer : undefined;
+    },
+    enumerable: true,
+  },
+  offset: {
+    get(this: unknown) {
+      return this instanceof FastBuffer ? this.byteOffset : undefined;
+    },
+    enumerable: true,
+  },
+});
+
+prototype[Symbol.for("nodejs.util.inspect.custom")] = FastBuffer.prototype.inspect;
+
+for (const name of Object.getOwnPropertyNames(prototype)) {
+  if (name !== "constructor") Object.defineProperty(prototype, name, { enumerable: true });
 }
 
 /**
@@ -1013,17 +995,14 @@ function allocUnsafe(size: unknown): FastBuffer {
  */
 function concat(list: unknown, totalLength?: unknown): FastBuffer {
   if (!Array.isArray(list)) throw invalidArgType("list", "an instance of Array", list);
+  if (list.length === 0) return new FastBuffer(0);
+  if (totalLength !== undefined) validateOffset(totalLength, "length");
   for (let index = 0; index < list.length; index++) {
     if (!(list[index] instanceof Uint8Array)) throw invalidArgType(`list[${index}]`, WANTED_BYTES, list[index]);
   }
   const parts = list as Uint8Array[];
-  let length = 0;
-  if (totalLength === undefined) {
-    for (const part of parts) length += part.length;
-  } else {
-    validateOffset(totalLength, "length");
-    length = totalLength;
-  }
+  let length = totalLength ?? 0;
+  if (totalLength === undefined) for (const part of parts) length += part.length;
   const result = new FastBuffer(length);
   let position = 0;
   for (const part of parts) {
@@ -1050,7 +1029,7 @@ function byteLength(value: unknown, encoding?: unknown): number {
   }
   if (value.length === 0) return 0;
   const kind = !encoding || encoding === "utf8" ? "utf8" : encodingOf(encoding);
-  return kind === undefined ? utf8Length(value) : encodedLength(value, kind);
+  return encodedLength(value, kind ?? "utf8");
 }
 
 /**
@@ -1169,5 +1148,21 @@ const web = globalThis as unknown as { atob: (data: string) => string; btoa: (da
 export const atob = web.atob;
 export const btoa = web.btoa;
 
-const buffer = { Buffer, kMaxLength, kStringMaxLength, constants, isUtf8, isAscii, atob, btoa };
+const buffer = {
+  Buffer,
+  kMaxLength,
+  kStringMaxLength,
+  constants,
+  isUtf8,
+  isAscii,
+  atob,
+  btoa,
+  get INSPECT_MAX_BYTES() {
+    return INSPECT_MAX_BYTES;
+  },
+  set INSPECT_MAX_BYTES(value: number) {
+    validateNumber(value, "INSPECT_MAX_BYTES", 0);
+    INSPECT_MAX_BYTES = value;
+  },
+};
 export default buffer;
