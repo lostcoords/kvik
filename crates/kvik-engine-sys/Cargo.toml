@@ -1,0 +1,23 @@
+[package]
+name = "kvik-engine-sys"
+version.workspace = true
+description = "QuickJS-NG, built from its C source, and its raw C API for kvik-engine."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[build-dependencies]
+cc = "1.2"
+
+[lints.rust]
+unsafe_code = "allow"
+missing_docs = "allow"
+non_camel_case_types = "allow"
+non_snake_case = "allow"
+non_upper_case_globals = "allow"
+unsafe_op_in_unsafe_fn = "allow"
+
+[lints.clippy]
+all = "allow"

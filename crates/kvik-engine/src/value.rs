@@ -1,0 +1,164 @@
+//! A JavaScript value with one reference.
+
+use std::fmt;
+use std::mem::ManuallyDrop;
+
+use kvik_engine_sys as qjs;
+
+use crate::ctx::Ctx;
+
+/// The type of a value, as `typeof` gives it, with `null` and arrays apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Type {
+    /// `undefined`, and a missing argument.
+    Undefined,
+    /// `null`.
+    Null,
+    /// `true` or `false`.
+    Bool,
+    /// A number: an integer or a float.
+    Number,
+    /// A `BigInt`.
+    BigInt,
+    /// A string.
+    String,
+    /// A symbol.
+    Symbol,
+    /// A function: an object that can be called.
+    Function,
+    /// An array.
+    Array,
+    /// Any other object.
+    Object,
+    /// A value of the engine that a script never sees, such as a module.
+    Other,
+}
+
+/// A JavaScript value that holds one reference. A clone adds a reference, and a drop frees one.
+pub struct Value<'js> {
+    ctx: Ctx<'js>,
+    raw: qjs::JSValue,
+}
+
+impl<'js> Value<'js> {
+    /// The value of `raw`, which gives its reference to the value.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is a value of `ctx` with one reference that the caller owns, and not an exception marker.
+    pub(crate) unsafe fn from_raw(ctx: Ctx<'js>, raw: qjs::JSValue) -> Self {
+        Self { ctx, raw }
+    }
+
+    /// A view of `raw` that frees no reference: an argument or `this` of a native call.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is a value of `ctx` that stays alive while the view does.
+    pub(crate) unsafe fn borrowed(ctx: Ctx<'js>, raw: qjs::JSValue) -> ManuallyDrop<Self> {
+        ManuallyDrop::new(Self { ctx, raw })
+    }
+
+    /// The raw value, which gives its reference to the caller.
+    pub(crate) fn into_raw(self) -> qjs::JSValue {
+        ManuallyDrop::new(self).raw
+    }
+
+    /// The raw value, still owned by `self`.
+    pub(crate) fn as_raw(&self) -> qjs::JSValue {
+        self.raw
+    }
+
+    /// The handle of the context of the value.
+    pub fn ctx(&self) -> Ctx<'js> {
+        self.ctx
+    }
+
+    /// The type of the value.
+    pub fn type_of(&self) -> Type {
+        // SAFETY: the tag and the checks read only the value.
+        unsafe {
+            match qjs::JS_VALUE_GET_NORM_TAG(self.raw) {
+                qjs::JS_TAG_UNDEFINED => Type::Undefined,
+                qjs::JS_TAG_NULL => Type::Null,
+                qjs::JS_TAG_BOOL => Type::Bool,
+                qjs::JS_TAG_INT | qjs::JS_TAG_FLOAT64 => Type::Number,
+                qjs::JS_TAG_BIG_INT | qjs::JS_TAG_SHORT_BIG_INT => Type::BigInt,
+                qjs::JS_TAG_STRING | qjs::JS_TAG_STRING_ROPE => Type::String,
+                qjs::JS_TAG_SYMBOL => Type::Symbol,
+                qjs::JS_TAG_OBJECT if qjs::JS_IsFunction(self.ctx.as_ptr(), self.raw) => Type::Function,
+                qjs::JS_TAG_OBJECT if qjs::JS_IsArray(self.raw) => Type::Array,
+                qjs::JS_TAG_OBJECT => Type::Object,
+                _ => Type::Other,
+            }
+        }
+    }
+
+    /// Whether the value is `undefined`.
+    pub fn is_undefined(&self) -> bool {
+        // SAFETY: the check reads only the tag.
+        unsafe { qjs::JS_IsUndefined(self.raw) }
+    }
+
+    /// Whether the value is `undefined` or `null`.
+    pub fn is_nullish(&self) -> bool {
+        // SAFETY: the checks read only the tag.
+        unsafe { qjs::JS_IsUndefined(self.raw) || qjs::JS_IsNull(self.raw) }
+    }
+
+    /// Whether the value is an object, a function included.
+    pub fn is_object(&self) -> bool {
+        // SAFETY: the check reads only the tag.
+        unsafe { qjs::JS_IsObject(self.raw) }
+    }
+
+    /// Whether the value is an `Error`.
+    pub fn is_error(&self) -> bool {
+        // SAFETY: the check reads only the value.
+        unsafe { qjs::JS_IsError(self.raw) }
+    }
+
+    /// The boolean of the value, or `None` when it is not a boolean.
+    pub fn as_bool(&self) -> Option<bool> {
+        // SAFETY: the tag says that the value holds a boolean.
+        unsafe { qjs::JS_IsBool(self.raw).then(|| qjs::JS_VALUE_GET_BOOL(self.raw)) }
+    }
+
+    /// The number of the value, or `None` when it is not a number.
+    pub fn as_number(&self) -> Option<f64> {
+        // SAFETY: the tag says which field holds the number.
+        unsafe {
+            match qjs::JS_VALUE_GET_NORM_TAG(self.raw) {
+                qjs::JS_TAG_INT => Some(f64::from(qjs::JS_VALUE_GET_INT(self.raw))),
+                qjs::JS_TAG_FLOAT64 => Some(qjs::JS_VALUE_GET_FLOAT64(self.raw)),
+                _ => None,
+            }
+        }
+    }
+
+    /// Whether the value is the same value as `other`, as `Object.is` checks.
+    pub fn is_same(&self, other: &Value<'js>) -> bool {
+        // SAFETY: the check reads both values of this context.
+        unsafe { qjs::JS_IsSameValue(self.ctx.as_ptr(), self.raw, other.raw) }
+    }
+}
+
+impl Clone for Value<'_> {
+    fn clone(&self) -> Self {
+        // SAFETY: the new reference belongs to the clone.
+        unsafe { Self::from_raw(self.ctx, qjs::JS_DupValue(self.ctx.as_ptr(), self.raw)) }
+    }
+}
+
+impl Drop for Value<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the value owns one reference, and the context outlives `'js`.
+        unsafe { qjs::JS_FreeValue(self.ctx.as_ptr(), self.raw) }
+    }
+}
+
+impl fmt::Debug for Value<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("Value").field(&self.type_of()).finish()
+    }
+}

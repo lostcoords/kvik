@@ -1,0 +1,46 @@
+//! The JavaScript engine of kvik: a safe API over QuickJS-NG, for kvik only. It has one runtime with one context on
+//! one thread, and no API for other uses.
+//!
+//! - An [`Engine`] owns the runtime and the context. [`Engine::ctx`] gives a [`Ctx`], the handle that every call
+//!   takes.
+//! - A [`Value`] holds one reference of a JavaScript value: a clone adds a reference, and a drop frees one. Its
+//!   lifetime `'js` borrows the engine, so no value outlives it. [`Object`], [`Function`], [`Array`], and [`JsString`]
+//!   are values of a known type.
+//! - A failure is [`Thrown`]: the exception waits in the context, and [`Ctx::catch`] takes it.
+//! - A native function is a Rust function of `(Ctx, &Args)`; [`Function::new`] makes it a JavaScript function.
+//!
+//! The `unsafe` code of kvik stays in this crate: each other crate uses only its safe API.
+
+#![expect(unsafe_code, reason = "the crate is the safe layer over the C API of QuickJS-NG")]
+
+mod args;
+mod bytes;
+mod class;
+mod convert;
+mod ctx;
+mod engine;
+mod error;
+mod function;
+mod hooks;
+mod module;
+mod object;
+mod persistent;
+mod promise;
+mod string;
+mod value;
+
+pub use args::Args;
+pub use bytes::*;
+pub use class::*;
+pub use convert::{FromJs, IntoJs};
+pub use ctx::Ctx;
+pub use engine::{Engine, EngineError};
+pub use error::{Result, Thrown};
+pub use function::Function;
+pub use hooks::*;
+pub use module::*;
+pub use object::{Array, Object};
+pub use persistent::*;
+pub use promise::*;
+pub use string::{JsString, Str};
+pub use value::{Type, Value};

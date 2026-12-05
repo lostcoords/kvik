@@ -1,0 +1,187 @@
+//! The engine frees each value it makes: a debug build of QuickJS asserts at the drop of the engine that no object
+//! is left, so each test here also fails on a leak or a double free.
+
+use std::cell::Cell;
+use std::rc::Rc;
+
+use kvik_engine::{Args, Ctx, Engine, Function, IntoJs, Object, Result, Str, Type, Value};
+
+const STACK: usize = 1 << 20;
+
+/// The message of the exception that waits in `ctx`.
+fn caught_message(ctx: Ctx<'_>) -> Option<String> {
+    Object::from_value(ctx.catch())?.get::<String>("message").ok()
+}
+
+#[test]
+fn values_convert_both_ways_and_free_their_references() {
+    let engine = Engine::new(STACK).unwrap();
+    let ctx = engine.ctx();
+
+    let object = Object::from_value(
+        ctx.eval("({ n: 2 ** 40, s: 'héllo', list: [1, 2] })", "test.js")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(object.get::<u64>("n").unwrap(), 1 << 40);
+    assert_eq!(object.get::<String>("s").unwrap(), "héllo");
+    assert_eq!(object.get::<Value<'_>>("list").unwrap().type_of(), Type::Array);
+    assert_eq!(object.get::<Option<u32>>("missing").unwrap(), None);
+
+    object.set("back", vec![1_u32, 2, 3]).unwrap();
+    let joined = ctx.eval("1", "test.js").unwrap();
+    drop(joined);
+    let copy = object.clone();
+    drop(object);
+    assert_eq!(copy.get::<Value<'_>>("back").unwrap().type_of(), Type::Array);
+}
+
+#[test]
+fn a_conversion_checks_the_type_and_the_range_without_coercion() {
+    let engine = Engine::new(STACK).unwrap();
+    let ctx = engine.ctx();
+    let object = Object::from_value(ctx.eval("({ s: '5', n: -1, f: 1.5 })", "test.js").unwrap()).unwrap();
+
+    assert!(object.get::<u32>("s").is_err());
+    assert_eq!(caught_message(ctx).as_deref(), Some("expected a number, got String"));
+    assert!(object.get::<u32>("n").is_err());
+    assert_eq!(
+        caught_message(ctx).as_deref(),
+        Some("expected an integer of u32, got -1")
+    );
+    assert!(object.get::<i64>("f").is_err());
+    assert_eq!(
+        caught_message(ctx).as_deref(),
+        Some("expected an integer of i64, got 1.5")
+    );
+    assert!(object.get::<String>("n").is_err());
+    assert_eq!(caught_message(ctx).as_deref(), Some("expected a string, got Number"));
+}
+
+#[test]
+fn a_lone_surrogate_reads_as_the_replacement_character() {
+    let engine = Engine::new(STACK).unwrap();
+    let ctx = engine.ctx();
+    let value = ctx.eval("'a\\uD800b'", "test.js").unwrap();
+    let text = Str::of(&value).unwrap();
+    assert_eq!(text.to_str(), "a\u{FFFD}b");
+
+    let plain = ctx.eval("'plain'", "test.js").unwrap();
+    assert!(matches!(
+        Str::of(&plain).unwrap().to_str(),
+        std::borrow::Cow::Borrowed("plain")
+    ));
+}
+
+/// Add `a + b` as the global function `add`.
+fn add<'js>(ctx: Ctx<'js>, args: &Args<'_, 'js>) -> Result<Value<'js>> {
+    (args.get::<f64>(0)? + args.get::<f64>(1)?).into_js(ctx)
+}
+
+#[test]
+fn a_native_function_takes_its_arguments_and_throws_on_a_bad_one() {
+    let engine = Engine::new(STACK).unwrap();
+    let ctx = engine.ctx();
+    ctx.globals()
+        .set("add", Function::new(ctx, "add", 2, add).unwrap())
+        .unwrap();
+
+    let sum = ctx.eval("add(2, 3)", "test.js").unwrap();
+    assert_eq!(sum.as_number(), Some(5.0));
+    let name = ctx.eval("add.name + add.length", "test.js").unwrap();
+    assert_eq!(Str::of(&name).unwrap().to_str(), "add2");
+
+    let error = ctx
+        .eval(
+            "try { add('x', 1) } catch (e) { e.constructor.name + ': ' + e.message }",
+            "test.js",
+        )
+        .unwrap();
+    assert_eq!(
+        Str::of(&error).unwrap().to_str(),
+        "TypeError: expected a number, got String"
+    );
+}
+
+/// Counts its drops.
+struct Counted(Rc<Cell<u32>>);
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() + 1);
+    }
+}
+
+#[test]
+fn a_closure_keeps_its_capture_until_the_function_is_collected() {
+    let drops = Rc::new(Cell::new(0));
+
+    {
+        let engine = Engine::new(STACK).unwrap();
+        let ctx = engine.ctx();
+        let counted = Counted(Rc::clone(&drops));
+        let calls = Rc::new(Cell::new(0));
+        let seen = Rc::clone(&calls);
+        let function = Function::new(ctx, "count", 0, move |ctx, _args| {
+            let _keep = &counted;
+            seen.set(seen.get() + 1);
+            seen.get().into_js(ctx)
+        })
+        .unwrap();
+        ctx.globals().set("count", function).unwrap();
+        ctx.eval("count(); count(); count.name", "test.js").unwrap();
+        assert_eq!(calls.get(), 2);
+        assert_eq!(drops.get(), 0);
+
+        ctx.eval("delete globalThis.count", "test.js").unwrap();
+        engine.run_gc();
+        assert_eq!(drops.get(), 1);
+    }
+    assert_eq!(drops.get(), 1);
+}
+
+#[test]
+fn a_panic_of_a_native_throws_an_error_to_the_script() {
+    let engine = Engine::new(STACK).unwrap();
+    let ctx = engine.ctx();
+    let boom = Function::new(ctx, "boom", 0, |_ctx, _args| panic!("broken invariant")).unwrap();
+    ctx.globals().set("boom", boom).unwrap();
+
+    let message = ctx.eval("try { boom() } catch (e) { e.message }", "test.js").unwrap();
+    assert_eq!(
+        Str::of(&message).unwrap().to_str(),
+        "a native function panicked: broken invariant"
+    );
+}
+
+#[test]
+fn a_call_of_a_script_function_gives_its_result_or_its_throw() {
+    let engine = Engine::new(STACK).unwrap();
+    let ctx = engine.ctx();
+    let twice = Function::from_value(
+        ctx.eval(
+            "(x) => { if (x < 0) throw new RangeError('negative'); return x * 2 }",
+            "test.js",
+        )
+        .unwrap(),
+    )
+    .unwrap();
+
+    let four = twice.call(&[2.into_js(ctx).unwrap()]).unwrap();
+    assert_eq!(four.as_number(), Some(4.0));
+    assert!(twice.call(&[(-1).into_js(ctx).unwrap()]).is_err());
+    assert_eq!(caught_message(ctx).as_deref(), Some("negative"));
+}
+
+#[test]
+fn a_deep_recursion_throws_a_range_error() {
+    let engine = Engine::new(STACK).unwrap();
+    let ctx = engine.ctx();
+    let name = ctx
+        .eval(
+            "function f() { return f() } try { f() } catch (e) { e.constructor.name }",
+            "test.js",
+        )
+        .unwrap();
+    assert_eq!(Str::of(&name).unwrap().to_str(), "RangeError");
+}

@@ -12,6 +12,8 @@ repository = "https://github.com/lostcoords/kvik"
 [workspace.dependencies]
 kvik-build = { path = "crates/kvik-build" }
 kvik-core = { path = "crates/kvik-core" }
+kvik-engine = { path = "crates/kvik-engine" }
+kvik-engine-sys = { path = "crates/kvik-engine-sys" }
 kvik-fetch = { path = "crates/kvik-fetch" }
 kvik-fs = { path = "crates/kvik-fs" }
 kvik-http = { path = "crates/kvik-http" }

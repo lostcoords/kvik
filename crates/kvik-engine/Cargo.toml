@@ -1,0 +1,15 @@
+[package]
+name = "kvik-engine"
+version.workspace = true
+description = "The JavaScript engine of kvik: a safe API over QuickJS-NG, shaped for the natives of kvik."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+kvik-engine-sys.workspace = true
+
+[lints]
+workspace = true
