@@ -16,6 +16,7 @@ kvik-fetch = { path = "crates/kvik-fetch" }
 kvik-fs = { path = "crates/kvik-fs" }
 kvik-http = { path = "crates/kvik-http" }
 kvik-net = { path = "crates/kvik-net" }
+kvik-node = { path = "crates/kvik-node" }
 kvik-process = { path = "crates/kvik-process" }
 kvik-term = { path = "crates/kvik-term" }
 kvik-test = { path = "crates/kvik-test" }

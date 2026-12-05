@@ -1,331 +1,52 @@
-//! The file operations of `kvik:internal/fs/native`, the native module of `kvik:fs`. Each one runs on a blocking thread
-//! of tokio and answers `{ promise, cancel }`. `cancel` asks the operation to stop at its next check: before the work,
-//! between chunks of 1 MiB, and before the rename of an atomic write. A failure rejects with an [`OsError`] that names
-//! the operation and its path as Deno does, and a stop with `{ cancelled: true }`.
+//! The file operations of `kvik:internal/fs/native`, the native module of `node:fs`. Each operation has a sync
+//! function, such as `stat`, and an async one, such as `statAsync`, which runs the same work on a blocking thread of
+//! tokio and gives a promise. A failure throws, or rejects with, a [`SystemError`] that names the system call and the
+//! paths as Node does.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::hash::{BuildHasher, RandomState};
+use std::io::{self, Read, Write};
+use std::os::fd::{BorrowedFd, IntoRawFd, RawFd};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::UNIX_EPOCH;
 
-use rquickjs::{Ctx, FromJs, Function, IntoJs, Object, TypedArray, Value};
-use rustix::io::Errno;
-use tokio_util::sync::CancellationToken;
+use rquickjs::{Ctx, FromJs, Function, IntoJs, Object, Promise, TypedArray, Value};
+use rustix::fs::{AtFlags, Mode, OFlags, Timespec, Timestamps};
 
 use kvik_core::bytes::Bytes;
 use kvik_core::error::{ErrorClass, throw};
-use kvik_core::native::{Operation, cancelled, reject};
-use kvik_core::os::OsError;
+use kvik_core::native::reject;
+use kvik_core::os::SystemError;
 
-/// The bytes of one chunk of a read or a write. A stop takes effect between two chunks.
-const CHUNK: usize = 1 << 20;
+/// The result of the work of an operation.
+type Done<T> = Result<T, SystemError>;
 
-/// Add the file operations to `object`, the export object of the native module.
-pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
-    let functions: [(&str, Function<'js>); 8] = [
-        (
-            "fsReadFile",
-            Function::new(
-                ctx.clone(),
-                |ctx: Ctx<'js>, path: String, folder: Option<String>, position: u64, length: Option<u64>| {
-                    read_file(&ctx, &path, folder.as_deref(), position, length)
-                },
-            )?,
-        ),
-        (
-            "fsReadTextFile",
-            Function::new(
-                ctx.clone(),
-                |ctx: Ctx<'js>, path: String, folder: Option<String>, fatal: bool| {
-                    read_text_file(&ctx, &path, folder.as_deref(), fatal)
-                },
-            )?,
-        ),
-        (
-            "fsWriteFile",
-            Function::new(
-                ctx.clone(),
-                |ctx: Ctx<'js>,
-                 path: String,
-                 folder: Option<String>,
-                 data: TypedArray<'js, u8>,
-                 placement: Placement,
-                 creation: Creation,
-                 mode: Option<u32>| {
-                    write_file(&ctx, &path, folder.as_deref(), &data, (placement, creation), mode)
-                },
-            )?,
-        ),
-        (
-            "fsReadDir",
-            Function::new(ctx.clone(), |ctx: Ctx<'js>, path: String, folder: Option<String>| {
-                read_dir_entries(&ctx, &path, folder.as_deref())
-            })?,
-        ),
-        (
-            "fsStat",
-            Function::new(
-                ctx.clone(),
-                |ctx: Ctx<'js>, path: String, folder: Option<String>, follow: bool| {
-                    stat_path(&ctx, &path, folder.as_deref(), follow)
-                },
-            )?,
-        ),
-        (
-            "fsMkdir",
-            Function::new(
-                ctx.clone(),
-                |ctx: Ctx<'js>, path: String, folder: Option<String>, recursive: bool, mode: Option<u32>| {
-                    make_dir(&ctx, &path, folder.as_deref(), recursive, mode)
-                },
-            )?,
-        ),
-        (
-            "fsRemove",
-            Function::new(
-                ctx.clone(),
-                |ctx: Ctx<'js>, path: String, folder: Option<String>, recursive: bool, force: bool| {
-                    remove_path(&ctx, &path, folder.as_deref(), recursive, force)
-                },
-            )?,
-        ),
-        (
-            "fsRename",
-            Function::new(
-                ctx.clone(),
-                |ctx: Ctx<'js>, source: String, destination: String, folder: Option<String>| {
-                    rename_path(&ctx, &source, &destination, folder.as_deref())
-                },
-            )?,
-        ),
-    ];
-    for (name, function) in functions {
-        object.set(name, function)?;
-    }
-    Ok(())
-}
+/// Bytes that JavaScript gives as a `Uint8Array`, copied out of the engine.
+struct Data(Vec<u8>);
 
-/// `fsReadFile(path, folder, position, length)`: the bytes of a file from `position`, at most `length`.
-fn read_file<'js>(
-    ctx: &Ctx<'js>,
-    path: &str,
-    folder: Option<&str>,
-    position: u64,
-    length: Option<u64>,
-) -> rquickjs::Result<Operation<'js>> {
-    let context = format!("readfile '{path}'");
-    let path = resolve(path, folder);
-    operation(ctx, context, move |stop| read(&path, position, length, stop).map(Bytes))
-}
-
-/// `fsReadTextFile(path, folder, fatal)`: the whole file as UTF-8. Bytes that are not UTF-8 become U+FFFD, or fail
-/// with `InvalidData` when `fatal`.
-fn read_text_file<'js>(
-    ctx: &Ctx<'js>,
-    path: &str,
-    folder: Option<&str>,
-    fatal: bool,
-) -> rquickjs::Result<Operation<'js>> {
-    let context = format!("readfile '{path}'");
-    let path = resolve(path, folder);
-    operation(ctx, context, move |stop| {
-        let bytes = read(&path, 0, None, stop)?;
-        match String::from_utf8(bytes) {
-            Ok(text) => Ok(text),
-            Err(_) if fatal => Err(Failure::Io(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "stream did not contain valid UTF-8",
-            ))),
-            Err(error) => Ok(String::from_utf8_lossy(error.as_bytes()).into_owned()),
-        }
-    })
-}
-
-/// How a write puts its bytes into the file. The name in JavaScript is the lowercase name of the variant.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Placement {
-    /// Replace the content of the file.
-    Replace,
-    /// Add to the end of the file.
-    Append,
-    /// Write a temporary file and rename it over the path.
-    Atomic,
-}
-
-impl<'js> FromJs<'js> for Placement {
+impl<'js> FromJs<'js> for Data {
     fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Self> {
-        match String::from_js(ctx, value)?.as_str() {
-            "replace" => Ok(Self::Replace),
-            "append" => Ok(Self::Append),
-            "atomic" => Ok(Self::Atomic),
-            other => Err(throw(
-                ctx,
-                ErrorClass::TypeError,
-                &format!("unknown placement of a write: {other}"),
-            )),
-        }
+        let array = TypedArray::<u8>::from_js(ctx, value)?;
+        Ok(Self(kvik_core::bytes::copy(&array)?))
     }
 }
 
-/// When a write creates its file. The name in JavaScript is the lowercase name of the variant.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Creation {
-    /// Create the file when it is missing.
-    Create,
-    /// Fail when the file is missing.
-    Existing,
-    /// Fail when the path exists.
-    New,
+/// Throw the record of `done` when it failed.
+fn finish<T>(ctx: &Ctx<'_>, done: Done<T>) -> rquickjs::Result<T> {
+    done.map_err(|error| reject(ctx, error))
 }
 
-impl<'js> FromJs<'js> for Creation {
-    fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Self> {
-        match String::from_js(ctx, value)?.as_str() {
-            "create" => Ok(Self::Create),
-            "existing" => Ok(Self::Existing),
-            "new" => Ok(Self::New),
-            other => Err(throw(
-                ctx,
-                ErrorClass::TypeError,
-                &format!("unknown creation of a write: {other}"),
-            )),
-        }
-    }
-}
-
-/// `fsWriteFile(path, folder, data, placement, creation, mode)`: write the bytes `data` to a file. `placement` is
-/// `replace`, `append`, or `atomic`; `creation` is `create`, `existing`, or `new`. Any other text throws a
-/// `TypeError`. `kvik:fs` sends `atomic` only with `create`.
-fn write_file<'js>(
+/// Run `work` on a blocking thread, and give the promise of its value.
+fn blocking<'js, T: IntoJs<'js> + Send + 'static>(
     ctx: &Ctx<'js>,
-    path: &str,
-    folder: Option<&str>,
-    data: &TypedArray<'js, u8>,
-    (placement, creation): (Placement, Creation),
-    mode: Option<u32>,
-) -> rquickjs::Result<Operation<'js>> {
-    let context = format!("writefile '{path}'");
-    let path = resolve(path, folder);
-    let bytes = kvik_core::bytes::copy(data)?;
-    operation(ctx, context, move |stop| {
-        write(&path, &bytes, placement, creation, mode, stop)
-    })
-}
-
-/// `fsReadDir(path, folder)`: the entries of a directory.
-fn read_dir_entries<'js>(ctx: &Ctx<'js>, path: &str, folder: Option<&str>) -> rquickjs::Result<Operation<'js>> {
-    let context = format!("readdir '{path}'");
-    let path = resolve(path, folder);
-    operation(ctx, context, move |stop| read_dir(&path, stop))
-}
-
-/// `fsStat(path, folder, follow)`: the facts of a path, of the target of a link when `follow`.
-fn stat_path<'js>(ctx: &Ctx<'js>, path: &str, folder: Option<&str>, follow: bool) -> rquickjs::Result<Operation<'js>> {
-    let context = format!("{} '{path}'", if follow { "stat" } else { "lstat" });
-    let path = resolve(path, folder);
-    operation(ctx, context, move |stop| stat(&path, follow, stop))
-}
-
-/// `fsMkdir(path, folder, recursive, mode)`: create a directory.
-fn make_dir<'js>(
-    ctx: &Ctx<'js>,
-    path: &str,
-    folder: Option<&str>,
-    recursive: bool,
-    mode: Option<u32>,
-) -> rquickjs::Result<Operation<'js>> {
-    let context = format!("mkdir '{path}'");
-    let path = resolve(path, folder);
-    operation(ctx, context, move |stop| {
-        check(stop)?;
-        let mut builder = fs::DirBuilder::new();
-        builder.recursive(recursive);
-        if let Some(mode) = mode {
-            builder.mode(mode);
-        }
-        builder.create(&path).map_err(Failure::Io)
-    })
-}
-
-/// `fsRemove(path, folder, recursive, force)`: remove a path.
-fn remove_path<'js>(
-    ctx: &Ctx<'js>,
-    path: &str,
-    folder: Option<&str>,
-    recursive: bool,
-    force: bool,
-) -> rquickjs::Result<Operation<'js>> {
-    let context = format!("remove '{path}'");
-    let path = resolve(path, folder);
-    operation(ctx, context, move |stop| remove(&path, recursive, force, stop))
-}
-
-/// `fsRename(source, destination, folder)`: move a path.
-fn rename_path<'js>(
-    ctx: &Ctx<'js>,
-    source: &str,
-    destination: &str,
-    folder: Option<&str>,
-) -> rquickjs::Result<Operation<'js>> {
-    let context = format!("rename '{source}' -> '{destination}'");
-    let source = resolve(source, folder);
-    let destination = resolve(destination, folder);
-    operation(ctx, context, move |stop| {
-        check(stop)?;
-        fs::rename(&source, &destination).map_err(Failure::Io)
-    })
-}
-
-/// The path of `path` in `folder`. An absolute `path` ignores `folder`, and the system resolves a relative result in
-/// the working folder of the process, as Deno does.
-fn resolve(path: &str, folder: Option<&str>) -> PathBuf {
-    folder.map_or_else(|| PathBuf::from(path), |folder| Path::new(folder).join(path))
-}
-
-/// Fail with [`Failure::Cancelled`] after a call of `cancel`.
-fn check(stop: &CancellationToken) -> Result<(), Failure> {
-    if stop.is_cancelled() {
-        Err(Failure::Cancelled)
-    } else {
-        Ok(())
-    }
-}
-
-/// Why an operation failed.
-#[derive(Debug)]
-enum Failure {
-    /// A call of `cancel` came before a check.
-    Cancelled,
-    /// The file system failed.
-    Io(io::Error),
-}
-
-impl Failure {
-    /// Throw the record that the promise rejects with. `context` names the operation and its path, as in Deno.
-    fn throw(self, ctx: &Ctx<'_>, context: &str) -> rquickjs::Error {
-        match self {
-            Failure::Cancelled => cancelled(ctx),
-            Failure::Io(error) => reject(ctx, OsError::with_context(&error, context)),
-        }
-    }
-}
-
-/// Start `work` on a blocking thread. The worker sees a call of `cancel` at its next check. `context` names the
-/// operation and its path in a failure, as Deno does: `readfile 'a.txt'`.
-fn operation<'js, T: IntoJs<'js> + Send + 'static>(
-    ctx: &Ctx<'js>,
-    context: String,
-    work: impl FnOnce(&CancellationToken) -> Result<T, Failure> + Send + 'static,
-) -> rquickjs::Result<Operation<'js>> {
-    Operation::start(ctx, move |ctx, stop| async move {
-        let done = tokio::task::spawn_blocking(move || work(&stop)).await;
-        match done {
-            Ok(Ok(value)) => Ok(value),
-            Ok(Err(failure)) => Err(failure.throw(&ctx, &context)),
+    work: impl FnOnce() -> Done<T> + Send + 'static,
+) -> rquickjs::Result<Promise<'js>> {
+    let ctx2 = ctx.clone();
+    Promise::wrap_future(ctx, async move {
+        match tokio::task::spawn_blocking(work).await {
+            Ok(done) => finish(&ctx2, done),
             Err(error) => Err(throw(
-                &ctx,
+                &ctx2,
                 ErrorClass::Error,
                 &format!("the file operation failed: {error}"),
             )),
@@ -333,324 +54,522 @@ fn operation<'js, T: IntoJs<'js> + Send + 'static>(
     })
 }
 
-/// The bytes of the file at `path` from `position`, at most `length`, or to the end. A directory and a special file
-/// fail.
-fn read(path: &Path, position: u64, length: Option<u64>, stop: &CancellationToken) -> Result<Vec<u8>, Failure> {
-    let fail = Failure::Io;
-    let metadata = fs::metadata(path).map_err(fail)?;
-    check_kind(metadata.file_type()).map_err(fail)?;
-    let mut file = File::open(path).map_err(fail)?;
-    file.seek(SeekFrom::Start(position)).map_err(fail)?;
-    let mut reader = file.take(length.unwrap_or(u64::MAX));
-    let size = metadata.len().saturating_sub(position).min(reader.limit());
-    let mut bytes = Vec::with_capacity(usize::try_from(size).unwrap_or(0));
-    loop {
-        check(stop)?;
-        let count = (&mut reader).take(CHUNK as u64).read_to_end(&mut bytes).map_err(fail)?;
-        if count == 0 {
-            return Ok(bytes);
-        }
-    }
-}
-
-/// Refuse a directory with `EISDIR` and a special file with `EINVAL`.
-fn check_kind(kind: fs::FileType) -> io::Result<()> {
-    if kind.is_dir() {
-        Err(io::Error::from(Errno::ISDIR))
-    } else if kind.is_file() {
-        Ok(())
-    } else {
-        Err(io::Error::from(Errno::INVAL))
-    }
-}
-
-/// The number of the next temporary file of this process.
-static TEMPORARY: AtomicU64 = AtomicU64::new(0);
-
-/// Write `bytes` to the file at `path` by `placement`, and create it by `creation`. Its folder must exist. `mode` sets
-/// the permissions of the file, also of one that exists. An atomic write goes to a temporary file in the same folder
-/// and renames it over `path`, with the permissions of the file that it replaces when `mode` is missing.
-fn write(
-    path: &Path,
-    bytes: &[u8],
-    placement: Placement,
-    creation: Creation,
-    mode: Option<u32>,
-    stop: &CancellationToken,
-) -> Result<(), Failure> {
-    check(stop)?;
-    let fail = Failure::Io;
-    let existing = match fs::metadata(path) {
-        Ok(_) if creation == Creation::New => None,
-        Ok(metadata) => {
-            check_kind(metadata.file_type()).map_err(fail)?;
-            Some(metadata)
-        }
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(fail(error)),
+/// Add the sync function `$name` and the async function `$name` + `Async` for each operation: both run `$body` with
+/// the arguments.
+macro_rules! operations {
+    ($ctx:ident, $object:ident; $($name:literal => |$($argument:ident: $type:ty),*| $body:expr;)*) => {
+        $(
+            $object.set(
+                $name,
+                Function::new($ctx.clone(), |ctx: Ctx<'js>, $($argument: $type),*| finish(&ctx, $body))?,
+            )?;
+            $object.set(
+                concat!($name, "Async"),
+                Function::new($ctx.clone(), |ctx: Ctx<'js>, $($argument: $type),*| {
+                    blocking(&ctx, move || $body)
+                })?,
+            )?;
+        )*
     };
-    if placement != Placement::Atomic {
-        let mut options = OpenOptions::new();
-        match placement {
-            Placement::Append => options.append(true),
-            Placement::Replace | Placement::Atomic => options.write(true).truncate(true),
-        };
-        match creation {
-            Creation::Create => options.create(true),
-            Creation::Existing => options.create(false),
-            Creation::New => options.create_new(true),
-        };
-        if let Some(mode) = mode {
-            options.mode(mode);
-        }
-        let mut file = options.open(path).map_err(fail)?;
-        if let Some(mode) = mode {
-            file.set_permissions(fs::Permissions::from_mode(mode)).map_err(fail)?;
-        }
-        return write_chunks(&mut file, bytes, stop);
-    }
-
-    let name = path.file_name().ok_or_else(|| fail(io::Error::from(Errno::ISDIR)))?;
-    let wanted = mode.or_else(|| existing.map(|metadata| metadata.permissions().mode() & 0o7777));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    if let Some(mode) = wanted {
-        options.mode(mode);
-    }
-    let (temporary, mut file) = loop {
-        let number = TEMPORARY.fetch_add(1, Ordering::Relaxed);
-        let temporary = path.with_file_name(format!(
-            ".{}.{}-{number}.tmp",
-            name.to_string_lossy(),
-            std::process::id()
-        ));
-        match options.open(&temporary) {
-            Ok(file) => break (temporary, file),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(fail(error)),
-        }
-    };
-    let written = (|| {
-        write_chunks(&mut file, bytes, stop)?;
-        file.sync_all().map_err(Failure::Io)?;
-        if let Some(mode) = wanted {
-            fs::set_permissions(&temporary, fs::Permissions::from_mode(mode)).map_err(Failure::Io)?;
-        }
-        check(stop)?;
-        fs::rename(&temporary, path).map_err(Failure::Io)
-    })();
-    if written.is_err() {
-        _ = fs::remove_file(&temporary);
-    }
-    written
 }
 
-/// Write `bytes` to `file` in chunks, with a stop check before each chunk.
-fn write_chunks(file: &mut File, bytes: &[u8], stop: &CancellationToken) -> Result<(), Failure> {
-    for chunk in bytes.chunks(CHUNK) {
-        check(stop)?;
-        file.write_all(chunk).map_err(Failure::Io)?;
+/// Add the file operations and `constants` to `object`, the export object of the native module.
+pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
+    operations! { ctx, object;
+        "access" => |path: String, mode: u32| access(&path, mode);
+        "stat" => |path: String, follow: bool| stat(&path, follow);
+        "fstat" => |fd: RawFd| fstat(fd);
+        "readFile" => |path: String, flags: u32| read_file(&path, flags);
+        "readFd" => |fd: RawFd, length: Option<usize>, position: Option<u64>| read_fd(fd, length, position);
+        "writeFile" => |path: String, data: Data, flags: u32, mode: u32| write_file(&path, &data.0, flags, mode);
+        "writeFd" => |fd: RawFd, data: Data, position: Option<u64>| write_fd(fd, &data.0, position);
+        "open" => |path: String, flags: u32, mode: u32| open(&path, flags, mode);
+        "close" => |fd: RawFd| close(fd);
+        "fsync" => |fd: RawFd| on_fd(fd, "fsync", |fd| rustix::fs::fsync(fd));
+        "ftruncate" => |fd: RawFd, length: u64| on_fd(fd, "ftruncate", |fd| rustix::fs::ftruncate(fd, length));
+        "fchmod" => |fd: RawFd, mode: u32| on_fd(fd, "fchmod", |fd| rustix::fs::fchmod(fd, permissions(mode)));
+        "truncate" => |path: String, length: u64| truncate(&path, length);
+        "readdir" => |path: String| read_dir(&path);
+        "mkdir" => |path: String, recursive: bool, mode: u32| make_dir(&path, recursive, mode);
+        "rmdir" => |path: String| fs::remove_dir(&path).map_err(|error| failure(&error, "rmdir", &path));
+        "unlink" => |path: String| fs::remove_file(&path).map_err(|error| failure(&error, "unlink", &path));
+        "rmTree" => |path: String| remove_tree(&path);
+        "rename" => |source: String, destination: String| {
+            fs::rename(&source, &destination).map_err(|error| failure(&error, "rename", &source).dest(destination))
+        };
+        "copyFile" => |source: String, destination: String, exclusive: bool| copy_file(&source, &destination, exclusive);
+        "realpath" => |path: String| real_path(&path);
+        "readlink" => |path: String| {
+            fs::read_link(&path).map(text).map_err(|error| failure(&error, "readlink", &path))
+        };
+        "symlink" => |target: String, path: String| {
+            std::os::unix::fs::symlink(&target, &path).map_err(|error| failure(&error, "symlink", &target).dest(path))
+        };
+        "link" => |existing: String, path: String| {
+            fs::hard_link(&existing, &path).map_err(|error| failure(&error, "link", &existing).dest(path))
+        };
+        "chmod" => |path: String, mode: u32| {
+            fs::set_permissions(&path, fs::Permissions::from_mode(mode)).map_err(|error| failure(&error, "chmod", &path))
+        };
+        "chown" => |path: String, uid: u32, gid: u32, follow: bool| change_owner(&path, uid, gid, follow);
+        "utimes" => |path: String, atime: f64, mtime: f64, follow: bool| set_times(&path, atime, mtime, follow);
+        "futimes" => |fd: RawFd, atime: f64, mtime: f64| {
+            on_fd(fd, "futime", |fd| rustix::fs::futimens(fd, &timestamps(atime, mtime)))
+        };
+        "mkdtemp" => |prefix: String| make_temporary_dir(&prefix);
     }
+    object.set("constants", Function::new(ctx.clone(), constants)?)?;
     Ok(())
 }
 
-/// One entry of a directory. The three kind checks are exclusive: a link is only a link.
-#[derive(Debug, IntoJs)]
-#[qjs(rename_all = "camelCase")]
-struct Entry {
-    name: String,
-    is_file: bool,
-    is_directory: bool,
-    is_symlink: bool,
+/// The record of `error` from `syscall` on `path`.
+fn failure(error: &io::Error, syscall: &'static str, path: &str) -> SystemError {
+    SystemError::new(error, syscall).path(path)
 }
 
-/// The entries of the directory at `path`, in the order of the file system. A name that is not UTF-8 fails.
-fn read_dir(path: &Path, stop: &CancellationToken) -> Result<Vec<Entry>, Failure> {
-    check(stop)?;
-    let fail = Failure::Io;
-    let mut entries = Vec::new();
-    for entry in fs::read_dir(path).map_err(fail)? {
-        check(stop)?;
-        let entry = entry.map_err(fail)?;
-        let name = entry.file_name().into_string().map_err(|name| {
-            let text = format!("the name {} is not valid UTF-8", name.to_string_lossy());
-            Failure::Io(io::Error::new(io::ErrorKind::InvalidData, text))
-        })?;
-        let kind = entry.file_type().map_err(fail)?;
-        entries.push(Entry {
-            name,
-            is_file: kind.is_file(),
-            is_directory: kind.is_dir(),
-            is_symlink: kind.is_symlink(),
-        });
+/// The text of `path`. A part that is not UTF-8 becomes U+FFFD.
+#[expect(clippy::needless_pass_by_value, reason = "a map of a result gives the path by value")]
+fn text(path: PathBuf) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+/// The permission bits of `mode`, without the bits of the file type.
+fn permissions(mode: u32) -> Mode {
+    Mode::from_raw_mode(rustix::fs::RawMode::try_from(mode & 0o7777).unwrap_or_default())
+}
+
+/// The file descriptor `fd` that the script gives, as Node takes it.
+fn borrow(fd: RawFd) -> BorrowedFd<'static> {
+    #[expect(unsafe_code, reason = "a script names a file descriptor by its number, as in Node")]
+    // SAFETY: the script owns its descriptors, as in Node. A number that names no open descriptor makes each call fail
+    // with EBADF, and the borrow never closes the descriptor.
+    unsafe {
+        BorrowedFd::borrow_raw(fd)
     }
-    Ok(entries)
 }
 
-/// The facts of a path.
-#[derive(Debug, IntoJs)]
+/// Run `call` on `fd`. A failure is a record of `syscall` without a path.
+fn on_fd(fd: RawFd, syscall: &'static str, call: impl FnOnce(BorrowedFd<'_>) -> rustix::io::Result<()>) -> Done<()> {
+    call(borrow(fd)).map_err(|errno| SystemError::new(&errno.into(), syscall))
+}
+
+/// A file that owns a copy of `fd`, for the calls of the standard library.
+fn file_of(fd: RawFd, syscall: &'static str) -> Done<File> {
+    rustix::io::dup(borrow(fd))
+        .map(File::from)
+        .map_err(|errno| SystemError::new(&errno.into(), syscall))
+}
+
+/// `access(path, mode)`: check that the process can reach `path` with the bits of `mode`, such as `R_OK`.
+fn access(path: &str, mode: u32) -> Done<()> {
+    rustix::fs::access(path, rustix::fs::Access::from_bits_retain(mode.cast_signed()))
+        .map_err(|errno| failure(&errno.into(), "access", path))
+}
+
+/// The facts of a path, which `node:fs` makes a `Stats` of. Each time is in milliseconds since the epoch.
+#[derive(IntoJs)]
 #[qjs(rename_all = "camelCase")]
-struct Info {
-    /// The three kind checks are exclusive. A link that `stat` does not follow is only a link.
-    is_file: bool,
-    is_directory: bool,
-    is_symlink: bool,
+struct Facts {
+    dev: f64,
+    mode: f64,
+    nlink: f64,
+    uid: f64,
+    gid: f64,
+    rdev: f64,
+    blksize: f64,
+    ino: f64,
     size: f64,
-    /// The time of the last change, in milliseconds since the epoch, when the file system gives one.
-    mtime: Option<f64>,
+    blocks: f64,
+    atime_ms: f64,
+    mtime_ms: f64,
+    ctime_ms: f64,
+    birthtime_ms: f64,
 }
 
-/// The facts of the path at `path`. `follow` reads the target of a symbolic link, and otherwise the link.
-fn stat(path: &Path, follow: bool, stop: &CancellationToken) -> Result<Info, Failure> {
-    check(stop)?;
+/// The milliseconds of `seconds` and `nanoseconds`.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "a time in milliseconds is a number in JavaScript"
+)]
+fn milliseconds(seconds: i64, nanoseconds: i64) -> f64 {
+    seconds as f64 * 1000.0 + nanoseconds as f64 / 1_000_000.0
+}
+
+impl Facts {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "each field is a number in JavaScript, as in Node"
+    )]
+    fn new(metadata: &fs::Metadata) -> Self {
+        let birthtime = metadata
+            .created()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map_or(0.0, |since| since.as_secs_f64() * 1000.0);
+        Self {
+            dev: metadata.dev() as f64,
+            mode: f64::from(metadata.mode()),
+            nlink: metadata.nlink() as f64,
+            uid: f64::from(metadata.uid()),
+            gid: f64::from(metadata.gid()),
+            rdev: metadata.rdev() as f64,
+            blksize: metadata.blksize() as f64,
+            ino: metadata.ino() as f64,
+            size: metadata.size() as f64,
+            blocks: metadata.blocks() as f64,
+            atime_ms: milliseconds(metadata.atime(), metadata.atime_nsec()),
+            mtime_ms: milliseconds(metadata.mtime(), metadata.mtime_nsec()),
+            ctime_ms: milliseconds(metadata.ctime(), metadata.ctime_nsec()),
+            birthtime_ms: birthtime,
+        }
+    }
+}
+
+/// `stat(path, follow)`: the facts of `path`, of the target of a link when `follow`.
+fn stat(path: &str, follow: bool) -> Done<Facts> {
     let metadata = if follow {
         fs::metadata(path)
     } else {
         fs::symlink_metadata(path)
+    };
+    metadata
+        .map(|metadata| Facts::new(&metadata))
+        .map_err(|error| failure(&error, if follow { "stat" } else { "lstat" }, path))
+}
+
+/// `fstat(fd)`: the facts of the file of `fd`.
+fn fstat(fd: RawFd) -> Done<Facts> {
+    file_of(fd, "fstat")?
+        .metadata()
+        .map(|metadata| Facts::new(&metadata))
+        .map_err(|error| SystemError::new(&error, "fstat"))
+}
+
+/// Open `path` with the bits `flags` of `open(2)` and the permissions `mode` of a new file.
+fn open_file(path: &str, flags: u32, mode: u32) -> Done<File> {
+    rustix::fs::open(
+        path,
+        OFlags::from_bits_retain(flags) | OFlags::CLOEXEC,
+        permissions(mode),
+    )
+    .map(File::from)
+    .map_err(|errno| failure(&errno.into(), "open", path))
+}
+
+/// `open(path, flags, mode)`: the file descriptor of `path`, which the script closes.
+fn open(path: &str, flags: u32, mode: u32) -> Done<RawFd> {
+    open_file(path, flags, mode).map(IntoRawFd::into_raw_fd)
+}
+
+/// `close(fd)`: close the file descriptor `fd`.
+fn close(fd: RawFd) -> Done<()> {
+    rustix::io::fcntl_getfd(borrow(fd)).map_err(|errno| SystemError::new(&errno.into(), "close"))?;
+    #[expect(unsafe_code, reason = "a script closes its file descriptor by number, as in Node")]
+    // SAFETY: the descriptor is open, and the script owns it, as in Node.
+    unsafe {
+        rustix::io::close(fd);
     }
-    .map_err(Failure::Io)?;
-    let modified = metadata
-        .modified()
-        .ok()
-        .map(|time| match time.duration_since(UNIX_EPOCH) {
-            Ok(after) => after.as_secs_f64() * 1000.0,
-            Err(before) => -before.duration().as_secs_f64() * 1000.0,
-        });
-    #[expect(clippy::cast_precision_loss, reason = "a file of 2^53 bytes does not exist")]
-    let size = metadata.len() as f64;
-    let kind = metadata.file_type();
-    Ok(Info {
-        is_file: kind.is_file(),
-        is_directory: kind.is_dir(),
-        is_symlink: kind.is_symlink(),
-        size,
-        mtime: modified,
+    Ok(())
+}
+
+/// The bytes of `file` from its position to its end.
+fn read_to_end(mut file: &File) -> Done<Vec<u8>> {
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)
+        .map_err(|error| SystemError::new(&error, "read"))?;
+    Ok(bytes)
+}
+
+/// `readFile(path, flags)`: the bytes of the file at `path`.
+fn read_file(path: &str, flags: u32) -> Done<Bytes> {
+    let file = open_file(path, flags, 0o666)?;
+    read_to_end(&file).map(Bytes)
+}
+
+/// `readFd(fd, length, position)`: at most `length` bytes of `fd` from `position`, or from its position. Without
+/// `length`, every byte to the end.
+fn read_fd(fd: RawFd, length: Option<usize>, position: Option<u64>) -> Done<Bytes> {
+    let Some(length) = length else {
+        return read_to_end(&file_of(fd, "read")?).map(Bytes);
+    };
+    let mut bytes = vec![0; length];
+    let read = match position {
+        Some(position) => rustix::io::pread(borrow(fd), &mut bytes, position),
+        None => rustix::io::read(borrow(fd), &mut bytes),
+    }
+    .map_err(|errno| SystemError::new(&errno.into(), "read"))?;
+    bytes.truncate(read);
+    Ok(Bytes(bytes))
+}
+
+/// `writeFile(path, data, flags, mode)`: write each byte of `data` to the file at `path`.
+fn write_file(path: &str, data: &[u8], flags: u32, mode: u32) -> Done<()> {
+    let mut file = open_file(path, flags, mode)?;
+    file.write_all(data).map_err(|error| SystemError::new(&error, "write"))
+}
+
+/// `writeFd(fd, data, position)`: write `data` to `fd` at `position`, or at its position, with one call, and give the
+/// count of the written bytes.
+fn write_fd(fd: RawFd, data: &[u8], position: Option<u64>) -> Done<usize> {
+    match position {
+        Some(position) => rustix::io::pwrite(borrow(fd), data, position),
+        None => rustix::io::write(borrow(fd), data),
+    }
+    .map_err(|errno| SystemError::new(&errno.into(), "write"))
+}
+
+/// `truncate(path, length)`: cut or grow the file at `path` to `length` bytes.
+fn truncate(path: &str, length: u64) -> Done<()> {
+    let file = OpenOptions::new()
+        .write(true)
+        .open(path)
+        .map_err(|error| failure(&error, "open", path))?;
+    file.set_len(length)
+        .map_err(|error| SystemError::new(&error, "ftruncate"))
+}
+
+/// One entry of a directory: its name, and its kind as the `UV_DIRENT_*` number of libuv.
+#[derive(IntoJs)]
+struct Entry {
+    name: String,
+    kind: u8,
+}
+
+/// The `UV_DIRENT_*` number of `kind`: 1 file, 2 directory, 3 link, 4 FIFO, 5 socket, 6 character device, 7 block
+/// device, 0 unknown.
+fn kind_number(kind: fs::FileType) -> u8 {
+    use std::os::unix::fs::FileTypeExt;
+    if kind.is_file() {
+        1
+    } else if kind.is_dir() {
+        2
+    } else if kind.is_symlink() {
+        3
+    } else if kind.is_fifo() {
+        4
+    } else if kind.is_socket() {
+        5
+    } else if kind.is_char_device() {
+        6
+    } else if kind.is_block_device() {
+        7
+    } else {
+        0
+    }
+}
+
+/// `readdir(path)`: the entries of the directory at `path`, by the bytes of their names, as libuv sorts them.
+fn read_dir(path: &str) -> Done<Vec<Entry>> {
+    let fail = |error: io::Error| failure(&error, "scandir", path);
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(path).map_err(fail)? {
+        let entry = entry.map_err(fail)?;
+        let kind = entry.file_type().map_or(0, kind_number);
+        entries.push((entry.file_name(), kind));
+    }
+    entries.sort_by(|first, second| first.0.as_encoded_bytes().cmp(second.0.as_encoded_bytes()));
+    Ok(entries
+        .into_iter()
+        .map(|(name, kind)| Entry {
+            name: name.to_string_lossy().into_owned(),
+            kind,
+        })
+        .collect())
+}
+
+/// `mkdir(path, recursive, mode)`: create the directory at `path`. A recursive call also creates the missing parents,
+/// and gives the first directory that it created, or `undefined` when the directory existed.
+fn make_dir(path: &str, recursive: bool, mode: u32) -> Done<Option<String>> {
+    let mut builder = fs::DirBuilder::new();
+    builder.recursive(recursive).mode(mode);
+    let first = if recursive {
+        Path::new(path)
+            .ancestors()
+            .take_while(|ancestor| !ancestor.as_os_str().is_empty() && fs::symlink_metadata(ancestor).is_err())
+            .last()
+            .map(|missing| text(missing.to_path_buf()))
+    } else {
+        None
+    };
+    builder.create(path).map_err(|error| failure(&error, "mkdir", path))?;
+    Ok(first)
+}
+
+/// `rmTree(path)`: remove the file, the link, or the directory and its entries at `path`.
+fn remove_tree(path: &str) -> Done<()> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| failure(&error, "lstat", path))?;
+    if metadata.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+    .map_err(|error| failure(&error, "rm", path))
+}
+
+/// `copyFile(source, destination, exclusive)`: copy the file at `source` to `destination`. An `exclusive` copy fails
+/// when `destination` exists.
+fn copy_file(source: &str, destination: &str, exclusive: bool) -> Done<()> {
+    let fail = |error: io::Error| failure(&error, "copyfile", source).dest(destination);
+    if !exclusive {
+        return fs::copy(source, destination).map(drop).map_err(fail);
+    }
+    let mut from = File::open(source).map_err(fail)?;
+    let mode = from.metadata().map_err(fail)?.permissions().mode();
+    let mut to = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(mode)
+        .open(destination)
+        .map_err(fail)?;
+    io::copy(&mut from, &mut to).map(drop).map_err(fail)
+}
+
+/// `realpath(path)`: the absolute path of `path` without links, `.`, and `..`. A failure names the absolute path and
+/// `lstat`, as the `realpath` of Node does.
+fn real_path(path: &str) -> Done<String> {
+    fs::canonicalize(path).map(text).map_err(|error| {
+        let absolute = std::path::absolute(path).map_or_else(|_| path.to_owned(), text);
+        failure(&error, "lstat", &absolute)
     })
 }
 
-/// Remove the file, the link, or the directory at `path`. A directory with entries needs `recursive`. `force` ignores a
-/// missing path.
-fn remove(path: &Path, recursive: bool, force: bool, stop: &CancellationToken) -> Result<(), Failure> {
-    check(stop)?;
-    let fail = Failure::Io;
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(error) if force && error.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(fail(error)),
+/// `chown(path, uid, gid, follow)`: give the file at `path` the owner `uid` and the group `gid`, of the target of a
+/// link when `follow`.
+fn change_owner(path: &str, uid: u32, gid: u32, follow: bool) -> Done<()> {
+    let (owner, group) = (rustix::fs::Uid::from_raw(uid), rustix::fs::Gid::from_raw(gid));
+    let flags = if follow {
+        AtFlags::empty()
+    } else {
+        AtFlags::SYMLINK_NOFOLLOW
     };
-    let removed = match (metadata.is_dir(), recursive) {
-        (true, true) => fs::remove_dir_all(path),
-        (true, false) => fs::remove_dir(path),
-        (false, _) => fs::remove_file(path),
-    };
-    match removed {
-        Err(error) if force && error.kind() == io::ErrorKind::NotFound => Ok(()),
-        removed => removed.map_err(fail),
+    rustix::fs::chownat(rustix::fs::CWD, path, Some(owner), Some(group), flags)
+        .map_err(|errno| failure(&errno.into(), if follow { "chown" } else { "lchown" }, path))
+}
+
+/// The time of `seconds`, a number of seconds since the epoch.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a time in seconds fits an i64, and the nanoseconds fit an i64"
+)]
+fn timespec(seconds: f64) -> Timespec {
+    let whole = seconds.floor();
+    Timespec {
+        tv_sec: whole as i64,
+        tv_nsec: ((seconds - whole) * 1e9) as _,
     }
+}
+
+/// The access time `atime` and the change time `mtime`, in seconds since the epoch.
+fn timestamps(atime: f64, mtime: f64) -> Timestamps {
+    Timestamps {
+        last_access: timespec(atime),
+        last_modification: timespec(mtime),
+    }
+}
+
+/// `utimes(path, atime, mtime, follow)`: set the times of the file at `path`, in seconds since the epoch, of the target
+/// of a link when `follow`.
+fn set_times(path: &str, atime: f64, mtime: f64, follow: bool) -> Done<()> {
+    let flags = if follow {
+        AtFlags::empty()
+    } else {
+        AtFlags::SYMLINK_NOFOLLOW
+    };
+    rustix::fs::utimensat(rustix::fs::CWD, path, &timestamps(atime, mtime), flags)
+        .map_err(|errno| failure(&errno.into(), if follow { "utime" } else { "lutime" }, path))
+}
+
+/// `mkdtemp(prefix)`: create a directory with `prefix` and 6 random characters, and give its path.
+fn make_temporary_dir(prefix: &str) -> Done<String> {
+    const CHARACTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let random = RandomState::new();
+    for attempt in 0_u64.. {
+        let mut seed = random.hash_one(attempt);
+        let mut path = String::from(prefix);
+        for _ in 0..6 {
+            path.push(char::from(CHARACTERS[(seed % 62) as usize]));
+            seed /= 62;
+        }
+        match fs::DirBuilder::new().mode(0o700).create(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempt < 100 => {}
+            Err(error) => return Err(failure(&error, "mkdtemp", &format!("{prefix}XXXXXX"))),
+        }
+    }
+    unreachable!("the loop returns at its 100th attempt")
+}
+
+/// `constants()`: the flags of `open(2)` and the bits of `access(2)` on this system, by the names of Node.
+fn constants(ctx: Ctx<'_>) -> rquickjs::Result<Object<'_>> {
+    let object = Object::new(ctx)?;
+    let flags = [
+        ("O_RDONLY", OFlags::RDONLY),
+        ("O_WRONLY", OFlags::WRONLY),
+        ("O_RDWR", OFlags::RDWR),
+        ("O_CREAT", OFlags::CREATE),
+        ("O_EXCL", OFlags::EXCL),
+        ("O_NOCTTY", OFlags::NOCTTY),
+        ("O_TRUNC", OFlags::TRUNC),
+        ("O_APPEND", OFlags::APPEND),
+        ("O_DIRECTORY", OFlags::DIRECTORY),
+        ("O_NOFOLLOW", OFlags::NOFOLLOW),
+        ("O_SYNC", OFlags::SYNC),
+        ("O_DSYNC", OFlags::DSYNC),
+        ("O_NONBLOCK", OFlags::NONBLOCK),
+    ];
+    for (name, flag) in flags {
+        object.set(name, flag.bits())?;
+    }
+    let access = [
+        ("F_OK", rustix::fs::Access::EXISTS),
+        ("R_OK", rustix::fs::Access::READ_OK),
+        ("W_OK", rustix::fs::Access::WRITE_OK),
+        ("X_OK", rustix::fs::Access::EXEC_OK),
+    ];
+    for (name, bits) in access {
+        object.set(name, bits.bits())?;
+    }
+    Ok(object)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use super::{make_dir, make_temporary_dir, read_dir};
 
-    use tokio_util::sync::CancellationToken;
-
-    use rquickjs::{Exception, FromJs, String as JsString};
-
-    use super::{CHUNK, Creation, Failure, Placement, read, write};
-
-    /// The name and the message of the exception that is pending.
-    fn describe(ctx: &rquickjs::Ctx<'_>) -> String {
-        let exception = Exception::from_value(ctx.catch()).unwrap();
-        let name: String = exception.as_object().get("name").unwrap();
-        format!("{name}: {}", exception.message().unwrap())
-    }
-
-    #[tokio::test(flavor = "local")]
-    async fn an_unknown_placement_or_creation_throws_a_type_error_and_a_known_one_converts() {
-        let runtime = kvik_core::testing::runtime("an_unknown_placement_or_creation_throws").await;
-        let lines = runtime
-            .with(async |ctx: rquickjs::Ctx<'_>| {
-                let text = |name: &str| JsString::from_str(ctx.clone(), name).map(JsString::into_value);
-                let mut lines = Vec::new();
-                for name in ["atomic", "append", "replace", "sideways", ""] {
-                    let placement = Placement::from_js(&ctx, text(name).unwrap());
-                    lines.push(match placement {
-                        Ok(_) => format!("placement {name:?} ok"),
-                        Err(_) => describe(&ctx),
-                    });
-                }
-                for name in ["create", "existing", "new", "sometimes"] {
-                    let creation = Creation::from_js(&ctx, text(name).unwrap());
-                    lines.push(match creation {
-                        Ok(_) => format!("creation {name:?} ok"),
-                        Err(_) => describe(&ctx),
-                    });
-                }
-                Ok(lines)
-            })
-            .await
-            .unwrap();
-
-        assert_eq!(
-            lines,
-            [
-                r#"placement "atomic" ok"#,
-                r#"placement "append" ok"#,
-                r#"placement "replace" ok"#,
-                "TypeError: unknown placement of a write: sideways",
-                "TypeError: unknown placement of a write: ",
-                r#"creation "create" ok"#,
-                r#"creation "existing" ok"#,
-                r#"creation "new" ok"#,
-                "TypeError: unknown creation of a write: sometimes",
-            ]
-        );
+    #[test]
+    fn a_recursive_mkdir_gives_the_first_directory_that_it_created() {
+        let folder = kvik_core::testing::folder("a_recursive_mkdir_gives_the_first_directory_that_it_created");
+        let path = folder.join("a/b/c");
+        let first = make_dir(path.to_str().unwrap(), true, 0o777).unwrap();
+        assert_eq!(first.as_deref(), folder.join("a").to_str());
+        assert_eq!(make_dir(path.to_str().unwrap(), true, 0o777).unwrap(), None);
     }
 
     #[test]
-    fn a_read_across_chunks_gives_its_range_and_a_stop_ends_it() {
-        let folder = kvik_core::testing::folder("a_read_across_chunks_gives_its_range_and_a_stop_ends_it");
-        let path = folder.join("big.bin");
-        let content: Vec<u8> = (0..=250).cycle().take(2 * CHUNK + 3).collect();
-        fs::write(&path, &content).unwrap();
-        let open = CancellationToken::new();
-
-        assert_eq!(read(&path, 0, None, &open).unwrap(), content);
-        let range = read(&path, 5, Some(CHUNK as u64 + 7), &open).unwrap();
-        assert_eq!(range, content[5..CHUNK + 12]);
-        assert_eq!(read(&path, content.len() as u64 + 9, None, &open).unwrap(), b"");
-
-        let stopped = CancellationToken::new();
-        stopped.cancel();
-        assert!(matches!(read(&path, 0, None, &stopped), Err(Failure::Cancelled)));
-    }
-
-    #[test]
-    fn a_stop_during_an_atomic_write_leaves_the_old_file_and_no_temporary_file() {
-        let folder =
-            kvik_core::testing::folder("a_stop_during_an_atomic_write_leaves_the_old_file_and_no_temporary_file");
-        let path = folder.join("big.bin");
-        fs::write(&path, "old").unwrap();
-        let bytes = vec![0; 64 * CHUNK];
-        let stop = CancellationToken::new();
-
-        let written = std::thread::scope(|scope| {
-            let writing = scope.spawn(|| write(&path, &bytes, Placement::Atomic, Creation::Create, None, &stop));
-            let temporary_file_exists = || fs::read_dir(&folder).unwrap().count() > 1;
-            while !writing.is_finished() && !temporary_file_exists() {
-                std::thread::yield_now();
-            }
-            stop.cancel();
-            writing.join().unwrap()
-        });
-
-        assert!(matches!(written, Err(Failure::Cancelled)), "{written:?}");
-        assert_eq!(fs::read(&path).unwrap(), b"old");
-        let names: Vec<_> = fs::read_dir(&folder)
+    fn readdir_sorts_by_the_bytes_of_the_names() {
+        let folder = kvik_core::testing::folder("readdir_sorts_by_the_bytes_of_the_names");
+        for name in ["b", "a", "_", "é", "10", "9"] {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        let names: Vec<String> = read_dir(folder.to_str().unwrap())
             .unwrap()
-            .map(|entry| entry.unwrap().file_name())
+            .into_iter()
+            .map(|entry| entry.name)
             .collect();
-        assert_eq!(names, ["big.bin"]);
+        assert_eq!(names, ["10", "9", "_", "a", "b", "é"]);
+    }
+
+    #[test]
+    fn mkdtemp_adds_six_characters_and_a_missing_folder_names_the_template() {
+        let folder = kvik_core::testing::folder("mkdtemp_adds_six_characters");
+        let prefix = folder.join("x-");
+        let path = make_temporary_dir(prefix.to_str().unwrap()).unwrap();
+        assert_eq!(path.len(), prefix.to_str().unwrap().len() + 6);
+        assert!(std::path::Path::new(&path).is_dir());
+
+        let missing = folder.join("no/x-");
+        let error = make_temporary_dir(missing.to_str().unwrap()).unwrap_err();
+        assert_eq!((error.code, error.syscall), ("ENOENT", "mkdtemp"));
+        assert!(error.path.unwrap().ends_with("no/x-XXXXXX"));
     }
 }

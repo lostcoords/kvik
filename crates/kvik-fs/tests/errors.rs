@@ -1,134 +1,145 @@
-//! A failure of `kvik:fs` rejects with the error that Deno gives: the class of `kvik:errors`, the POSIX `code`, and the
-//! text of the operating system with the operation and the path. A bad argument rejects with a `TypeError` or a
-//! `RangeError` before the operation starts.
+//! A failure of `node:fs` throws the error of Node: the code, the text of libuv, the system call, and the paths in the
+//! message, and the fields `errno`, `code`, `syscall`, `path`, and `dest`. The sync form throws it, and the promise form
+//! rejects with it. A bad argument throws from the sync and the callback forms, and rejects from `node:fs/promises`.
+#![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
+
+/// A runtime with `node:fs`.
+async fn runtime(name: &str) -> kvik_core::Runtime {
+    let runtime = kvik_core::testing::runtime(name).await;
+    kvik_web::install(&runtime).await.unwrap();
+    kvik_node::install(&runtime).await.unwrap();
+    kvik_fs::install(&runtime).await.unwrap();
+    runtime
+}
 
 #[tokio::test(flavor = "local")]
-async fn a_failure_gives_the_class_the_code_and_the_message_of_deno() {
+async fn a_failure_gives_the_message_and_the_fields_of_node() {
     let folder = kvik_core::testing::folder("kvik-fs-errors-files");
     std::fs::create_dir(folder.join("full")).unwrap();
     std::fs::write(folder.join("full/a"), "").unwrap();
     std::fs::write(folder.join("exists"), "").unwrap();
-    let runtime = kvik_core::testing::runtime("kvik-fs-errors").await;
-    kvik_web::install(&runtime).await.unwrap();
-    kvik_fs::install(&runtime).await.unwrap();
+    let runtime = runtime("kvik-fs-errors").await;
 
     let source = r#"
-        import * as errors from "kvik:errors";
-        import * as fs from "kvik:fs";
-        const lines = [];
-        const show = (error) => `${error instanceof errors[error.name] ? "class" : "other"} ${error.name} ${error.code} ${error.message}`;
-        const cases = [
-          () => fs.readFile("none", { folder: FOLDER }),
-          () => fs.readTextFile("full", { folder: FOLDER }),
-          () => fs.writeFile("no/x", new Uint8Array(), { folder: FOLDER }),
-          () => fs.writeFile("exists", new Uint8Array(), { folder: FOLDER, createNew: true }),
-          () => Array.fromAsync(fs.readDir("exists", { folder: FOLDER })),
-          () => fs.stat("none", { folder: FOLDER }),
-          () => fs.lstat("none", { folder: FOLDER }),
-          () => fs.mkdir("full", { folder: FOLDER }),
-          () => fs.remove("none", { folder: FOLDER }),
-          () => fs.rename("none", "other", { folder: FOLDER }),
+        import fs from "node:fs";
+        import * as promises from "node:fs/promises";
+        const at = (name) => `${FOLDER}/${name}`;
+        const show = (error) =>
+          `${error.constructor.name} ${error.message.replaceAll(FOLDER, "~")} | ${Object.keys(error).join(",")} ${error.errno}`;
+        const sync = [
+          () => fs.readFileSync(at("none")),
+          () => fs.readFileSync(at("full")),
+          () => fs.writeFileSync(at("no/x"), ""),
+          () => fs.openSync(at("exists"), "wx"),
+          () => fs.readdirSync(at("exists")),
+          () => fs.statSync(at("none")),
+          () => fs.lstatSync(at("none")),
+          () => fs.mkdirSync(at("full")),
+          () => fs.rmSync(at("none")),
+          () => fs.rmdirSync(at("full")),
+          () => fs.renameSync(at("none"), at("other")),
+          () => fs.copyFileSync(at("exists"), at("exists"), fs.constants.COPYFILE_EXCL),
+          () => fs.closeSync(999),
         ];
-        for (const run of cases) lines.push(await run().then(() => "fulfilled", show));
-        const full = await fs.remove("full", { folder: FOLDER }).then(() => undefined, (error) => error);
-        lines.push(`${full.constructor === Error} ${full.code}`);
+        const lines = [];
+        for (const run of sync) {
+          try {
+            run();
+            lines.push("returned");
+          } catch (error) {
+            lines.push(show(error));
+          }
+        }
+        lines.push(await promises.readFile(at("none")).then(() => "fulfilled", show));
+        lines.push(await promises.rm(at("full")).then(() => "fulfilled", (error) => `${error.name} ${error.code}`));
+        lines.push(String(fs.statSync(at("none"), { throwIfNoEntry: false })));
         globalThis.result = lines.join("\n");
     "#
     .replace("FOLDER", &format!("{:?}", folder.display().to_string()));
     let result = kvik_core::testing::run_module(&runtime, "kvik-fs-errors", &source).await;
 
+    let fields = "errno,code,syscall";
     assert_eq!(
         result.lines().collect::<Vec<_>>(),
         [
-            "class NotFound ENOENT No such file or directory (os error 2): readfile 'none'",
-            "class IsADirectory EISDIR Is a directory (os error 21): readfile 'full'",
-            "class NotFound ENOENT No such file or directory (os error 2): writefile 'no/x'",
-            "class AlreadyExists EEXIST File exists (os error 17): writefile 'exists'",
-            "class NotADirectory ENOTDIR Not a directory (os error 20): readdir 'exists'",
-            "class NotFound ENOENT No such file or directory (os error 2): stat 'none'",
-            "class NotFound ENOENT No such file or directory (os error 2): lstat 'none'",
-            "class AlreadyExists EEXIST File exists (os error 17): mkdir 'full'",
-            "class NotFound ENOENT No such file or directory (os error 2): remove 'none'",
-            "class NotFound ENOENT No such file or directory (os error 2): rename 'none' -> 'other'",
-            "true ENOTEMPTY",
+            format!("Error ENOENT: no such file or directory, open '~/none' | {fields},path -2"),
+            format!("Error EISDIR: illegal operation on a directory, read | {fields} -21"),
+            format!("Error ENOENT: no such file or directory, open '~/no/x' | {fields},path -2"),
+            format!("Error EEXIST: file already exists, open '~/exists' | {fields},path -17"),
+            format!("Error ENOTDIR: not a directory, scandir '~/exists' | {fields},path -20"),
+            format!("Error ENOENT: no such file or directory, stat '~/none' | {fields},path -2"),
+            format!("Error ENOENT: no such file or directory, lstat '~/none' | {fields},path -2"),
+            format!("Error EEXIST: file already exists, mkdir '~/full' | {fields},path -17"),
+            format!("Error ENOENT: no such file or directory, lstat '~/none' | {fields},path -2"),
+            format!(
+                "Error ENOTEMPTY: directory not empty, rmdir '~/full' | {fields},path -{}",
+                rustix::io::Errno::NOTEMPTY.raw_os_error()
+            ),
+            format!("Error ENOENT: no such file or directory, rename '~/none' -> '~/other' | {fields},path,dest -2"),
+            format!("Error EEXIST: file already exists, copyfile '~/exists' -> '~/exists' | {fields},path,dest -17"),
+            format!("Error EBADF: bad file descriptor, close | {fields} -9"),
+            format!("Error ENOENT: no such file or directory, open '~/none' | {fields},path -2"),
+            "SystemError ERR_FS_EISDIR".to_owned(),
+            "undefined".to_owned(),
         ]
     );
 }
 
 #[tokio::test(flavor = "local")]
-async fn a_bad_number_or_data_rejects_before_the_operation_and_a_good_one_goes_through() {
-    let folder = kvik_core::testing::folder("kvik-fs-arguments-files");
-    std::fs::write(folder.join("text"), "abcdef").unwrap();
-    let runtime = kvik_core::testing::runtime("kvik-fs-arguments").await;
-    kvik_web::install(&runtime).await.unwrap();
-    kvik_fs::install(&runtime).await.unwrap();
+async fn a_bad_argument_throws_from_the_sync_and_callback_forms_and_rejects_from_promises() {
+    let runtime = runtime("kvik-fs-arguments").await;
 
     let source = r#"
-        import * as fs from "kvik:fs";
-        const folder = FOLDER;
-        const show = (error) => `${error.name}: ${error.message}`;
-        const lines = [];
-        const cases = [
-          ["read position NaN", () => fs.readFile("text", { folder, position: NaN })],
-          ["read position 1.9", () => fs.readFile("text", { folder, position: 1.9 })],
-          ["read position -1", () => fs.readFile("text", { folder, position: -1 })],
-          ["read position Infinity", () => fs.readFile("text", { folder, position: Infinity })],
-          ["read position null", () => fs.readFile("text", { folder, position: null })],
-          ["read position string", () => fs.readFile("text", { folder, position: "1" })],
-          ["read length NaN", () => fs.readFile("text", { folder, length: NaN })],
-          ["read length -1", () => fs.readFile("text", { folder, length: -1 })],
-          ["read length null", () => fs.readFile("text", { folder, length: null })],
-          ["write mode NaN", () => fs.writeFile("nan", new Uint8Array(), { folder, mode: NaN })],
-          ["write mode 1.5", () => fs.writeFile("nan", new Uint8Array(), { folder, mode: 1.5 })],
-          ["write mode -1", () => fs.writeFile("nan", new Uint8Array(), { folder, mode: -1 })],
-          ["write mode 0o10000", () => fs.writeFile("nan", new Uint8Array(), { folder, mode: 0o10000 })],
-          ["write mode string", () => fs.writeTextFile("nan", "", { folder, mode: "600" })],
-          ["mkdir mode NaN", () => fs.mkdir("nan", { folder, mode: NaN })],
-          ["write string data", () => fs.writeFile("nan", "x", { folder })],
+        import fs from "node:fs";
+        import * as promises from "node:fs/promises";
+        const show = (error) => `${error.name} ${error.code} ${error.message}`;
+        const thrown = (run) => {
+          try {
+            run();
+            return "returned";
+          } catch (error) {
+            return show(error);
+          }
+        };
+        const lines = [
+          thrown(() => fs.readFileSync(undefined)),
+          thrown(() => fs.readFileSync(12.5)),
+          thrown(() => fs.readFileSync("a\u0000b")),
+          thrown(() => fs.openSync("x", "zz")),
+          thrown(() => fs.chmodSync("x", -1)),
+          thrown(() => fs.chmodSync("x", "9")),
+          thrown(() => fs.closeSync(-1)),
+          thrown(() => fs.readFile(undefined, () => {})),
+          thrown(() => fs.readFile("x")),
+          thrown(() => fs.readFile("x", "utf8")),
+          String(fs.existsSync(undefined)),
         ];
-        for (const [name, run] of cases) lines.push(`${name} => ${await run().then(() => "fulfilled", show)}`);
-
-        const part = await fs.readFile("text", { folder, position: 2, length: 3 });
-        await fs.writeFile("mode", new Uint8Array(), { folder, mode: 0o7777 });
-        await fs.writeTextFile("lone", "a\uD800b", { folder });
-        lines.push(new TextDecoder().decode(part));
-        lines.push([...await fs.readFile("lone", { folder })].join(","));
-        lines.push((await fs.stat("mode", { folder })).isFile);
-        lines.push(await fs.stat("nan", { folder }).then(() => "exists", () => "missing"));
+        const pending = promises.readFile(undefined);
+        lines.push(pending instanceof Promise ? "promise" : "no promise");
+        lines.push(await pending.then(() => "fulfilled", show));
         globalThis.result = lines.join("\n");
-    "#
-    .replace("FOLDER", &format!("{:?}", folder.display().to_string()));
-    let result = kvik_core::testing::run_module(&runtime, "kvik-fs-arguments", &source).await;
+    "#;
+    let result = kvik_core::testing::run_module(&runtime, "kvik-fs-arguments", source).await;
 
-    let position = |got: &str| {
-        format!("RangeError: The option position must be an integer from 0 to 9007199254740991, got: {got}")
-    };
-    let length =
-        |got: &str| format!("RangeError: The option length must be an integer from 0 to 9007199254740991, got: {got}");
-    let mode = |got: &str| format!("RangeError: The option mode must be an integer from 0 to 4095, got: {got}");
+    let path =
+        "TypeError ERR_INVALID_ARG_TYPE The \"path\" argument must be of type string or an instance of Buffer or URL.";
     assert_eq!(
         result.lines().map(str::to_owned).collect::<Vec<_>>(),
         [
-            format!("read position NaN => {}", position("NaN")),
-            format!("read position 1.9 => {}", position("1.9")),
-            format!("read position -1 => {}", position("-1")),
-            format!("read position Infinity => {}", position("Infinity")),
-            "read position null => TypeError: The option position must be a number, got: null (object)".to_owned(),
-            "read position string => TypeError: The option position must be a number, got: 1 (string)".to_owned(),
-            format!("read length NaN => {}", length("NaN")),
-            format!("read length -1 => {}", length("-1")),
-            "read length null => TypeError: The option length must be a number, got: null (object)".to_owned(),
-            format!("write mode NaN => {}", mode("NaN")),
-            format!("write mode 1.5 => {}", mode("1.5")),
-            format!("write mode -1 => {}", mode("-1")),
-            format!("write mode 0o10000 => {}", mode("4096")),
-            "write mode string => TypeError: The option mode must be a number, got: 600 (string)".to_owned(),
-            format!("mkdir mode NaN => {}", mode("NaN")),
-            "write string data => TypeError: The data of writeFile must be a Uint8Array".to_owned(),
-            "cde".to_owned(),
-            "97,239,191,189,98".to_owned(),
-            "true".to_owned(),
-            "missing".to_owned(),
+            format!("{path} Received undefined"),
+            format!("{path} Received type number (12.5)"),
+            "TypeError ERR_INVALID_ARG_VALUE The argument 'path' must be a string, Uint8Array, or URL without null bytes. Received 'a\u{0}b'".to_owned(),
+            "TypeError ERR_INVALID_ARG_VALUE The argument 'flags' is invalid. Received 'zz'".to_owned(),
+            "RangeError ERR_OUT_OF_RANGE The value of \"mode\" is out of range. It must be >= 0 && <= 4294967295. Received -1".to_owned(),
+            "TypeError ERR_INVALID_ARG_VALUE The argument 'mode' must be a 32-bit unsigned integer or an octal string. Received '9'".to_owned(),
+            "RangeError ERR_OUT_OF_RANGE The value of \"fd\" is out of range. It must be >= 0 && <= 2147483647. Received -1".to_owned(),
+            format!("{path} Received undefined"),
+            "TypeError ERR_INVALID_ARG_TYPE The \"cb\" argument must be of type function. Received undefined".to_owned(),
+            "TypeError ERR_INVALID_ARG_TYPE The \"cb\" argument must be of type function. Received type string ('utf8')"
+                .to_owned(),
+            "false".to_owned(),
+            "promise".to_owned(),
+            format!("{path} Received undefined"),
         ]
     );
 }

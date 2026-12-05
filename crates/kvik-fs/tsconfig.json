@@ -8,6 +8,7 @@
     "../kvik-core/types/**/*.d.ts",
     "../kvik-web/modules/**/*.ts",
     "../kvik-web/types/**/*.d.ts",
+    "../kvik-node/types/**/*.d.ts",
     "modules/**/*.ts",
     "types/**/*.d.ts",
     "type-tests/**/*.ts"

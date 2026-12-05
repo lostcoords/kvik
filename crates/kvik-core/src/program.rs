@@ -83,7 +83,7 @@ impl Program {
     /// Compile the program of `entry`, with the modules of `includes` that no static import reaches. It follows each
     /// static `import`, each `export ... from`, and each `import()` of a literal with a relative or an absolute path, as
     /// `deno compile` does, strips each `.ts` file, and compiles each module to bytecode. A built-in name such as
-    /// `kvik:fs` stays out: the binary has it.
+    /// `node:fs` stays out: the binary has it.
     ///
     /// # Errors
     ///

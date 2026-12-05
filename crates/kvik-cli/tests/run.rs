@@ -50,6 +50,30 @@ fn a_program_gets_the_arguments_after_its_file_and_writes_to_stdout_and_stderr()
 }
 
 #[test]
+fn a_bare_name_of_a_module_of_node_is_that_module_and_another_bare_name_fails() {
+    let run = kvik(
+        "bare",
+        &[(
+            "main.js",
+            r#"import fs from "fs";
+               import { readFileSync } from "node:fs";
+               import { readFile } from "fs/promises";
+               console.log(fs.readFileSync === readFileSync, typeof readFile);"#,
+        )],
+        &["run", "main.js"],
+    );
+    assert_eq!((run.stdout.as_str(), run.code), ("true function\n", Some(0)));
+
+    let missing = kvik(
+        "bare-package",
+        &[("main.js", r#"import chalk from "chalk";"#)],
+        &["run", "main.js"],
+    );
+    assert!(missing.stderr.contains("cannot resolve 'chalk'"), "{}", missing.stderr);
+    assert_eq!(missing.code, Some(1));
+}
+
+#[test]
 fn a_waiting_timer_keeps_the_program_alive_and_exit_code_is_its_code() {
     let run = kvik(
         "timer",

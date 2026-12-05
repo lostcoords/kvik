@@ -1,5 +1,5 @@
-//! The module `kvik:fs` of kvik: files and folders, and its native module `kvik:internal/fs/native`. A host adds them to
-//! a runtime with [`install`].
+//! The modules `node:fs` and `node:fs/promises` of kvik: files and folders, and their native module
+//! `kvik:internal/fs/native`. A host adds them to a runtime with [`install`].
 
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
@@ -8,20 +8,20 @@ mod fs;
 
 use kvik_core::{Error, Extension, Runtime};
 
-/// The name of the native module of `kvik:fs`.
+/// The name of the native module of `node:fs`.
 pub const NATIVE: &str = "kvik:internal/fs/native";
 
-/// The modules of `kvik:fs`. They build on the web globals.
+/// The modules of `node:fs`. They build on the web globals and the modules of Node of `kvik_node`.
 const EXTENSION: Extension = Extension {
     name: "fs",
-    dependencies: &["web"],
+    dependencies: &["web", "node"],
     modules: baked::MODULES,
     native: NATIVE,
     groups: &[fs::add],
     globals: None,
 };
 
-/// Add `kvik:fs` to `runtime`, before the first import of it.
+/// Add `node:fs` and `node:fs/promises` to `runtime`, before the first import of them.
 ///
 /// # Errors
 ///
@@ -29,7 +29,7 @@ const EXTENSION: Extension = Extension {
 ///
 /// # Panics
 ///
-/// Panics when `runtime` has the extension already, or lacks the web globals of `kvik_web`.
+/// Panics when `runtime` has the extension already, or lacks the web globals of `kvik_web` or the modules of `kvik_node`.
 pub async fn install(runtime: &Runtime) -> Result<(), Error> {
     runtime.install(&EXTENSION).await
 }

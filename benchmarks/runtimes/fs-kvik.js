@@ -1,6 +1,6 @@
-import { readTextFile, writeTextFile } from "kvik:fs";
+import { readFile, writeFile } from "node:fs/promises";
 const text = "x".repeat(1 << 20);
-await writeTextFile("out-kvik.txt", text);
+await writeFile("out-kvik.txt", text);
 let total = 0;
-for (let i = 0; i < 50; i++) total += (await readTextFile("out-kvik.txt")).length;
+for (let i = 0; i < 50; i++) total += (await readFile("out-kvik.txt", "utf8")).length;
 console.log(total);

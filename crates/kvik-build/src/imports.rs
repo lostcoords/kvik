@@ -76,7 +76,7 @@ mod tests {
             export { b } from "./b.ts";
             export * from "./c.ts";
             export * as d from "./d.ts";
-            import { fs } from "kvik:fs";
+            import fs from "node:fs";
             const e = await import("./e.ts");
             const f = await import(`./f.ts`);
             const g = await import(`./${name}.ts`);
@@ -93,7 +93,7 @@ mod tests {
                 "./b.ts",
                 "./c.ts",
                 "./d.ts",
-                "kvik:fs",
+                "node:fs",
                 "./e.ts",
                 "./f.ts"
             ]

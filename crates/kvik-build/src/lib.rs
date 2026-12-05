@@ -32,10 +32,11 @@ pub(crate) const MODULES: kvik_core::BakedModules = unsafe { kvik_core::BakedMod
 
 /// Bake the built-in modules of the crate of a build script. Call it from `build.rs`.
 ///
-/// - Each module of `modules/runtime/` needs a declaration `declare module "<prefix>:<name>"` in `types/`, and each such
-///   declaration needs its module.
+/// - Each module of `modules/runtime/` needs a declaration `declare module "<prefix>:<name>"` in `types/`, and each
+///   module of `modules/node/` a declaration `declare module "node:<path>"`. Each such declaration needs its module.
 /// - Each `.ts` file below `modules/` becomes QuickJS bytecode with the name `prefix:` and its path without `.ts`. A
-///   module of `modules/runtime/` drops `runtime/`: `modules/runtime/fs.ts` is `prefix:fs`.
+///   module of `modules/runtime/` drops `runtime/`: `modules/runtime/tui.ts` is `prefix:tui`. A module of
+///   `modules/node/` is a module of Node: `modules/node/fs/promises.ts` is `node:fs/promises`.
 /// - `OUT_DIR/baked.rs` gets the constant `MODULES`, a `kvik_core::BakedModules`. The crate includes the file in a
 ///   module of its own and gives `MODULES` to its `kvik_core::Extension`.
 ///
@@ -54,7 +55,8 @@ pub fn build(prefix: &str) -> Result<(), Box<dyn Error>> {
 /// Compile each `.ts` file below `modules` to QuickJS bytecode, and write to `output/baked.rs` the table
 /// `TABLE: &[(&str, &[u8])]` and the constant `MODULES`, which gives it as a `kvik_core::BakedModules`. The name of
 /// a module is `prefix:` and its path below `modules` without `.ts`. A module below `modules/runtime/` is the code of a
-/// public module, so its name drops `runtime/`: `modules/runtime/fs.ts` is `prefix:fs`. It prints the
+/// public module, so its name drops `runtime/`: `modules/runtime/tui.ts` is `prefix:tui`. A module below
+/// `modules/node/` is `node:` and its path below `modules/node/`. It prints the
 /// `rerun-if-changed` line of `modules`.
 ///
 /// # Errors
@@ -114,13 +116,21 @@ fn collect(
                 .to_str()
                 .ok_or("a module path is not UTF-8")?
                 .replace('\\', "/");
-            let name = format!("{prefix}:{}", relative.strip_prefix("runtime/").unwrap_or(&relative));
+            let name = module_name(prefix, &relative);
             if sources.insert(name.clone(), path).is_some() {
                 return Err(format!("two files give the module {name}").into());
             }
         }
     }
     Ok(())
+}
+
+/// The name of the module of the file at `relative`, its path below `modules/` without `.ts`.
+fn module_name(prefix: &str, relative: &str) -> String {
+    if let Some(node) = relative.strip_prefix("node/") {
+        return format!("node:{node}");
+    }
+    format!("{prefix}:{}", relative.strip_prefix("runtime/").unwrap_or(relative))
 }
 
 /// The QuickJS bytecode of the JavaScript module `javascript` with the name `name`: its debug data stays, so a stack has
@@ -179,9 +189,10 @@ impl Loader for EmptyModule {
     }
 }
 
-/// Check that each module of `modules/runtime/` has a declaration `declare module "<prefix>:<name>"` in `types/`, and
-/// each such declaration has its code. A name with a `/`, such as
-/// `<prefix>:internal/native`, is not public, and a declaration of another prefix is an augmentation.
+/// Check that each public module has a declaration in `types/`, and each such declaration has its code: a module of
+/// `modules/runtime/` needs `declare module "<prefix>:<name>"`, and a module of `modules/node/` needs
+/// `declare module "node:<path>"`. A name of the prefix with a `/`, such as `<prefix>:internal/native`, is not public,
+/// and a declaration of another prefix is an augmentation.
 ///
 /// # Errors
 ///
@@ -191,12 +202,19 @@ fn check_declarations(modules: &Path, types: &Path, prefix: &str) -> Result<(), 
     {
         println!("cargo::rerun-if-changed={}", types.display());
     }
-    let mut runtime = BTreeSet::new();
+    let mut public = BTreeSet::new();
     for path in files_with_suffix(&modules.join("runtime"), ".ts")? {
         if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
-            runtime.insert(stem.to_owned());
+            public.insert(format!("{prefix}:{stem}"));
         }
     }
+    let mut node = BTreeMap::new();
+    let node_folder = modules.join("node");
+    if node_folder.is_dir() {
+        collect(&node_folder, &node_folder, "node", &mut node)?;
+    }
+    public.extend(node.into_keys());
+
     let opening = format!("declare module \"{prefix}:");
     let mut declared = BTreeSet::new();
     for path in files_with_suffix(types, ".d.ts")? {
@@ -205,14 +223,18 @@ fn check_declarations(modules: &Path, types: &Path, prefix: &str) -> Result<(), 
                 && let Some((name, _)) = rest.split_once('"')
                 && !name.contains('/')
             {
-                declared.insert(name.to_owned());
+                declared.insert(format!("{prefix}:{name}"));
+            } else if let Some(rest) = line.strip_prefix("declare module \"node:")
+                && let Some((name, _)) = rest.split_once('"')
+            {
+                declared.insert(format!("node:{name}"));
             }
         }
     }
-    if runtime == declared {
+    if public == declared {
         Ok(())
     } else {
-        Err(format!("modules/runtime has {runtime:?}, and types declares {declared:?}: each needs the other").into())
+        Err(format!("modules has {public:?}, and types declares {declared:?}: each needs the other").into())
     }
 }
 

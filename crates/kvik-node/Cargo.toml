@@ -1,0 +1,24 @@
+[package]
+name = "kvik-node"
+version.workspace = true
+description = "The modules of Node that need no system call: node:buffer, node:path, node:url, and the Buffer global."
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+kvik-core.workspace = true
+rquickjs.workspace = true
+
+[dev-dependencies]
+kvik-core = { workspace = true, features = ["testing"] }
+kvik-web.workspace = true
+tokio = { workspace = true, features = ["macros", "rt"] }
+
+[build-dependencies]
+kvik-build.workspace = true
+
+[lints]
+workspace = true

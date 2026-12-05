@@ -245,7 +245,7 @@ impl Runtime {
         Ok(())
     }
 
-    /// Import the module `name`: a built-in module such as `kvik:fs`, or the absolute path of a file. Wait for its
+    /// Import the module `name`: a built-in module such as `node:fs`, or the absolute path of a file. Wait for its
     /// evaluation, top-level `await` included.
     ///
     /// # Errors

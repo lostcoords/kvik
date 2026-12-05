@@ -2,8 +2,8 @@
 
 A small JavaScript and TypeScript runtime for CLIs and TUIs, on QuickJS ([rquickjs](https://github.com/DelSkayn/rquickjs))
 and tokio. kvik gives what rquickjs lacks: the event loop, a module loader that strips TypeScript types, the web
-globals, files, processes, sockets, `fetch`, and a terminal interface. Everything else is the API of rquickjs, which
-kvik re-exports.
+globals, the modules of Node (`node:fs`, `node:path`, …), processes, sockets, `fetch`, and a terminal interface.
+Everything else is the API of rquickjs, which kvik re-exports.
 
 The project is pre-release. Its API changes without a deprecation path.
 
@@ -20,7 +20,8 @@ Deno: a core, and a crate for each group of modules.
 | `kvik-core` | The runtime: the engine, the event loop, the loader, the timers, and the registration of modules. |
 | `kvik-web` | The web globals: `console`, `performance`, events, `AbortController`, streams, `TextEncoder`, `URL`. |
 | `kvik-fetch` | `fetch`, `Headers`, `Request`, and `Response`, on a `kvik-http` client that the host gives. |
-| `kvik-fs` | The module `kvik:fs`. |
+| `kvik-node` | The modules of Node that need no system call: `node:buffer`, `node:path`, `node:url`, and the global `Buffer`. |
+| `kvik-fs` | The modules `node:fs` and `node:fs/promises`. |
 | `kvik-net` | The module `kvik:net`: Unix sockets. |
 | `kvik-process` | The module `kvik:process`, and the start and the signals of child programs. |
 | `kvik-tui` | The terminal interface: the display, the frame loop, and the module `kvik:tui`. |

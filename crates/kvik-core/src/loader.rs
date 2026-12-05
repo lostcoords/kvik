@@ -1,4 +1,4 @@
-//! The module names and the module loader. A built-in module has a name with a prefix, such as `kvik:fs`, and the
+//! The module names and the module loader. A built-in module has a name with a prefix, such as `node:fs`, and the
 //! table of [`Modules`] holds each one. A user module has the absolute path of its file.
 
 use std::cell::RefCell;
@@ -128,6 +128,12 @@ impl Modules {
         );
     }
 
+    /// The name `node:<name>` when a built-in module has it, as Node gives `fs` for `node:fs`.
+    fn node_name(&self, name: &str) -> Option<String> {
+        let builtin = format!("node:{name}");
+        self.table.contains_key(builtin.as_str()).then_some(builtin)
+    }
+
     /// The prefix of `name` when it is the prefix of the built-in modules.
     fn prefix<'n>(&self, name: &'n str) -> Option<&'n str> {
         name.split_once(':')
@@ -145,7 +151,7 @@ fn load_bytecode<'js>(ctx: &Ctx<'js>, bytes: &'static [u8]) -> rquickjs::Result<
 }
 
 /// The resolver of every module name. A built-in name and an absolute path stay as they are. A `./` or `../` name
-/// starts in the folder of the importer.
+/// starts in the folder of the importer. A bare name of a module of Node, such as `fs`, is `node:fs`.
 #[derive(Debug)]
 pub(crate) struct NameResolver {
     pub(crate) modules: Rc<RefCell<Modules>>,
@@ -189,6 +195,8 @@ impl Resolver for NameResolver {
                     ));
                 }
             }
+        } else if let Some(builtin) = modules.node_name(name) {
+            return Ok(builtin);
         } else {
             return Err(throw(
                 ctx,

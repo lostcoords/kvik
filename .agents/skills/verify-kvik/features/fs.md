@@ -1,41 +1,47 @@
-# Files (kvik:fs)
+# Files (node:fs)
 
-`kvik:fs` gives a program the files of the machine with the names of Deno: `writeTextFile`, `readTextFile`, `mkdir`,
-`readDir`, `rename`, `stat`, `remove`, and more. A failure is an error of a class of `kvik:errors`, such as `NotFound`
-with the code `ENOENT`.
+`node:fs` and `node:fs/promises` give a program the files of the machine with the API of Node: the sync forms
+(`readFileSync`, `writeFileSync`, `mkdirSync`, `readdirSync`, `statSync`, `rmSync`, …), the callback forms, the promise
+forms, and file descriptors (`openSync`, `readSync`, `writeSync`). A bare `fs` is `node:fs`. A failure is an `Error` of
+Node: `ENOENT: no such file or directory, open 'x'`, with `errno`, `code`, `syscall`, and `path`.
 
 ## Sub-features
 
 - `fs-files` makes folders, writes, renames, lists, stats, reads, and removes.
-- `fs-not-found` rejects a read of a missing file with `NotFound` and code `ENOENT`.
+- `fs-not-found` throws for a read of a missing file the error of Node with code `ENOENT`.
+- `fs-same-as-node` prints the same output as Node for one script.
 
 ## How to get to it (user POV)
 
-- `import { readTextFile, writeTextFile } from "kvik:fs";` in a program run by `kvik run`.
+- `import fs from "node:fs";` or `import { readFile } from "node:fs/promises";` in a program run by `kvik run`.
 
 ## Driving it with verify-kvik
 
-Preconditions: none beyond the map.
+Preconditions: none beyond the map. `node` is on PATH for `fs-same-as-node`.
 
-- **Files and NotFound.**
+- **Files and ENOENT.**
   ```sh
   W=$($V workdir fs)
-  cat >"$W/files.ts" <<'EOF'
-  import { mkdir, readDir, readTextFile, remove, rename, stat, writeTextFile } from "kvik:fs";
-  await mkdir("data/nested", { recursive: true });
-  await writeTextFile("data/nested/a.txt", "alpha");
-  await rename("data/nested/a.txt", "data/b.txt");
-  const names: string[] = [];
-  for await (const entry of readDir("data")) names.push(entry.name + (entry.isDirectory ? "/" : ""));
-  console.log(names.sort().join(" "), (await stat("data/b.txt")).size, await readTextFile("data/b.txt"));
-  try { await readTextFile("data/missing.txt"); } catch (error) { console.log((error as Error).name, (error as { code?: string }).code); }
-  await remove("data/nested");
+  cat >"$W/files.js" <<'EOF'
+  import fs from "node:fs";
+  import { readFile } from "node:fs/promises";
+  fs.mkdirSync("data/nested", { recursive: true });
+  fs.writeFileSync("data/nested/a.txt", "alpha");
+  fs.renameSync("data/nested/a.txt", "data/b.txt");
+  const names = fs.readdirSync("data", { withFileTypes: true }).map((entry) => entry.name + (entry.isDirectory() ? "/" : ""));
+  console.log(names.join(" "), fs.statSync("data/b.txt").size, await readFile("data/b.txt", "utf8"));
+  try { fs.readFileSync("data/missing.txt"); } catch (error) { console.log(error.code, error.syscall, error.message); }
+  fs.rmSync("data/nested", { recursive: true });
   EOF
-  $V drive fs --expect-code 0 -- kvik run files.ts
+  $V drive fs --expect-code 0 -- kvik run files.js
   ```
-  stdout is `b.txt nested/ 5 alpha` then `NotFound ENOENT`; files written is `./data/b.txt`.
+  stdout is `b.txt nested/ 5 alpha` then `ENOENT open ENOENT: no such file or directory, open 'data/missing.txt'`;
+  files written is `./data/b.txt`.
+- **Same as Node.** Run the same script with `node` in a fresh workdir (copy it as `files.mjs`) and diff the two
+  stdouts: they are equal.
 - **Read the file back.** `$V drive fs --expect-code 0 -- cat data/b.txt` prints `alpha`.
 
 ## Gotchas
 
-- None known.
+- kvik loads only `.js` and `.ts` files: give Node a `.mjs` copy of an ES module.
+- The streams (`createReadStream`, `createWriteStream`) and `watch` are missing.

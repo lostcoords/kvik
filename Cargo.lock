@@ -674,6 +674,7 @@ dependencies = [
  "kvik-fs",
  "kvik-http",
  "kvik-net",
+ "kvik-node",
  "kvik-process",
  "kvik-tui",
  "kvik-web",
@@ -736,11 +737,11 @@ version = "0.1.0-dev"
 dependencies = [
  "kvik-build",
  "kvik-core",
+ "kvik-node",
  "kvik-web",
  "rquickjs",
  "rustix",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]
@@ -769,6 +770,17 @@ dependencies = [
  "rustix",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "kvik-node"
+version = "0.1.0-dev"
+dependencies = [
+ "kvik-build",
+ "kvik-core",
+ "kvik-web",
+ "rquickjs",
+ "tokio",
 ]
 
 [[package]]

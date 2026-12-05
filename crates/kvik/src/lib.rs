@@ -5,8 +5,10 @@
 //! such as its own HTTP client, calls the `install` function of each crate itself.
 //!
 //! - [`web`]: the web globals. Each other module builds on them.
+//! - [`node`]: the modules of Node that need no system call, `node:buffer`, `node:path`, and `node:url`, and the
+//!   global `Buffer`.
 //! - [`fetch`] (feature `fetch`, default): the globals `fetch`, `Headers`, `Request`, and `Response`.
-//! - [`fs`] (feature `fs`): the module `kvik:fs`.
+//! - [`fs`] (feature `fs`): the modules `node:fs` and `node:fs/promises`.
 //! - [`net`] (feature `net`): the module `kvik:net`, Unix sockets.
 //! - [`process`] (feature `process`): the module `kvik:process`.
 //! - [`tui`] (feature `tui`): the module `kvik:tui`. The host installs it.
@@ -18,13 +20,14 @@ pub use kvik_fetch as fetch;
 pub use kvik_fs as fs;
 #[cfg(feature = "net")]
 pub use kvik_net as net;
+pub use kvik_node as node;
 #[cfg(feature = "process")]
 pub use kvik_process as process;
 #[cfg(feature = "tui")]
 pub use kvik_tui as tui;
 pub use kvik_web as web;
 
-/// Add the web globals and the modules of the features to `runtime`, before the first script. `fetch` gets a new client
+/// Add the web globals, the modules of Node, and the modules of the features to `runtime`, before the first script. `fetch` gets a new client
 /// with the user agent `kvik/<version>`.
 ///
 /// # Errors
@@ -32,6 +35,7 @@ pub use kvik_web as web;
 /// Returns [`Error::Stopped`] when the engine has ended, and [`Error::Script`] when a module does not start.
 pub async fn install(runtime: &Runtime) -> Result<(), Error> {
     web::install(runtime).await?;
+    node::install(runtime).await?;
     #[cfg(feature = "fetch")]
     {
         let agent = concat!("kvik/", env!("CARGO_PKG_VERSION"));

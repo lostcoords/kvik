@@ -1,0 +1,9 @@
+import type { Conforms } from "../../kvik-core/type-tests/conforms.ts";
+import { check } from "../../kvik-core/type-tests/equal.ts";
+import type * as Buffer from "../modules/node/buffer.ts";
+import type * as Path from "../modules/node/path.ts";
+import type * as Url from "../modules/node/url.ts";
+
+check<Conforms<typeof Buffer, typeof import("node:buffer")>>();
+check<Conforms<typeof Path, typeof import("node:path")>>();
+check<Conforms<typeof Url, typeof import("node:url")>>();

@@ -9,7 +9,7 @@
  * doubles its start.
  */
 
-import { mkdir, readTextFile, remove, stat } from "kvik:fs";
+import { mkdir, readFile, rm, stat } from "node:fs/promises";
 import { Command, env } from "kvik:process";
 
 const folder = import.meta.dirname as string;
@@ -40,7 +40,7 @@ async function binary(variable: string, name: string): Promise<string> {
   return env.get(variable) ?? (await output("/bin/sh", ["-c", `command -v ${name}`]));
 }
 
-await remove(work, { recursive: true }).catch(() => {});
+await rm(work, { recursive: true, force: true });
 await mkdir(work, { recursive: true });
 const kvik = await binary("KVIK", "kvik");
 const node = await binary("NODE", "node");
@@ -104,7 +104,7 @@ const cases: Record<string, Case> = {
 async function measure(command: string[]): Promise<number[]> {
   const report = `${work}/hyperfine.json`;
   await output("hyperfine", ["-N", "--warmup", "3", "--runs", "20", "--export-json", report, command.join(" ")]);
-  const runs = JSON.parse(await readTextFile(report)).results[0].measurements;
+  const runs = JSON.parse(await readFile(report, "utf8")).results[0].measurements;
   const median = (key: string): number => {
     const values = runs.map((run: Record<string, { value: number }>) => run[key].value).sort((a: number, b: number) => a - b);
     return values[Math.floor(values.length / 2)];
