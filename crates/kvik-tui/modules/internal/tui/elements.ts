@@ -13,6 +13,7 @@ import type {
   InputElement,
   InputOptions,
   InputState,
+  KeyEvent,
   LayersElement,
   LayersOptions,
   ListElement,
@@ -24,7 +25,6 @@ import type {
   StackElement,
   StackOptions,
   Style,
-  TerminalKeyEvent,
   TextareaElement,
   TextareaOptions,
   TextareaState,
@@ -97,7 +97,7 @@ export class ListState {
     this.selectedIndex = this.length - 1;
   }
 
-  handleKey(event: TerminalKeyEvent): boolean {
+  handleKey(event: KeyEvent): boolean {
     const page = Math.max(1, this.height - 1);
     switch (event.key) {
       case "ArrowDown":

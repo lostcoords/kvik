@@ -7,7 +7,6 @@
  */
 import {
   type TermStyle,
-  termAskHost,
   termBackground,
   termCopy,
   termCursor,
@@ -21,35 +20,22 @@ import {
   termTitle,
   termTruecolor,
 } from "kvik:internal/tui/native";
-import type { JsonValue, KeyEvent, MouseEvent, PasteEvent, TerminalKeyEvent, TerminalMouseEvent } from "kvik:tui";
+import type { KeyEvent, MouseEvent, PasteEvent } from "kvik:tui";
 
 export type Style = TermStyle;
 
-/** An event of the frame loop. The key and the mouse events are the public ones of `kvik:tui`. */
+/** An event of the frame loop. The key, the mouse, and the paste events are the public ones of `kvik:tui`. */
 export type TermEvent =
-  /** The first event of a runtime. `snapshot` is the text that the host gave the runtime when it showed it. */
-  | { readonly type: "start"; readonly snapshot?: string }
   | KeyEvent
   | MouseEvent
   | PasteEvent
   | { readonly type: "resize"; readonly w: number; readonly h: number }
   | { readonly type: "focus"; readonly focused: boolean }
-  | { readonly type: "background"; readonly background: "dark" | "light" }
-  /** A value of the host for its own code, such as a notice. */
-  | { readonly type: "host"; readonly value: JsonValue };
+  | { readonly type: "background"; readonly background: "dark" | "light" };
 
 /** What `term.run` takes. */
 interface Handler {
   event: (event: TermEvent) => void;
-  draw: () => void;
-}
-
-/** An event of `term.runWeb`: the key and the mouse events have the shape of the web. */
-export type WebEvent = Exclude<TermEvent, KeyEvent | MouseEvent> | TerminalKeyEvent | TerminalMouseEvent;
-
-/** What `term.runWeb` takes. */
-interface WebHandler {
-  event: (event: WebEvent) => void;
   draw: () => void;
 }
 
@@ -60,15 +46,6 @@ export const term = {
     termRun(
       (value) => event.call(handler, value as TermEvent),
       () => draw.call(handler),
-    );
-  },
-  /** As `run`, with key and mouse events in the shape of `TerminalKeyEvent` and `TerminalMouseEvent`, which Rust makes. */
-  runWeb(handler: WebHandler): void {
-    const { event, draw } = handler;
-    termRun(
-      (value) => event.call(handler, value as WebEvent),
-      () => draw.call(handler),
-      true,
     );
   },
   /**
@@ -100,7 +77,6 @@ export const term = {
     termQuit(text);
   },
   suspend: termSuspend,
-  askHost: termAskHost,
   get width(): number {
     return termSize()[0];
   },

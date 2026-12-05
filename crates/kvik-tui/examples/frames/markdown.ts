@@ -1,6 +1,9 @@
-/** Benchmark scenario: a long Markdown document in a ScrollList, one item for each block. The down key scrolls by one row. */
+/**
+ * Benchmark scenario: a long Markdown document, its rows kept for each width and the shown ones drawn by a `paint`
+ * element. The down key scrolls by one row.
+ */
 
-import { Markdown, run, ScrollList } from "kvik:tui";
+import { Markdown, paint, Terminal } from "kvik:tui";
 
 const parts: string[] = [];
 for (let section = 0; section < 80; section += 1) {
@@ -11,25 +14,34 @@ for (let section = 0; section < 80; section += 1) {
   parts.push(`> a quote of section ${section}`);
 }
 
-interface Block {
-  readonly id: string;
-  readonly markdown: Markdown;
-}
+const markdown = new Markdown(parts.join("\n\n"));
+let rows = markdown.rows(0);
+let width = 0;
+let scroll = 0;
 
-const blocks: Block[] = parts.map((text, index) => ({ id: String(index), markdown: new Markdown(text) }));
-const list = new ScrollList<Block>({
-  items: blocks,
-  id: (block) => block.id,
-  render: (block, width) => block.markdown.rows(width),
-});
-
-const tui = run();
-tui.setMain(() => ({
-  layout: (size) => [{ view: list, rect: { column: 0, row: 0, width: size.width, height: size.height } }],
-  draw: () => {},
-  onKey: (event) => {
-    if (event.code !== "down") return false;
-    list.scrollBy(1);
-    return true;
+const terminal = await Terminal.open({
+  onKey(event) {
+    if (event.key !== "ArrowDown") return;
+    scroll += 1;
+    terminal.requestFrame();
   },
-}));
+  onDraw(canvas) {
+    canvas.render(
+      paint(
+        (area) => {
+          if (area.width !== width) {
+            width = area.width;
+            rows = markdown.rows(width);
+          }
+          for (let line = 0; line < area.height && scroll + line < rows.length; line += 1) {
+            let column = 0;
+            for (const segment of (rows[scroll + line] as (typeof rows)[number]).segments) {
+              column = area.text(column, line, segment.text, segment.style);
+            }
+          }
+        },
+        { grow: 1 },
+      ),
+    );
+  },
+});

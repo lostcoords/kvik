@@ -1,12 +1,8 @@
-/**
- * The `default` theme of kvik: the palettes of each background and the style groups of the built-in widgets. It sits
- * below each `styles.add` and each other theme. A host can add the groups of
- * its own views to it.
- */
+/** The theme of kvik: the palettes of each background and the style groups of `Markdown`. */
 import type { DefaultTheme } from "kvik:internal/tui/styles";
 import type { Style } from "kvik:tui";
 
-/** The style groups of the built-in widgets, the same on each background. */
+/** The style groups of `Markdown`, the same on each background. */
 const GROUPS: Readonly<Record<string, Style>> = {
   "markdown.strong": { bold: true },
   "markdown.emphasis": { italic: true },
@@ -20,16 +16,6 @@ const GROUPS: Readonly<Record<string, Style>> = {
   "markdown.tableBorder": { dim: true },
   "markdown.linkText": { underline: true },
   "markdown.link": { dim: true },
-  "editor.selection": { reverse: true },
-  "editor.label": { fg: "accent" },
-  "editor.placeholder": { dim: true },
-  "textView.selection": { fg: "surfaceFg", bg: "accentMuted" },
-  "picker.match": { fg: "accent", bold: true },
-  "picker.detail": { dim: true },
-  "picker.selected": { fg: "surfaceFg", bg: "accentMuted" },
-  "dialog.title": { dim: true },
-  "dialog.keys": { dim: true },
-  "dialog.error": { fg: "danger" },
 };
 
 /** The palettes of each background. Each 256-color pick keeps the hue of its 24-bit color. */

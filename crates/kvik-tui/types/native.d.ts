@@ -18,10 +18,10 @@ declare module "kvik:internal/tui/native" {
   }
 
   /**
-   * Start the frame loop with `event` and `draw`. With `web`, a key event has the shape of `TerminalKeyEvent`. A second
-   * call throws. Without a display, it and the grid calls throw.
+   * Start the frame loop with `event` and `draw`. A key event has the shape of `KeyEvent`, and a mouse event the shape of
+   * `MouseEvent`. A second call throws. Without a display, it and the grid calls throw.
    */
-  export function termRun(event: (event: object) => void, draw: () => void, web?: boolean): void;
+  export function termRun(event: (event: object) => void, draw: () => void): void;
 
   /** Ask for a frame in `delay` milliseconds. The earliest ask wins. */
   export function termRequestFrame(delay: number): void;
@@ -154,9 +154,6 @@ declare module "kvik:internal/tui/native" {
 
   /** Ask the host to give the terminal to the shell until the shell resumes the process. */
   export function termSuspend(): void;
-
-  /** Send `value`, a JSON value, to the host. The host and its own code agree on its meaning, such as a reload. */
-  export function termAskHost(value: unknown): void;
 
   /** The columns and the rows of the grid. */
   export function termSize(): [columns: number, rows: number];

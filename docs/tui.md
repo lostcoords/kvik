@@ -21,9 +21,9 @@ changes. The numbers come from `docs/benchmarks.md`.
   about 2 ms, a scroll of a transcript 0.7 ms, a resize of 1,000 wrapped items 5 ms. A frame of 60 fps has 16.7 ms.
   A part that gets slow moves into Rust behind the same API, as wrap and grapheme width did.
 - `using` is fine (TypeScript 5.2, and QuickJS runs it).
-- One module, `kvik:tui`, with two levels: the class `Terminal` for a program that draws itself, and the framework
-  (`Tui`) with views and the shared widgets, so kvik apps that keep the defaults look alike. The layers stay apart in
-  the code.
+- One module, `kvik:tui`: the class `Terminal` for a program that draws itself, and the helpers that it draws with
+  (elements, state objects, text helpers, `Markdown`). kvik has no framework of views (the user, 2026-12-04): yuke
+  keeps its own in `yuke:tui`, on the low-level terminal.
 - `Terminal.open(options)` is async and static, as `createCliRenderer` of OpenTUI: the open waits for the probe of the
   terminal, up to 1 s. A bare `open()` does not say what it opens. `Terminal` is a real class with no public
   constructor, as `Deno.FsFile`.
@@ -34,23 +34,21 @@ changes. The numbers come from `docs/benchmarks.md`.
   no memory.
 - Web key names: `event.key` is `"ArrowUp"`, `"Escape"`, `"Enter"`, `"F1"`, or the character, with `ctrlKey`,
   `altKey`, `shiftKey`, and `metaKey`. The kitty keyboard protocol adds `superKey`, `hyperKey`, and `"F25"` to `"F35"`.
-- Owners and the widget registry move to `yuke:tui`. Notices and the status bar stay in kvik as shared widgets.
-- The app decides its keys. kvik binds no key to suspend: `terminal.suspend()` and `tui.suspend()` exist, and an app
-  that wants ctrl+z binds it, as an app returns `tea.Suspend` in Bubble Tea. The fixed `ctrl+c ctrl+c` and `ctrl+z` of
-  `boot.ts` go: they are the keys of yuke, and yuke binds them itself.
+- The view tree, the owners, and the widget registry moved to `yuke:tui` (KVIK-13). The toast and the status bar come
+  back as elements (KVIK-9).
+- The app decides its keys. kvik binds no key to suspend: `terminal.suspend()` exists, and an app that wants ctrl+z
+  binds it, as an app returns `tea.Suspend` in Bubble Tea. yuke binds its `ctrl+c ctrl+c` and `ctrl+z` itself.
 - ctrl+c is a key like the others, as in Bubble Tea and ratatui (the user, 2026-12-04). In raw mode the terminal sends
   no SIGINT, so an app gives its user a way out itself, such as `q` or ctrl+c in `onKey`. kvik binds no quit key.
-  The framework keeps the commands `quit` and `suspend` and the key sequences, so a consumer binds the keys it wants:
-  yuke and vostro add `tui.keys.add("ctrl+c ctrl+c", "quit")` and `tui.keys.add("ctrl+z", "suspend")`.
 
 ## Layers
 
 | Layer | What it holds | State |
 | --- | --- | --- |
 | `kvik-term` (Rust) | Raw mode, the input parser, the cell grid that diffs frames, kitty images. No JavaScript. | Exists. |
-| `Terminal` of `kvik:tui` | The terminal of a program: open, events, the frame loop, a canvas, close. | New. It replaces `kvik:internal/term`, whose `term.run`, `text`, `fill`, `cursor`, `quit`, and `suspend` exist. |
-| `Tui` of `kvik:tui` | The framework on `Terminal`: views, layout, focus, widgets, keys, commands, themes, notices, status. | Exists. It loses the owners and the widget registry. |
-| `yuke:tui` (yuke) | Owners of plugins, the widget registry of other owners. | Moves to yuke. |
+| `Terminal` of `kvik:tui` | The terminal of a program: open, events, the frame loop, a canvas, close. | Exists, on `kvik:internal/term`. |
+| Helpers of `kvik:tui` | Elements and their state objects, text helpers, `Markdown`, `fuzzyMatch`, `spinner`. | Exists. More elements come (KVIK-7 to KVIK-10). |
+| `yuke:tui` (yuke) | The view tree, focus, owners of plugins, the widget registry, commands, keymaps, themes, the view widgets. | Moves to yuke (KVIK-14), from the history of kvik before KVIK-13. |
 
 ## `Terminal`
 
@@ -89,24 +87,14 @@ native call into the cell grid.
 
 The end of the program, `exit`, a fault, and a panic restore the terminal too, so a script can leave out `using`.
 
-## `kvik:tui`
+## The removed framework
 
-`await Tui.open(options?)` gives a `Tui` on a terminal that it opens. It replaces `run()`. Its views keep their shape: `{ draw(canvas), layout?, onKey?,
-onMouse?, cursor? }`, `setMain`, `overlay`, `dialog`, focus, the widgets (`TextEditor`, `TextView`, `ScrollList`,
-`Picker`, `Markdown`, `select`, `prompt`, `confirm`), `keys`, `commands`, `styles` and themes, `clipboard`, images,
-`requestFrame`.
-
-Changes:
-
-| Change | Why |
-| --- | --- |
-| `Tui.open(options?)` binds no quit key and no suspend key of its own. | Today `ctrl+c ctrl+c` and `ctrl+z` are fixed. They are the keys of yuke. |
-| `tui.quit(text?)` | Today a program can quit only through the keys or `commands.run("core:quit")`. The quit guards still run. |
-| `tui.focus(view)` before the first layout gives the focus at that layout. | Today it returns `false`, and the keys go nowhere. The benchmark `editor.ts` measured nothing because of it. |
-| Owners and `widgets` (the registry of the widgets of other owners) move to `yuke:tui`. | They are the plugin model of yuke. A program has one owner, so the `<owner>:` prefix is noise. |
-| `notices` and `status` stay, as shared widgets: a toast and a status bar. | Each app wants them, and the shared widgets make kvik apps look alike. |
-| Key events have the web names (`key`, `ctrlKey`, …). | Agents know them. yuke changes with them. |
-| `Tui` builds on `Terminal`. | One frame loop, and a program can drop down to `Terminal`. |
+KVIK-13 removed `run()` and `Tui`: the view tree (`setMain`, `wrapRoot`, `overlay`, `dialog`, mounts, the focus path),
+owners and the widget registry, quit guards, snapshots, `askHost` and the host values, commands and keymaps, themes,
+notices, status items, and the widgets on views (`TextEditor`, `TextView`, `ScrollList`, `Picker`, `stack`). The old
+key shape (`code`, `character`, `modifiers`) went with them: each key and mouse event has the names of the web, and
+`KeyEvent` and `MouseEvent` are the names of those types. yuke takes the removed code from the history of kvik into
+`yuke:tui` (KVIK-14).
 
 ## The Rust API of a host
 
@@ -124,7 +112,7 @@ kvik_tui::install(&runtime, kvik_tui::Terminal::None).await?;          // the te
   `Drop` restores it. `std::process::exit` runs no `Drop`, so `exit` and a fault of `kvik run` call
   `kvik_tui::restore()` first. A panic hook calls it too.
 - `Host` keeps today's path: `Display`, `DisplayInput`, `DisplayRequest`, and `Tui::show`, for a host that keeps a
-  display across runtimes.
+  display across runtimes. A host carries the state of a reload itself: kvik has no snapshot and no host values.
 - `Display::set_frame_function` gives the cost of each frame (exists).
 
 ## How to measure a change
@@ -170,7 +158,8 @@ once: it takes the view tree and the plugin model from the history of kvik into 
    child: an empty box is `box(spacer(), options)`.
    Next: `table`, `tabs`, `progress`, `spinner`, `markdown`, the toast, the status bar, and the key bindings with their help. Later: an `id` on an element, and
    `render` gives the rect of each id, for the mouse.
-9. kvik drops the view tree and the plugin model.
+9. Done: kvik drops the view tree and the plugin model (KVIK-13). `Terminal` gains `createLiveImage`. The benchmark
+   scenarios that used `run()` draw on a `Terminal` now (`docs/benchmarks.md`).
 10. yuke: one change to the new kvik.
 
 Each step keeps the benchmark numbers or explains a change.
@@ -192,7 +181,7 @@ links) and `/tmp/tui-audit/report.md` (each part of today's `kvik:tui`, and its 
 | Images | `createImageBitmap`, `createLiveImage`, `imageRows` | Keep: the terminal draws them. |
 | Clipboard, title | `clipboard`, `setTitle` | Keep, on the terminal. |
 | Test frames | `Frame`, `ScreenCell` | Keep, for tests of a program. |
-| Host paths | `askHost`, `host` events, `snapshot` | Move to the host API of yuke. A program has no host. |
+| Host paths | `askHost`, `host` events, `snapshot` | Removed (KVIK-13). A program has no host. |
 
 ### Layer 2: helpers
 
@@ -226,13 +215,13 @@ help.draw(canvas, footer, keys);
 
 ### Move to yuke
 
-The view tree and focus path, mounts, owners and the `<owner>:` names, the widget registry (no use in yuke modules),
+Done in kvik (KVIK-13); yuke takes them in KVIK-14. The view tree and focus path, mounts, owners and the `<owner>:` names, the widget registry (no use in yuke modules),
 the quit guards, the snapshot of a reload, `askHost` and host values, the cross-owner run of a command, and the
 promise dialogs `select`, `prompt`, and `confirm`.
 
 ### Remove
 
-`addInputHandler`, `addFocusListener`, and `setTitle` of `Tui` have no use in yuke modules: the program has `onKey`,
+Done (KVIK-13). `addInputHandler`, `addFocusListener`, and `setTitle` of `Tui` have no use in yuke modules: the program has `onKey`,
 and the title is on `Terminal`. In a dialog, ctrl+c acts as esc (`core.ts`): a key that kvik chooses, so it goes.
 
 ### Who routes the keys

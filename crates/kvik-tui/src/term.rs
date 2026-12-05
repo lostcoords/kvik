@@ -19,7 +19,6 @@ use tokio::time::Instant;
 
 use crate::display::{Display, DisplayInput, DisplayRequest, FrameTiming, Scheme, scheme_of};
 use kvik_core::error::{ErrorClass, Reporter, caught, throw};
-use kvik_core::json::Json;
 
 /// The shortest time between two asked frames: at most 60 frames each second. A frame after input does not wait.
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
@@ -57,8 +56,6 @@ impl Handler {
 struct Functions {
     event: Persistent<Function<'static>>,
     draw: Persistent<Function<'static>>,
-    /// The key events have the names and the fields of the web, as `Terminal` gives them.
-    web: bool,
 }
 
 impl Frames {
@@ -231,8 +228,7 @@ fn add_open<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
     Ok(())
 }
 
-/// Add the functions of the frame loop and of the host: the run, the frame asks, quit, suspend, reload, and the state of
-/// the display. Each needs the display.
+/// Add the functions of the frame loop: the run, the frame asks, quit, suspend, and the state of the display. Each needs the display.
 fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> rquickjs::Result<()> {
     let set = |name: &str, function: Function<'js>| object.set(name, function);
 
@@ -241,7 +237,7 @@ fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
         "termRun",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>, event: Function<'js>, draw: Function<'js>, web: Opt<bool>| -> rquickjs::Result<_> {
+            move |ctx: Ctx<'js>, event: Function<'js>, draw: Function<'js>| -> rquickjs::Result<_> {
                 let handler = kvik_core::native::state::<Handler>(&ctx)?;
                 if held.auto && !handler.is_set() && held.display.borrow().is_none() {
                     let opened = crate::auto::open_device().map_err(|error| {
@@ -256,7 +252,6 @@ fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
                 *handler.0.borrow_mut() = Some(Functions {
                     event: Persistent::save(&ctx, event),
                     draw: Persistent::save(&ctx, draw),
-                    web: web.0.unwrap_or(false),
                 });
                 held.changed.notify_one();
                 Ok(())
@@ -303,18 +298,6 @@ fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
             held.display(&ctx)?.ask(DisplayRequest::Suspend);
             Ok(())
         })?,
-    )?;
-
-    let held = Rc::clone(frames);
-    set(
-        "termAskHost",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, value: Json<serde_json::Value>| -> rquickjs::Result<_> {
-                held.display(&ctx)?.ask(DisplayRequest::Host(value.0));
-                Ok(())
-            },
-        )?,
     )?;
 
     let held = Rc::clone(frames);
@@ -389,21 +372,16 @@ fn add_text<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
     )
 }
 
-/// Run the frame loop of `frames` on `display` once `shown` gives the snapshot: take each waiting input, give its
+/// Run the frame loop of `frames` on `display` once `shown` fires: take each waiting input, give its
 /// events to the handler, then draw one frame. An asked frame comes at its deadline, and no sooner than one interval
 /// after the last frame. When the runtime ends before the show, the loop ends at once.
-pub(crate) async fn drive(
-    ctx: Ctx<'_>,
-    frames: Rc<Frames>,
-    display: Arc<Display>,
-    shown: oneshot::Receiver<Option<String>>,
-) {
+pub(crate) async fn drive(ctx: Ctx<'_>, frames: Rc<Frames>, display: Arc<Display>, shown: oneshot::Receiver<()>) {
     let Ok(reporter) = kvik_core::native::state::<Reporter>(&ctx) else {
         return;
     };
-    let Ok(mut snapshot) = shown.await else {
+    if shown.await.is_err() {
         return;
-    };
+    }
     let mut started = false;
     let mut input_time = Duration::ZERO;
     loop {
@@ -417,28 +395,17 @@ pub(crate) async fn drive(
         if frames.closed.get() {
             return;
         }
-        let Some((event, draw, web)) = restore(&ctx) else {
+        let Some((event, draw)) = restore(&ctx) else {
             continue;
         };
-        let mut redraw = false;
-        if !started {
-            started = true;
-            redraw = true;
-            let start = kind(&ctx, "start").and_then(|object| {
-                if let Some(snapshot) = snapshot.take() {
-                    object.set("snapshot", snapshot)?;
-                }
-                Ok(object)
-            });
-            dispatch(&ctx, &event, start, &reporter);
-        }
+        let mut redraw = !std::mem::replace(&mut started, true);
         let inputs = display.take_inputs();
         redraw |= inputs
             .iter()
             .any(|input| !matches!(input, DisplayInput::Event(Event::Mouse(mouse)) if mouse.kind == MouseKind::Motion));
         let handled = std::time::Instant::now();
         for input in inputs {
-            if let Some(value) = event_object(&ctx, &display, input, web) {
+            if let Some(value) = event_object(&ctx, &display, input) {
                 dispatch(&ctx, &event, value, &reporter);
             }
         }
@@ -464,14 +431,13 @@ async fn sleep_until(due: Option<Instant>) {
     }
 }
 
-fn restore<'js>(ctx: &Ctx<'js>) -> Option<(Function<'js>, Function<'js>, bool)> {
+fn restore<'js>(ctx: &Ctx<'js>) -> Option<(Function<'js>, Function<'js>)> {
     let handler = kvik_core::native::state::<Handler>(ctx).ok()?;
     let functions = handler.0.borrow();
     let functions = functions.as_ref()?;
     Some((
         functions.event.clone().restore(ctx).ok()?,
         functions.draw.clone().restore(ctx).ok()?,
-        functions.web,
     ))
 }
 
@@ -503,12 +469,7 @@ fn paint<'js>(ctx: &Ctx<'js>, display: &Display, draw: &Function<'js>, reporter:
 }
 
 /// The JavaScript event of `input`, or `None` for an input that gives none, such as an unchanged background.
-fn event_object<'js>(
-    ctx: &Ctx<'js>,
-    display: &Display,
-    input: DisplayInput,
-    web: bool,
-) -> Option<rquickjs::Result<Object<'js>>> {
+fn event_object<'js>(ctx: &Ctx<'js>, display: &Display, input: DisplayInput) -> Option<rquickjs::Result<Object<'js>>> {
     let value = match input {
         DisplayInput::Event(Event::Resize(window)) => {
             let size = window.cells;
@@ -522,26 +483,8 @@ fn event_object<'js>(
                 Ok(object)
             })
         }
-        DisplayInput::Event(Event::Key(key)) if web => web_key(ctx, &key),
-        DisplayInput::Event(Event::Key(key)) => kind(ctx, "key").and_then(|object| {
-            let character = match key.code {
-                Code::Char(character) => character.to_string(),
-                _ => String::new(),
-            };
-            object.set("code", code_name(key.code))?;
-            object.set("character", character)?;
-            object.set("shifted", key.shifted.map_or_default(String::from))?;
-            object.set("baseLayout", key.base_layout.map_or_default(String::from))?;
-            object.set("text", key.text)?;
-            object.set("modifiers", modifiers_object(ctx, key.modifiers)?)?;
-            Ok(object)
-        }),
-        DisplayInput::Event(Event::Mouse(mouse)) if web => web_mouse(ctx, mouse),
-        DisplayInput::Event(Event::Mouse(mouse)) => mouse_object(ctx, mouse),
-        DisplayInput::Host(value) => kind(ctx, "host").and_then(|object| {
-            object.set("value", Json(value))?;
-            Ok(object)
-        }),
+        DisplayInput::Event(Event::Key(key)) => web_key(ctx, &key),
+        DisplayInput::Event(Event::Mouse(mouse)) => web_mouse(ctx, mouse),
         DisplayInput::Event(Event::Paste(text)) => kind(ctx, "paste").and_then(|object| {
             object.set("text", text)?;
             Ok(object)
@@ -569,83 +512,10 @@ fn event_object<'js>(
     Some(value)
 }
 
-fn mouse_object<'js>(ctx: &Ctx<'js>, mouse: kvik_term::Mouse) -> rquickjs::Result<Object<'js>> {
-    let object = kind(ctx, "mouse")?;
-    object.set("column", mouse.column)?;
-    object.set("row", mouse.row)?;
-    let name = |button: Button| match button {
-        Button::Left => "left".to_owned(),
-        Button::Middle => "middle".to_owned(),
-        Button::Right => "right".to_owned(),
-        Button::Extra(number) => format!("button{number}"),
-    };
-    let (button, action) = match mouse.kind {
-        MouseKind::Press(button) => (name(button), "press"),
-        MouseKind::Release(button) => (name(button), "release"),
-        MouseKind::Drag(button) => (name(button), "drag"),
-        MouseKind::Motion => ("none".to_owned(), "motion"),
-        MouseKind::Scroll(Direction::Up) => ("wheelup".to_owned(), "press"),
-        MouseKind::Scroll(Direction::Down) => ("wheeldown".to_owned(), "press"),
-        MouseKind::Scroll(Direction::Left) => ("wheelleft".to_owned(), "press"),
-        MouseKind::Scroll(Direction::Right) => ("wheelright".to_owned(), "press"),
-    };
-    object.set("button", button)?;
-    object.set("action", action)?;
-    object.set("modifiers", modifiers_object(ctx, mouse.modifiers)?)?;
-    Ok(object)
-}
-
-/// The modifiers of an event as booleans. The lock modifiers stay out.
-fn modifiers_object<'js>(ctx: &Ctx<'js>, modifiers: Modifiers) -> rquickjs::Result<Object<'js>> {
-    let object = Object::new(ctx.clone())?;
-    for (name, modifier) in [
-        ("shift", Modifiers::SHIFT),
-        ("alt", Modifiers::ALT),
-        ("ctrl", Modifiers::CTRL),
-        ("super", Modifiers::SUPER),
-        ("hyper", Modifiers::HYPER),
-        ("meta", Modifiers::META),
-    ] {
-        object.set(name, modifiers.contains(modifier))?;
-    }
-    Ok(object)
-}
-
 fn kind<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Object<'js>> {
     let object = Object::new(ctx.clone())?;
     object.set("type", name)?;
     Ok(object)
-}
-
-/// The name of a key: `character` for a key of one code point. A function key outside F1 to F35 is `unknown`.
-fn code_name(code: Code) -> &'static str {
-    const FUNCTION_KEYS: [&str; 35] = [
-        "f1", "f2", "f3", "f4", "f5", "f6", "f7", "f8", "f9", "f10", "f11", "f12", "f13", "f14", "f15", "f16", "f17",
-        "f18", "f19", "f20", "f21", "f22", "f23", "f24", "f25", "f26", "f27", "f28", "f29", "f30", "f31", "f32", "f33",
-        "f34", "f35",
-    ];
-    match code {
-        Code::Enter => "enter",
-        Code::Tab => "tab",
-        Code::Backspace => "backspace",
-        Code::Escape => "esc",
-        Code::Insert => "insert",
-        Code::Delete => "delete",
-        Code::Left => "left",
-        Code::Right => "right",
-        Code::Up => "up",
-        Code::Down => "down",
-        Code::PageUp => "pageup",
-        Code::PageDown => "pagedown",
-        Code::Home => "home",
-        Code::End => "end",
-        Code::Menu => "menu",
-        Code::F(number) => FUNCTION_KEYS
-            .get(usize::from(number).wrapping_sub(1))
-            .copied()
-            .unwrap_or("unknown"),
-        Code::Char(_) => "character",
-    }
 }
 
 /// The key event of `Terminal` for `key`, with the names and the fields of the web: `key` is the web name of the key, or

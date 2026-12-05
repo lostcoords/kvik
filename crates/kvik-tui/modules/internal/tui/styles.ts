@@ -1,10 +1,9 @@
 /**
- * The style groups of the terminal interface. The default theme gives the base. Each `set` adds a layer of groups, and
- * the newest layer wins per field. The active theme sits above each layer, and it changes the palette too. A color can
- * name the palette, which follows the color depth and the background of the terminal.
+ * The styles of a terminal: the style groups and the palettes of the default theme. A color can name the palette, which
+ * follows the color depth and the background of the terminal.
  */
 import type { TermColor, TermStyle } from "kvik:internal/tui/native";
-import type { CanvasStyle, PaletteColor, Style, StylePatch, Theme, ThemeLook } from "kvik:tui";
+import type { CanvasStyle, PaletteColor, Style } from "kvik:tui";
 
 const COLORS = ["fg", "bg", "underlineColor"] as const;
 /** The field of the cell style for each color field: the native style names the underline color `ul`. */
@@ -14,7 +13,7 @@ const NO_STYLE: TermStyle = Object.freeze({});
 
 export type Palette = Readonly<Record<PaletteColor, TermColor>>;
 
-/** The theme below each other theme, for each background: the palettes and the style groups. The host gives it. */
+/** The theme of the terminal for each background: the palettes and the style groups. */
 export type DefaultTheme = {
   readonly [K in "dark" | "light"]: {
     readonly palette: Palette;
@@ -23,32 +22,18 @@ export type DefaultTheme = {
   };
 };
 
-/** The name of the theme that sits below everything. The default theme holds it, so `#themes` has no entry for it. */
-const DEFAULT = "default";
-
-/** The default theme and the active theme for the color depth and the background now. */
+/** The palette and the groups for the color depth and the background now. */
 interface Look {
   readonly truecolor: boolean;
   readonly palette: Palette;
-  readonly base: ReadonlyMap<string, StylePatch>;
-  readonly groups: ReadonlyMap<string, StylePatch>;
-}
-
-interface NamedTheme {
-  readonly name: string;
-  readonly theme: Theme;
+  readonly groups: Readonly<Record<string, Style>>;
 }
 
 export class Styles {
   readonly #truecolor: () => boolean;
   readonly #background: () => "dark" | "light";
-  readonly #defaultTheme: DefaultTheme;
+  readonly #theme: DefaultTheme;
   readonly #changed: () => void;
-  readonly #themeChanged: () => void;
-  readonly #themes: NamedTheme[] = [];
-  /** The choices of the active theme, the oldest first. The newest one is active, and none means the default theme. */
-  readonly #choices: { readonly name: string }[] = [];
-  readonly #layers: ReadonlyMap<string, StylePatch>[] = [];
   readonly #cache = new Map<string, TermStyle>();
   /** The cell of each group name and of no style, and of each style list or style object by identity. */
   readonly #cells = new Map<string | undefined, TermStyle>();
@@ -57,139 +42,35 @@ export class Styles {
   #look: Look | undefined;
 
   /**
-   * `truecolor` and `background` give the state of the terminal, which picks the default palette. The styles read them
-   * at the first use and at each `refresh`. `defaultTheme` sits below each other theme. `changed` asks for a frame after each change. `themeChanged` tells each
-   * change of the active theme or of its look.
+   * `truecolor` and `background` give the state of the terminal, which picks the palette. The styles read them at the
+   * first use and at each `refresh`. `changed` asks for a frame after a refresh.
    */
-  constructor(
-    truecolor: () => boolean,
-    background: () => "dark" | "light",
-    defaultTheme: DefaultTheme,
-    changed: () => void,
-    themeChanged: () => void = () => {},
-  ) {
+  constructor(truecolor: () => boolean, background: () => "dark" | "light", theme: DefaultTheme, changed: () => void) {
     this.#truecolor = truecolor;
     this.#background = background;
-    this.#defaultTheme = defaultTheme;
+    this.#theme = theme;
     this.#changed = changed;
-    this.#themeChanged = themeChanged;
-  }
-
-  /** The name of the active theme. A name without a theme gives the default look until that theme comes. */
-  get theme(): string {
-    return this.#choices.at(-1)?.name ?? DEFAULT;
-  }
-
-  /** The names of the themes, each one once, the default theme first, then in the order they came. */
-  themes(): readonly string[] {
-    return [DEFAULT, ...new Set(this.#themes.map((entry) => entry.name))];
-  }
-
-  /** Make `name` the active theme. The newest call wins, and the remover brings back the theme before it. */
-  setTheme(name: string): () => void {
-    const choice = { name };
-    const before = this.theme;
-    this.#choices.push(choice);
-    if (this.theme !== before) this.#lookChanged();
-    return () => {
-      const at = this.#choices.indexOf(choice);
-      if (at < 0) return;
-      const active = this.theme;
-      this.#choices.splice(at, 1);
-      if (this.theme !== active) this.#lookChanged();
-    };
-  }
-
-  /** Add `theme` as `name`, and return its remover. The newest theme of a name wins. */
-  addTheme(name: string, theme: Theme): () => void {
-    if (name === DEFAULT) throw new TypeError(`the theme name ${DEFAULT} is reserved: choose another name`);
-    const entry: NamedTheme = { name, theme: { ...theme, dark: copyLook(theme.dark), light: copyLook(theme.light) } };
-    this.#themes.push(entry);
-    if (this.#chain().includes(entry)) this.#lookChanged();
-    return () => {
-      const at = this.#themes.indexOf(entry);
-      if (at < 0) return;
-      const active = this.#chain().includes(entry);
-      this.#themes.splice(at, 1);
-      if (active) this.#lookChanged();
-    };
   }
 
   /** Read the color depth and the background of the terminal again, after one of them changed. */
   refresh(): void {
     this.#look = undefined;
-    this.#clear();
-    this.#changed();
-  }
-
-  /** Drop each cached style. */
-  #clear(): void {
     this.#cache.clear();
     this.#cells.clear();
     this.#objectCells = new WeakMap();
-  }
-
-  #lookChanged(): void {
-    this.refresh();
-    this.#themeChanged();
-  }
-
-  /** The active theme after the themes that it inherits, the base first. A cycle stops at the first repeated name. */
-  #chain(): readonly NamedTheme[] {
-    const chain: NamedTheme[] = [];
-    const seen = new Set<string>();
-    for (let name: string | undefined = this.theme; name !== undefined && !seen.has(name); ) {
-      seen.add(name);
-      const entry = this.#themes.findLast((candidate) => candidate.name === name);
-      if (entry === undefined) break;
-      chain.unshift(entry);
-      name = entry.theme.inherits;
-    }
-    return chain;
+    this.#changed();
   }
 
   /** The look for the color depth and the background of the last read. */
   #lookNow(): Look {
     if (this.#look !== undefined) return this.#look;
-    const background = this.#background();
+    const theme = this.#theme[this.#background()];
     const truecolor = this.#truecolor();
-    const base = truecolor ? this.#defaultTheme[background].palette : this.#defaultTheme[background].palette256;
-    const palette: Record<string, TermColor> = { ...base };
-    const groups = new Map<string, StylePatch>();
-    for (const { theme } of this.#chain()) {
-      const look = theme[background] ?? theme[background === "dark" ? "light" : "dark"];
-      Object.assign(palette, look?.palette, truecolor ? undefined : look?.palette256);
-      for (const [name, patch] of Object.entries(look?.groups ?? {}))
-        groups.set(name, { ...groups.get(name), ...patch });
-    }
-    this.#look = {
-      truecolor,
-      palette: palette as Palette,
-      base: new Map(Object.entries(this.#defaultTheme[background].groups)),
-      groups,
-    };
+    this.#look = { truecolor, palette: truecolor ? theme.palette : theme.palette256, groups: theme.groups };
     return this.#look;
   }
 
-  /** Change `groups`, and return the disposer of the change. */
-  add(groups: Readonly<Record<string, StylePatch>>): () => void {
-    const layer = new Map<string, StylePatch>();
-    for (const [name, patch] of Object.entries(groups)) {
-      layer.set(name, { ...patch });
-    }
-    this.#layers.push(layer);
-    this.#clear();
-    this.#changed();
-    return () => {
-      const at = this.#layers.indexOf(layer);
-      if (at < 0) return;
-      this.#layers.splice(at, 1);
-      this.#clear();
-      this.#changed();
-    };
-  }
-
-  /** The cell style of the group `group`, or of the style object `group`. A group with no layer has no field. */
+  /** The cell style of the group `group`, or of the style object `group`. An unknown group has no field. */
   resolve(group: string | Style): TermStyle {
     const look = this.#lookNow();
     if (typeof group !== "string") return this.#cell(group, look, new Set());
@@ -231,14 +112,7 @@ export class Styles {
   #named(name: string, look: Look, seen: Set<string>): TermStyle {
     if (seen.has(name)) return {};
     seen.add(name);
-    const fields: Record<string, unknown> = {};
-    for (const layer of [look.base, ...this.#layers, look.groups]) {
-      for (const [field, value] of Object.entries(layer.get(name) ?? {})) {
-        if (value === null) delete fields[field];
-        else if (value !== undefined) fields[field] = value;
-      }
-    }
-    return this.#cell(fields as Style, look, seen);
+    return this.#cell((Object.hasOwn(look.groups, name) ? look.groups[name] : undefined) ?? {}, look, seen);
   }
 
   /** The cell style of `style`: its inherited group first, then its own fields, with each color from the palette. */
@@ -248,7 +122,7 @@ export class Styles {
     for (const field of COLORS) {
       const color = style[field];
       if (color === undefined) continue;
-      const value = isPaletteColor(color, this.#defaultTheme.dark.palette) ? look.palette[color] : color;
+      const value = isPaletteColor(color, this.#theme.dark.palette) ? look.palette[color] : color;
       cell[CELL_FIELD[field]] = look.truecolor ? value : indexed(value);
     }
     for (const field of FLAGS) {
@@ -276,17 +150,6 @@ function indexed(color: TermColor): TermColor {
   const level = 8 + 10 * gray;
   const cube = distance(steps.map((step) => CUBE[step] as number));
   return cube <= distance([level, level, level]) ? 16 + 36 * red + 6 * green + blue : 232 + gray;
-}
-
-/** Copy the registered look. */
-function copyLook(look: ThemeLook | undefined): ThemeLook | undefined {
-  if (look === undefined) return undefined;
-  return {
-    ...look,
-    palette: { ...look.palette },
-    palette256: { ...look.palette256 },
-    groups: Object.fromEntries(Object.entries(look.groups ?? {}).map(([name, patch]) => [name, { ...patch }])),
-  };
 }
 
 function isPaletteColor(value: unknown, palette: Palette): value is PaletteColor {

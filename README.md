@@ -37,9 +37,9 @@ install without it panics with the name of the missing extension.
 ```rust
 let runtime = kvik::Runtime::new_with(kvik::Options::default()).await?;
 kvik::install(&runtime).await?;
-let mut tui = kvik::tui::install(&runtime, Some(display)).await?;
+let mut tui = kvik::tui::install(&runtime, kvik::tui::Terminal::Host(display)).await?;
 runtime.import("/path/to/main.ts").await?;
-tui.show(None);
+tui.show();
 ```
 
 A host adds its own modules as a `kvik_core::Extension` with `Runtime::install`: a name, the extensions that it needs

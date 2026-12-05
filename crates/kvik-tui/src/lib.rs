@@ -2,9 +2,7 @@
 //! `kvik:tui`, `kvik:internal/term`, and `kvik:internal/tui/*`. A host adds them to a runtime with [`install`].
 //!
 //! The terminal interface draws on a [`Display`] that the host owns, so a display outlives a reload: each new runtime
-//! draws on the same display. A runtime draws nothing and takes no input until [`Tui::show`]. The display and the
-//! host talk through [`DisplayInput::Host`] and [`DisplayRequest::Host`], whose values the host and its own
-//! JavaScript define.
+//! draws on the same display. A runtime draws nothing and takes no input until [`Tui::show`].
 
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
@@ -39,15 +37,15 @@ const EXTENSION: Extension = Extension {
 /// Starts the frame loop of one runtime. [`install`] gives it.
 #[derive(Debug)]
 pub struct Tui {
-    show: Option<oneshot::Sender<Option<String>>>,
+    show: Option<oneshot::Sender<()>>,
 }
 
 impl Tui {
-    /// Start the frame loop on the display. Its start event has `snapshot` when the argument is `Some`. The inputs and
-    /// the frames follow. Until this call, the runtime draws nothing and takes no input. A second call, or a call without a display, does nothing.
-    pub fn show(&mut self, snapshot: Option<String>) {
+    /// Start the frame loop on the display: the first frame, then the inputs and the frames that follow. Until this
+    /// call, the runtime draws nothing and takes no input. A second call, or a call without a display, does nothing.
+    pub fn show(&mut self) {
         if let Some(show) = self.show.take() {
-            _ = show.send(snapshot);
+            _ = show.send(());
         }
     }
 }

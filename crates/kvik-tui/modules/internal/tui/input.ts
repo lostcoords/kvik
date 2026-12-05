@@ -5,7 +5,7 @@
  */
 
 import { fit, graphemes, measure, wrap } from "kvik:internal/tui/text";
-import type { TerminalKeyEvent } from "kvik:tui";
+import type { KeyEvent } from "kvik:tui";
 
 type Direction = "forward" | "backward" | "none";
 
@@ -77,7 +77,7 @@ export class InputState {
     this.setSelectionRange(caret, caret);
   }
 
-  handleKey(event: TerminalKeyEvent): boolean {
+  handleKey(event: KeyEvent): boolean {
     const extend = event.shiftKey;
     const word = event.ctrlKey || event.altKey;
     const caret = this.caret();
@@ -169,7 +169,7 @@ export class InputState {
 }
 
 export class TextareaState extends InputState {
-  override handleKey(event: TerminalKeyEvent): boolean {
+  override handleKey(event: KeyEvent): boolean {
     const plain = !event.ctrlKey && !event.altKey && !event.metaKey;
     if (event.key === "Enter" && plain) {
       this.setRangeText("\n");

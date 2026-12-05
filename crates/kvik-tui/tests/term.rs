@@ -239,15 +239,11 @@ async fn on_display(
 /// at once.
 async fn started(name: &str) -> Started {
     let ((runtime, reports, display, output, requests), mut tui) = hidden(name).await;
-    tui.show(None);
+    tui.show();
     kvik_core::wait_for_settled().await;
     assert!(evaluate::<bool>(&runtime, "return frames === 1;").await.unwrap());
     display.hold(|| ());
     (runtime, reports, display, output, requests)
-}
-
-fn host_value(text: &str) -> DisplayInput {
-    DisplayInput::Host(serde_json::json!({ "text": text }))
 }
 
 fn key(character: char) -> DisplayInput {
@@ -299,55 +295,18 @@ async fn a_runtime_draws_and_takes_input_only_after_the_show() {
     );
     assert_eq!(output.text(&display), "");
 
-    tui.show(Some(r#"{"main":2}"#.to_owned()));
+    tui.show();
     kvik_core::wait_for_settled().await;
     assert!(
-        evaluate::<bool>(&runtime, "return seen.length === 2 && frames === 1;")
+        evaluate::<bool>(&runtime, "return seen.length === 1 && frames === 1;")
             .await
             .unwrap()
     );
-    let text = evaluate::<String>(
-        &runtime,
-        "return `${JSON.stringify(seen[0])} ${seen[1].type}:${seen[1].character}`;",
-    )
-    .await
-    .unwrap();
-    assert_eq!(text, r#"{"type":"start","snapshot":"{\"main\":2}"} key:a"#);
+    let text = evaluate::<String>(&runtime, "return `${seen[0].type}:${seen[0].key}`;")
+        .await
+        .unwrap();
+    assert_eq!(text, "key:a");
     assert!(output.text(&display).contains("frame 1"), "{:?}", output.text(&display));
-}
-
-#[tokio::test(flavor = "local")]
-async fn a_host_value_comes_as_an_event_with_its_value() {
-    let (runtime, _reports, display, _output, _requests) =
-        started("a_host_value_comes_as_an_event_with_its_value").await;
-    display.send(host_value("the index is stale"));
-    kvik_core::wait_for_settled().await;
-    assert!(evaluate::<bool>(&runtime, "return seen.length === 2;").await.unwrap());
-    assert_eq!(
-        evaluate::<String>(&runtime, "return JSON.stringify(seen[1]);")
-            .await
-            .unwrap(),
-        r#"{"type":"host","value":{"text":"the index is stale"}}"#
-    );
-}
-
-#[tokio::test(flavor = "local")]
-async fn take_host_values_gives_the_waiting_host_values_and_drops_the_other_inputs() {
-    let (display, _requests) =
-        Display::new(Size { columns: 20, rows: 3 }, Box::new(Output::default()), TRUECOLOR).unwrap();
-    display.send(key('a'));
-    display.send(host_value("first"));
-    display.send(DisplayInput::Event(Event::Resize(window(30, 4))));
-    display.send(host_value("second"));
-
-    assert_eq!(
-        display.take_host_values(),
-        [
-            serde_json::json!({ "text": "first" }),
-            serde_json::json!({ "text": "second" })
-        ]
-    );
-    assert_eq!(display.take_host_values(), Vec::<serde_json::Value>::new());
 }
 
 #[tokio::test(flavor = "local")]
@@ -357,10 +316,10 @@ async fn a_batch_of_inputs_draws_one_frame() {
         display.send(key(character));
     }
     kvik_core::wait_for_settled().await;
-    assert!(evaluate::<bool>(&runtime, "return seen.length === 4;").await.unwrap());
+    assert!(evaluate::<bool>(&runtime, "return seen.length === 3;").await.unwrap());
     let text = evaluate::<String>(
         &runtime,
-        "return seen.slice(1).map((event) => event.character).concat([frames]).join(' ');",
+        "return seen.map((event) => event.key).concat([frames]).join(' ');",
     )
     .await
     .unwrap();
@@ -396,7 +355,7 @@ async fn a_redraw_draws_a_frame_at_once_and_gives_the_handler_no_event() {
     let text = evaluate::<String>(&runtime, "return `${frames} ${seen.length}`;")
         .await
         .unwrap();
-    assert_eq!(text, "2 1");
+    assert_eq!(text, "2 0");
 }
 
 #[tokio::test(flavor = "local")]
@@ -410,7 +369,7 @@ async fn a_slow_output_skips_frames_but_not_events_and_its_end_draws_the_last_st
     kvik_core::wait_for_settled().await;
     let text = evaluate::<String>(
         &runtime,
-        "return `${seen.slice(1).map((event) => event.character).join('')} ${frames}`;",
+        "return `${seen.map((event) => event.key).join('')} ${frames}`;",
     )
     .await
     .unwrap();
@@ -524,10 +483,10 @@ async fn a_focus_event_says_whether_the_window_has_the_focus() {
     display.send(DisplayInput::Event(Event::FocusLost));
     display.send(DisplayInput::Event(Event::FocusGained));
     kvik_core::wait_for_settled().await;
-    assert!(evaluate::<bool>(&runtime, "return seen.length === 3;").await.unwrap());
+    assert!(evaluate::<bool>(&runtime, "return seen.length === 2;").await.unwrap());
     let text = evaluate::<String>(
         &runtime,
-        "return seen.slice(1).map((event) => `${event.type}:${event.focused}`).join(' ');",
+        "return seen.map((event) => `${event.type}:${event.focused}`).join(' ');",
     )
     .await
     .unwrap();
@@ -547,7 +506,7 @@ async fn a_motion_with_no_button_reaches_the_handler_and_draws_only_when_it_asks
     };
     display.send(motion());
     kvik_core::wait_for_settled().await;
-    assert_eq!(evaluate::<i32>(&runtime, "return seen.length;").await.unwrap(), 2);
+    assert_eq!(evaluate::<i32>(&runtime, "return seen.length;").await.unwrap(), 1);
     assert_eq!(evaluate::<i32>(&runtime, "return frames;").await.unwrap(), 1);
 
     evaluate::<()>(
@@ -567,25 +526,6 @@ async fn a_motion_with_no_button_reaches_the_handler_and_draws_only_when_it_asks
 }
 
 #[tokio::test(flavor = "local")]
-async fn a_mouse_event_gives_column_row_button_action_and_modifiers() {
-    let (runtime, _reports, display, _output, _requests) = started("a_mouse_event_gives_column_row").await;
-    display.send(DisplayInput::Event(Event::Mouse(Mouse {
-        column: 3,
-        row: 1,
-        kind: MouseKind::Drag(Button::Left),
-        modifiers: Modifiers::CTRL,
-    })));
-    kvik_core::wait_for_settled().await;
-    assert!(evaluate::<bool>(&runtime, "return seen.length === 2;").await.unwrap());
-    assert_eq!(
-        evaluate::<String>(&runtime, "return JSON.stringify(seen[1]);")
-            .await
-            .unwrap(),
-        r#"{"type":"mouse","column":3,"row":1,"button":"left","action":"drag","modifiers":{"shift":false,"alt":false,"ctrl":true,"super":false,"hyper":false,"meta":false}}"#
-    );
-}
-
-#[tokio::test(flavor = "local")]
 async fn a_throwing_handler_reports_and_the_next_event_runs() {
     let (runtime, mut reports, display, _output, _requests) =
         started("a_throwing_handler_reports_and_the_next_event_runs").await;
@@ -602,11 +542,8 @@ async fn a_throwing_handler_reports_and_the_next_event_runs() {
     assert!(fault.message.contains("a broken handler"), "{fault:?}");
     display.send(key('b'));
     kvik_core::wait_for_settled().await;
-    assert!(evaluate::<bool>(&runtime, "return seen.length === 2;").await.unwrap());
-    assert_eq!(
-        evaluate::<String>(&runtime, "return seen[1].character;").await.unwrap(),
-        "b"
-    );
+    assert!(evaluate::<bool>(&runtime, "return seen.length === 1;").await.unwrap());
+    assert_eq!(evaluate::<String>(&runtime, "return seen[0].key;").await.unwrap(), "b");
 }
 
 #[tokio::test(flavor = "local")]
@@ -616,7 +553,7 @@ async fn each_event_of_a_batch_comes_alone_with_the_state_of_its_time() {
         Display::new(Size { columns: 20, rows: 3 }, Box::new(Output::default()), TRUECOLOR).unwrap();
     let (sender, _reports) = mpsc::unbounded_channel();
     let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), sender).await;
-    tui.show(None);
+    tui.show();
     global_term(&runtime).await;
     for input in [
         wheel(Direction::Up, 1),
@@ -634,9 +571,9 @@ async fn each_event_of_a_batch_comes_alone_with_the_state_of_its_time() {
     .await
     .unwrap();
     kvik_core::wait_for_settled().await;
-    assert!(evaluate::<bool>(&runtime, "return seen.length === 5;").await.unwrap());
+    assert!(evaluate::<bool>(&runtime, "return seen.length === 4;").await.unwrap());
     let text = evaluate::<String>(&runtime, "return seen.join(' ');").await.unwrap();
-    assert_eq!(text, "start@20 mouse@20 mouse@20 resize@30 resize@40");
+    assert_eq!(text, "wheel@20 wheel@20 resize@30 resize@40");
 }
 
 #[tokio::test(flavor = "local")]
@@ -649,13 +586,13 @@ async fn a_resize_sets_the_size_before_its_event_and_writes_every_cell() {
     display.send(DisplayInput::Event(Event::Resize(window(30, 4))));
     kvik_core::wait_for_settled().await;
     assert!(
-        evaluate::<bool>(&runtime, "return seen.length === 2 && frames === 2;")
+        evaluate::<bool>(&runtime, "return seen.length === 1 && frames === 2;")
             .await
             .unwrap()
     );
     let text = evaluate::<String>(
         &runtime,
-        "return `${seen[1].w}x${seen[1].h} ${widths[0]} ${term.height}`;",
+        "return `${seen[0].w}x${seen[0].h} ${widths[0]} ${term.height}`;",
     )
     .await
     .unwrap();
@@ -666,38 +603,29 @@ async fn a_resize_sets_the_size_before_its_event_and_writes_every_cell() {
 }
 
 #[tokio::test(flavor = "local")]
-async fn quit_suspend_and_a_host_request_reach_the_host_and_a_scheme_change_asks_for_the_background() {
+async fn quit_and_suspend_reach_the_host_and_a_scheme_change_asks_for_the_background() {
     let (runtime, _reports, display, output, mut requests) = started("quit_and_suspend_reach_the_host").await;
-    evaluate::<()>(
-        &runtime,
-        "term.quit(); term.quit('bye'); term.suspend(); term.askHost({ kind: 'reload', snapshot: '{}' });",
-    )
-    .await
-    .unwrap();
+    evaluate::<()>(&runtime, "term.quit(); term.quit('bye'); term.suspend();")
+        .await
+        .unwrap();
     assert_eq!(requests.recv().await, Some(DisplayRequest::Quit(None)));
     assert_eq!(
         requests.recv().await,
         Some(DisplayRequest::Quit(Some("bye".to_owned())))
     );
     assert_eq!(requests.recv().await, Some(DisplayRequest::Suspend));
-    assert_eq!(
-        requests.recv().await,
-        Some(DisplayRequest::Host(
-            serde_json::json!({ "kind": "reload", "snapshot": "{}" })
-        ))
-    );
     output.clear(&display);
     display.send(DisplayInput::Event(Event::SchemeChanged));
     display.send(key('x'));
     kvik_core::wait_for_settled().await;
-    assert!(evaluate::<bool>(&runtime, "return seen.length === 2;").await.unwrap());
+    assert!(evaluate::<bool>(&runtime, "return seen.length === 1;").await.unwrap());
     assert!(
         output.text(&display).starts_with("\x1b]11;?\x1b\\"),
         "{:?}",
         output.text(&display)
     );
     assert_eq!(
-        evaluate::<String>(&runtime, "return seen[1].type;").await.unwrap(),
+        evaluate::<String>(&runtime, "return seen[0].type;").await.unwrap(),
         "key"
     );
 }
@@ -721,10 +649,10 @@ async fn a_background_event_comes_only_when_the_class_changes() {
     }
     display.send(key('x'));
     kvik_core::wait_for_settled().await;
-    assert!(evaluate::<bool>(&runtime, "return seen.length === 3;").await.unwrap());
+    assert!(evaluate::<bool>(&runtime, "return seen.length === 2;").await.unwrap());
     let text = evaluate::<String>(
         &runtime,
-        "return `${seen[1].background} ${term.background} ${seen[2].type}`;",
+        "return `${seen[0].background} ${term.background} ${seen[1].type}`;",
     )
     .await
     .unwrap();
@@ -738,7 +666,7 @@ async fn a_frame_asked_before_the_run_waits_for_it() {
         Display::new(Size { columns: 20, rows: 3 }, Box::new(Output::default()), TRUECOLOR).unwrap();
     let (sender, _reports) = mpsc::unbounded_channel();
     let (runtime, mut tui) = on_display(&folder, display, sender).await;
-    tui.show(None);
+    tui.show();
     global_term(&runtime).await;
     evaluate::<()>(&runtime, "term.requestFrame();").await.unwrap();
     kvik_core::wait_for_settled().await;
@@ -854,7 +782,7 @@ async fn only_a_drawn_image_uploads_and_it_gets_a_placement_for_each_new_size_be
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     output.until("\u{10eeee}", 1).await;
     evaluate::<()>(&runtime, "width = 6; term.requestFrame();")
         .await
@@ -902,7 +830,7 @@ async fn an_image_without_kitty_images_draws_half_blocks_of_two_pixels_for_each_
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     output.until("▀", 2).await;
     let written = output.text(&display);
     assert!(
@@ -940,7 +868,7 @@ async fn after_a_suspend_only_a_drawn_kitty_image_uploads_again_before_its_place
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     output.until("\u{10eeee}\u{0305}\u{0305}", 2).await;
     evaluate::<()>(&runtime, "both = false;").await.unwrap();
     output.clear(&display);
@@ -986,7 +914,7 @@ async fn a_live_image_uploads_each_frame_again_with_its_id_in_a_synchronized_blo
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     output.until("static", 1).await;
     let empty = output.text(&display);
     assert!(!empty.contains('\u{10eeee}') && !empty.contains("\x1b_G"), "{empty:?}");
@@ -1025,13 +953,45 @@ async fn a_live_image_uploads_each_frame_again_with_its_id_in_a_synchronized_blo
 }
 
 #[tokio::test(flavor = "local")]
+async fn a_live_image_of_a_terminal_takes_the_size_of_its_shown_frame_and_its_close_deletes_it() {
+    let images = Capabilities {
+        kitty_images: true,
+        ..TRUECOLOR
+    };
+    let (runtime, mut tui, display, output) = image_runtime("a_live_image_of_a_terminal", images).await;
+    evaluate::<()>(
+        &runtime,
+        "const { Terminal, image } = await import('kvik:tui');
+         globalThis.terminal = await Terminal.open({ onDraw: (canvas) => canvas.render(image(live, { width: 4 })) });
+         globalThis.live = terminal.createLiveImage();",
+    )
+    .await
+    .unwrap();
+    tui.show();
+    let size = evaluate::<Vec<u32>>(
+        &runtime,
+        &format!(
+            "await live.update(Uint8Array.from([{}])); return [live.width, live.height];",
+            png_of(4, 2)
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(size, [4, 2]);
+    assert_eq!(output.text(&display).matches("\x1b_Ga=t").count(), 1);
+
+    evaluate::<()>(&runtime, "live.close();").await.unwrap();
+    assert_eq!(output.text(&display).matches("\x1b_Ga=d,d=I").count(), 1);
+}
+
+#[tokio::test(flavor = "local")]
 async fn a_live_image_shows_only_the_newest_frame_and_the_replaced_updates_resolve_without_a_size() {
     let images = Capabilities {
         kitty_images: true,
         ..TRUECOLOR
     };
     let (runtime, mut tui, display, output) = image_runtime("a_live_image_shows_only_the_newest", images).await;
-    tui.show(None);
+    tui.show();
     let results = evaluate::<String>(
         &runtime,
         &format!(
@@ -1061,7 +1021,7 @@ async fn a_live_frame_whose_pixels_do_not_decode_resolves_without_a_size_and_a_l
         ..TRUECOLOR
     };
     let (runtime, mut tui, display, output) = image_runtime("a_live_frame_whose_pixels_do_not_decode", images).await;
-    tui.show(None);
+    tui.show();
     let good = png_of(4, 2);
     let bytes: Vec<&str> = good.split(", ").collect();
     let cut = bytes[..bytes.len() - 20].join(", ");
@@ -1104,7 +1064,7 @@ async fn a_live_frame_that_shows_already_uploads_after_the_cells_of_its_frame() 
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     output.until("frame 1", 1).await;
     let frames = evaluate::<u32>(
         &runtime,
@@ -1182,7 +1142,7 @@ async fn an_image_uploads_to_fit_the_cells_of_its_first_draw_but_not_past_the_lo
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     output.until("m=0;", 2).await;
     let (small, large) = (ids[0], ids[1]);
     let written = output.text(&display);
@@ -1218,7 +1178,7 @@ async fn a_live_frame_fits_the_last_draw_with_cells_and_an_empty_draw_does_not_s
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     output.frames(&runtime, 1).await;
     let update = format!(
         "await native.termUpdateLiveImage(id, Uint8Array.from([{}]));",
@@ -1244,8 +1204,8 @@ async fn a_live_frame_fits_the_last_draw_with_cells_and_an_empty_draw_does_not_s
 }
 
 #[tokio::test(flavor = "local")]
-async fn run_binds_no_quit_key_and_a_key_that_the_program_binds_quits() {
-    let folder = folder("run_binds_no_quit_key_and_a_key_that_the_program_binds_quits");
+async fn a_terminal_binds_no_quit_key_and_a_close_of_the_program_quits() {
+    let folder = folder("a_terminal_binds_no_quit_key_and_a_close_of_the_program_quits");
     let output = Output::default();
     let (display, mut requests) =
         Display::new(Size { columns: 20, rows: 3 }, Box::new(output.clone()), TRUECOLOR).unwrap();
@@ -1253,43 +1213,34 @@ async fn run_binds_no_quit_key_and_a_key_that_the_program_binds_quits() {
     let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), faults).await;
     evaluate::<()>(
         &runtime,
-        "const { run } = await import('kvik:tui');
-         globalThis.tui = run();
-         tui.setMain(() => ({ draw: (canvas) => canvas.text(0, 0, `Hello ${tui.size.width}`) }));",
+        "const { Terminal } = await import('kvik:tui');
+         globalThis.quitKey = '';
+         globalThis.terminal = await Terminal.open({
+           onKey: (event) => { if (event.ctrlKey && event.key === quitKey) terminal.close(); },
+           onDraw: (canvas) => canvas.text(0, 0, `Hello ${canvas.width}`),
+         });",
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     output.until("Hello 20", 1).await;
     let mut ctrl_c = Key::new(Code::Char('c'));
     ctrl_c.modifiers = Modifiers::CTRL;
-    let press_twice = || {
-        display.send(DisplayInput::Event(Event::Key(ctrl_c.clone())));
-        display.send(DisplayInput::Event(Event::Key(ctrl_c.clone())));
-    };
-
-    press_twice();
+    let mut ctrl_z = Key::new(Code::Char('z'));
+    ctrl_z.modifiers = Modifiers::CTRL;
+    for key in [&ctrl_c, &ctrl_c, &ctrl_z] {
+        display.send(DisplayInput::Event(Event::Key(key.clone())));
+    }
     kvik_core::wait_for_settled().await;
     assert!(
         requests.try_recv().is_err(),
-        "an unbound ctrl+c ctrl+c asked for a quit"
+        "an unbound ctrl+c or ctrl+z reached the host"
     );
 
-    evaluate::<()>(&runtime, "tui.keys.add('ctrl+c ctrl+c', 'core:quit');")
-        .await
-        .unwrap();
-    press_twice();
+    evaluate::<()>(&runtime, "quitKey = 'c';").await.unwrap();
+    display.send(DisplayInput::Event(Event::Key(ctrl_c)));
     let request = tokio::time::timeout(Duration::from_secs(5), requests.recv()).await;
     assert_eq!(request.ok().flatten(), Some(DisplayRequest::Quit(None)));
-    assert_eq!(
-        evaluate::<String>(
-            &runtime,
-            "try { (await import('kvik:tui')).run(); return 'none'; } catch (error) { return error.message; }"
-        )
-        .await
-        .unwrap(),
-        "term.run runs once in a runtime"
-    );
 }
 
 #[tokio::test(flavor = "local")]
@@ -1336,7 +1287,7 @@ async fn terminal_on_display(name: &str) -> (Runtime, Arc<Display>) {
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     kvik_core::wait_for_settled().await;
     display.hold(|| ());
     (runtime, display)
@@ -1438,7 +1389,7 @@ async fn render_draws_a_tree_and_gives_each_paint_element_its_rect() {
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     kvik_core::wait_for_settled().await;
 
     let text = output.text(&display);
@@ -1480,7 +1431,7 @@ async fn render_gives_equal_styles_one_cell_and_different_styles_their_own() {
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     kvik_core::wait_for_settled().await;
 
     let text = output.text(&display);
@@ -1519,7 +1470,7 @@ async fn an_image_element_draws_its_bitmap_in_the_rows_of_its_aspect() {
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     output.until("▀", 2).await;
 
     let written = output.text(&display);
@@ -1553,7 +1504,7 @@ async fn a_list_shows_its_selected_item_and_gives_its_state_the_scroll() {
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     kvik_core::wait_for_settled().await;
 
     let written = output.text(&display);
@@ -1599,7 +1550,7 @@ async fn a_list_keeps_a_scroll_past_the_cells_of_a_screen() {
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     kvik_core::wait_for_settled().await;
 
     let written = output.text(&display);
@@ -1640,7 +1591,7 @@ async fn a_render_of_an_unknown_element_throws_a_type_error() {
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     kvik_core::wait_for_settled().await;
 
     assert_eq!(
@@ -1668,7 +1619,7 @@ async fn a_terminal_shows_the_title_and_the_cursor_of_the_program() {
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     kvik_core::wait_for_settled().await;
 
     let written = output.text(&display);
@@ -1798,7 +1749,7 @@ async fn an_input_scrolls_to_its_caret_marks_its_selection_and_shows_its_cursor(
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     kvik_core::wait_for_settled().await;
 
     let written = output.text(&display);
@@ -1843,7 +1794,7 @@ async fn a_dialog_layer_covers_a_list_below_it_and_holds_the_cursor() {
     )
     .await
     .unwrap();
-    tui.show(None);
+    tui.show();
     kvik_core::wait_for_settled().await;
 
     let written = output.text(&display);

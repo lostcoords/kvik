@@ -107,7 +107,7 @@ pub(crate) fn open_device() -> io::Result<Opened> {
 pub(crate) fn start(ctx: &Ctx<'_>, frames: &Rc<Frames>, opened: Opened) {
     frames.set_display(Arc::clone(&opened.display));
     let (show, shown) = oneshot::channel();
-    _ = show.send(None);
+    _ = show.send(());
     ctx.spawn(term::drive(
         ctx.clone(),
         Rc::clone(frames),
@@ -156,7 +156,6 @@ async fn serve(
                         display.forget_kitty_images();
                     }
                 }
-                Some(DisplayRequest::Host(_)) => {}
                 None => return,
             },
             Some(_) = input_end.recv() => {

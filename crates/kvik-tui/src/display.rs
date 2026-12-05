@@ -17,8 +17,6 @@ use tokio::sync::{Notify, mpsc, oneshot};
 pub enum DisplayInput {
     /// An event of the terminal. After an [`Event::Resize`] the next frame writes every cell.
     Event(Event),
-    /// A value of the host for its JavaScript. The frame loop gives it as the event `{ type: "host", value }`.
-    Host(serde_json::Value),
     /// Draw a frame at once, with no wait for the frame limit.
     Redraw,
 }
@@ -30,8 +28,6 @@ pub enum DisplayRequest {
     Quit(Option<String>),
     /// `term.suspend()` ran: give the terminal to the shell until the shell resumes the process.
     Suspend,
-    /// `term.askHost(value)` ran: a request that the host and its JavaScript agree on.
-    Host(serde_json::Value),
 }
 
 /// The cell grid of the terminal interface, its output, the queue of [`DisplayInput`], and the sender of
@@ -257,17 +253,6 @@ impl Display {
             state = self.output.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
         f()
-    }
-
-    /// Take the host values that no frame loop took, such as those of the shutdown, and drop the other inputs.
-    pub fn take_host_values(&self) -> Vec<serde_json::Value> {
-        self.take_inputs()
-            .into_iter()
-            .filter_map(|input| match input {
-                DisplayInput::Host(value) => Some(value),
-                DisplayInput::Event(_) | DisplayInput::Redraw => None,
-            })
-            .collect()
     }
 
     pub(crate) fn ask(&self, request: DisplayRequest) {

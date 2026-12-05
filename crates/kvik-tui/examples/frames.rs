@@ -1,7 +1,7 @@
 //! Measure the frame path of `kvik:tui` on a display with no terminal: the time of the input handlers, of the
 //! JavaScript draw, and of the render, and the bytes of each frame.
 //!
-//! A scenario is a script in `examples/frames/` that calls `run()`. The harness sends one input at a time and waits for
+//! A scenario is a script in `examples/frames/` that opens a `Terminal`. The harness sends one input at a time and waits for
 //! its frame, so each frame measures one input. `--input` chooses it: `down` (the default) presses the down key,
 //! `type` types the letters of a text, and `resize` changes the size between two sizes.
 //!
@@ -179,7 +179,7 @@ async fn measure(settings: &Settings) -> Result<Report, String> {
         .map_err(|error| error.to_string())?;
     let path = path.to_str().ok_or("the scenario path is not UTF-8")?;
     runtime.import_main(path).await.map_err(|error| error.to_string())?;
-    tui.show(None);
+    tui.show();
 
     let mut errors = usize::from(tokio::time::timeout(FRAME_LIMIT, frames.recv()).await.is_err());
     let mut report = Report {

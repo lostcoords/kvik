@@ -1,12 +1,14 @@
-/** Benchmark scenario: typing in a multiline `TextEditor` that fills the screen. Run it with `--input type`. */
+/** Benchmark scenario: typing in a `textarea` that fills the screen. Run it with `--input type`. */
 
-import { run, TextEditor } from "kvik:tui";
+import { Terminal, TextareaState, textarea } from "kvik:tui";
 
-const editor = new TextEditor({ multiline: true, role: "composer" });
+const state = new TextareaState();
 
-const tui = run();
-tui.setMain(() => ({
-  layout: (size) => [{ view: editor, rect: { column: 0, row: 0, width: size.width, height: size.height } }],
-  draw: () => {},
-}));
-setTimeout(() => tui.focus(editor), 0);
+const terminal = await Terminal.open({
+  onKey(event) {
+    if (state.handleKey(event)) terminal.requestFrame();
+  },
+  onDraw(canvas) {
+    canvas.render(textarea(state, { grow: 1 }));
+  },
+});

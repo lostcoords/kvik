@@ -30,14 +30,15 @@ text, and `resize` changes the width between 3/4 of `--size` and all of it.
 
 The scenarios are in `crates/kvik-tui/examples/frames/`:
 
-- `canvas.ts`: a full screen of styled words with `canvas.text`, and no widget. Each key moves every row.
-- `list.ts`: a `ScrollList` of 1,000 wrapped items. Each key scrolls one row.
-- `markdown.ts`: 400 Markdown blocks (headings, paragraphs, lists, code, quotes) in a `ScrollList`. Each key scrolls one
-  row.
-- `transcript.ts`: a chat transcript in a `TextView`, as in the yuke chat: 300 Markdown messages, each with a label.
-  Each key scrolls one row.
-- `editor.ts`: a multiline `TextEditor` that fills the screen. Run it with `--input type`.
-- `resize.ts`: the list of `list.ts`. Run it with `--input resize`, so each frame lays out every item at a new width.
+Each scenario opens a `Terminal`. Until KVIK-13, `canvas`, `list`, `markdown`, and `editor` drew through `run()` and
+its views, and `transcript.ts` measured a `TextView`, which moved to yuke with the view tree.
+
+- `canvas.ts`: a full screen of styled words with `canvas.text`, and no element. Each key moves every row.
+- `list.ts`: a `text` element of 1,000 lines that wrap to one to three rows. Each key scrolls one row.
+- `markdown.ts`: one `Markdown` of 400 blocks (headings, paragraphs, lists, code, quotes), its rows kept for each
+  width, and the shown rows drawn by a `paint` element. Each key scrolls one row.
+- `editor.ts`: a `textarea` that fills the screen. Run it with `--input type`.
+- `resize.ts`: the text of `list.ts`. Run it with `--input resize`, so each frame wraps every line at a new width.
 - `widgets.ts`: the element tree on a `Terminal`: a column with a box, a row of two boxes, one of them with 200 lines
   that wrap at each frame, and a footer. Each key scrolls one row. `kvik run` runs it as a demo, and `q` quits. (Until
   the element tree, it drew the same screen with `Layout`, `Block`, and `Paragraph`; its numbers in the baseline
@@ -170,6 +171,35 @@ next item. Rust reads only the items that show. Load average 5 to 6, 5 runs, alt
   1,000 text elements.
 - The bytes differ from `items-*`: a down key in a list moves the selection, and the rows scroll only when the
   selection passes the last shown row, so most frames change two rows.
+
+### The scenarios on `Terminal` (KVIK-13, 2026-12-05)
+
+The view tree left kvik, so the scenarios that used `run()` draw on a `Terminal` now. Before: the scenarios and the
+build of the commit before KVIK-13. After: the new scenarios and build. Load average 5 to 6, 5 runs, alternating, 300
+frames each, no errors. `widgets` and `list-1k` did not change, and they stay the same.
+
+| Scenario | Build | draw p50 ms | draw p95 ms | render p50 ms | latency p95 ms | bytes p50 |
+| --- | --- | --- | --- | --- | --- | --- |
+| canvas | before | 1.781 (1.753–1.909) | 2.379 (1.996–4.752) | 0.160 (0.158–0.173) | 2.612 (2.185–5.248) | 52,741 |
+| canvas | after | 1.779 (1.672–1.853) | 2.787 (1.728–3.745) | 0.168 (0.160–0.175) | 3.193 (1.895–4.037) | 52,741 |
+| list | before | 0.158 (0.150–0.168) | 0.205 (0.154–0.250) | 0.049 (0.045–0.051) | 0.287 (0.215–0.329) | 9,347 |
+| list | after | 0.866 (0.849–0.906) | 1.235 (0.957–1.737) | 0.051 (0.049–0.052) | 1.312 (1.022–1.841) | 9,308 |
+| markdown | before | 0.268 (0.263–0.284) | 0.304 (0.282–0.500) | 0.038 (0.038–0.041) | 0.364 (0.341–0.686) | 5,265 |
+| markdown | after | 0.174 (0.166–0.181) | 0.193 (0.184–0.535) | 0.034 (0.033–0.035) | 0.243 (0.229–0.646) | 3,900 |
+| editor | before | 0.046 (0.043–0.050) | 0.074 (0.053–0.105) | 0.021 (0.021–0.022) | 0.204 (0.192–0.277) | 51 |
+| editor | after | 0.023 (0.021–0.024) | 0.032 (0.025–0.065) | 0.021 (0.021–0.021) | 0.066 (0.058–0.143) | 38 |
+| resize | before | 4.763 (4.641–5.513) | 8.090 (5.612–9.764) | 0.042 (0.041–0.044) | 8.146 (5.680–9.825) | 13,941 |
+| resize | after | 0.830 (0.803–0.894) | 1.198 (0.824–2.434) | 0.043 (0.041–0.045) | 1.416 (0.882–2.637) | 13,941 |
+| widgets | before | 0.285 (0.268–0.299) | 0.320 (0.277–1.004) | 0.050 (0.048–0.054) | 0.383 (0.338–1.100) | 7,262 |
+| widgets | after | 0.281 (0.267–0.294) | 0.321 (0.275–0.597) | 0.051 (0.048–0.054) | 0.388 (0.333–0.716) | 7,262 |
+| list-1k | before | 0.044 (0.039–0.044) | 0.049 (0.047–0.081) | 0.029 (0.027–0.029) | 0.091 (0.087–0.141) | 2,076 |
+| list-1k | after | 0.043 (0.038–0.045) | 0.050 (0.042–0.106) | 0.028 (0.027–0.030) | 0.091 (0.082–0.182) | 2,076 |
+
+- `list` costs more: the `text` element wraps all 1,000 lines at each frame, where `ScrollList` kept the rows of each
+  item for its width. It stays at a sixth of the budget. `resize` costs a sixth of before: Rust wraps the whole text
+  faster than `ScrollList` laid out each item in JavaScript.
+- `markdown` and `editor` draw less: no view tree, no scene, and no widget registry between the key and the draw. The
+  bytes differ because the screens differ (one `Markdown` instead of one for each block; no label row in the editor).
 
 ## The start of `kvik run`
 

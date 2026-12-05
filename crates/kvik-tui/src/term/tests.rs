@@ -54,13 +54,3 @@ fn fit_counts_utf16_units_of_whole_graphemes() {
     assert_eq!(fit(text, 4), 4);
     assert_eq!(fit(text, 9), 6);
 }
-
-#[test]
-fn key_names_match_the_public_key_codes() {
-    assert_eq!(code_name(Code::Escape), "esc");
-    assert_eq!(code_name(Code::PageDown), "pagedown");
-    assert_eq!(code_name(Code::F(1)), "f1");
-    assert_eq!(code_name(Code::F(35)), "f35");
-    assert_eq!(code_name(Code::F(0)), "unknown");
-    assert_eq!(code_name(Code::Char('a')), "character");
-}

@@ -51,7 +51,7 @@ this work keeps the loop alive:
 - a timer that has not fired, or an interval that is not cleared;
 - a native operation that has not settled, such as a read, a write, a `fetch`, or the wait for a child program;
 - a listening socket and an open connection of `kvik:net`;
-- a running `term.run` of `kvik:tui`, until `term.quit`.
+- an open `Terminal` of `kvik:tui`, until `terminal.close()`.
 
 The loop also runs each pending job of QuickJS, such as a promise reaction, before it ends.
 
@@ -102,11 +102,11 @@ is the one of `node:process`, which Deno also gives.
 ## The terminal interface
 
 - A program that imports no `kvik:tui` does not touch the terminal.
-- The first `term.run` opens the terminal: raw mode, the alternate screen, and the input reader. `term.quit(text)`
-  restores the terminal, then writes `text` to stdout. A fault, `exit`, and a panic also restore it.
-- stdin and stdout must be a terminal. Else `term.run` throws, and the program can catch it.
-- `console` writes while the interface runs break the screen. Later work routes them to the notices
-  (yuke-rs `notes/kvik-registry.md`, "console and faults in a TUI program").
+- `await Terminal.open(options)` opens the terminal: raw mode, the alternate screen, and the input reader.
+  `terminal.close(text)` restores the terminal, then writes `text` to stdout. A fault, `exit`, an ending signal, and a
+  panic also restore it.
+- stdin and stdout must be a terminal. Else `Terminal.open` rejects, and the program can catch it.
+- `console` writes while the terminal is open break the screen.
 
 ## `kvik test`
 

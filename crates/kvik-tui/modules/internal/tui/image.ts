@@ -1,8 +1,7 @@
 /**
  * The images of `kvik:tui`: `ImageBitmap`, an image that is decoded once, as the `ImageBitmap` of the web, and
- * `LiveImage`, an image whose frames a plugin replaces.
+ * `LiveImage`, an image whose frames the program replaces.
  */
-import type { Driver } from "kvik:internal/tui/core";
 import type { ImageBitmap as Bitmap, LiveImage as Live } from "kvik:tui";
 
 /** The size of an image in pixels. */
@@ -11,7 +10,7 @@ export interface ImageSize {
   readonly height: number;
 }
 
-/** What `createImage` of the driver gives. */
+/** What `termCreateImage` gives. */
 export interface CreatedImage extends ImageSize {
   readonly id: number;
 }
@@ -43,11 +42,19 @@ export class ImageBitmap implements Bitmap {
   }
 }
 
+/** What a live image needs of the terminal. */
+export interface LiveImageDriver {
+  /** Show `bytes` as the next frame of the image `id`, and give its size, or `undefined` when a newer frame replaced it. */
+  readonly updateLiveImage: (id: number, bytes: Uint8Array) => Promise<ImageSize | undefined>;
+  readonly deleteImage: (id: number) => void;
+  readonly requestFrame: () => void;
+}
+
 /** A live image is an image handle whose frames `update` replaces. It starts with no size. */
 export class LiveImage extends ImageBitmap implements Live {
-  readonly #driver: Pick<Driver, "updateLiveImage" | "deleteImage" | "requestFrame">;
+  readonly #driver: LiveImageDriver;
 
-  constructor(id: number, driver: Pick<Driver, "updateLiveImage" | "deleteImage" | "requestFrame">) {
+  constructor(id: number, driver: LiveImageDriver) {
     super({ id, width: 0, height: 0 }, driver.deleteImage);
     this.#driver = driver;
   }

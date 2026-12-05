@@ -4,11 +4,19 @@
  * whole screen at each frame.
  */
 
-import { term, type WebEvent } from "kvik:internal/term";
+import { type TermEvent, term } from "kvik:internal/term";
 import { createCanvas, type Screen } from "kvik:internal/tui/canvas";
 import { DEFAULT_THEME } from "kvik:internal/tui/default-theme";
-import { ImageBitmap } from "kvik:internal/tui/image";
-import { termCreateImage, termDeleteImage, termImage, termImages, termOpen } from "kvik:internal/tui/native";
+import { ImageBitmap, LiveImage } from "kvik:internal/tui/image";
+import {
+  termCreateImage,
+  termCreateLiveImage,
+  termDeleteImage,
+  termImage,
+  termImages,
+  termOpen,
+  termUpdateLiveImage,
+} from "kvik:internal/tui/native";
 import { Styles } from "kvik:internal/tui/styles";
 import type { Cursor, Size, TerminalOptions } from "kvik:tui";
 
@@ -32,7 +40,7 @@ export class Terminal implements Disposable {
   static async open(options: TerminalOptions = {}): Promise<Terminal> {
     await termOpen();
     const terminal = new Terminal(OPENING, options);
-    term.runWeb({
+    term.run({
       event: (event) => terminal.#event(event),
       draw: () => terminal.#draw(),
     });
@@ -87,6 +95,14 @@ export class Terminal implements Disposable {
     return new ImageBitmap(await termCreateImage(bytes), termDeleteImage);
   }
 
+  createLiveImage(): LiveImage {
+    return new LiveImage(termCreateLiveImage(), {
+      updateLiveImage: termUpdateLiveImage,
+      deleteImage: termDeleteImage,
+      requestFrame: () => term.requestFrame(),
+    });
+  }
+
   suspend(): void {
     term.suspend();
   }
@@ -101,7 +117,7 @@ export class Terminal implements Disposable {
     this.close();
   }
 
-  #event(event: WebEvent): void {
+  #event(event: TermEvent): void {
     const options = this.#options;
     switch (event.type) {
       case "key":
@@ -125,9 +141,6 @@ export class Terminal implements Disposable {
       case "background":
         this.#styles.refresh();
         options.onBackground?.(event.background);
-        return;
-      case "start":
-      case "host":
         return;
     }
   }
