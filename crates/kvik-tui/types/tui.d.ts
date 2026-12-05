@@ -33,26 +33,10 @@ declare module "kvik:tui" {
     readonly text: string;
   }
 
-  /** The names of the base palette. Each one has a color for a dark and a light background. */
-  export type PaletteColor =
-    | "fg"
-    | "bg"
-    | "surfaceFg"
-    | "strongFg"
-    | "accent"
-    | "accentMuted"
-    | "surface"
-    | "warn"
-    | "danger"
-    | "pendingBg"
-    | "errorBg"
-    | "diffAddBg"
-    | "diffDelBg";
+  /** A color: a palette index from 0 to 255, `#` and six hex digits, or `reset`. */
+  export type Color = number | `#${string}` | "reset";
 
-  /** A color: a palette index from 0 to 255, `#` and six hex digits, `reset`, or a name of the base palette. */
-  export type Color = number | `#${string}` | "reset" | PaletteColor;
-
-  /** A style: the colors and the attributes of a cell. `inherits` names a style group whose fields fill the missing ones. */
+  /** A style: the colors and the attributes of a cell. */
   export interface Style {
     readonly fg?: Color;
     readonly bg?: Color;
@@ -63,7 +47,6 @@ declare module "kvik:tui" {
     readonly italic?: boolean;
     readonly reverse?: boolean;
     readonly underline?: boolean;
-    readonly inherits?: string;
   }
 
   /** A style group name, a style, or a list of style group names and styles. A later item wins per field. */
@@ -181,7 +164,7 @@ declare module "kvik:tui" {
   /**
    * A Markdown text as styled rows. A text that grows through `setText` or `append` parses again only its last two
    * blocks. Calls share the cached rows of a text that changes, so do not change them. A text that stays keeps only its
-   * source, and each read parses it. The style groups are `markdown.*`, and the theme of the terminal gives their look. Each source
+   * source, and each read parses it. The style groups are `markdown.*`. Each source
    * offset indexes `source()`.
    */
   export class Markdown {
@@ -210,36 +193,6 @@ declare module "kvik:tui" {
    * score values can change between versions; only their order counts.
    */
   export function fuzzyMatch(query: string, text: string): FuzzyMatch | undefined;
-
-  /** A color of a frame cell: a palette index from 0 to 255, or `#` and six lower-case hex digits. */
-  export type ScreenColor = number | `#${string}`;
-
-  /** The style of a frame cell: each color that is not the default, and each attribute that is on. */
-  export interface CellStyle {
-    readonly fg?: ScreenColor;
-    readonly bg?: ScreenColor;
-    readonly underlineColor?: ScreenColor;
-    readonly bold?: true;
-    readonly dim?: true;
-    readonly italic?: true;
-    readonly reverse?: true;
-    readonly underline?: true;
-  }
-
-  export interface ScreenCell {
-    readonly text: string;
-    /** The cells of the grapheme. 0 is the second cell of a wide grapheme, with no text. */
-    readonly width: 0 | 1 | 2;
-    readonly style: CellStyle;
-  }
-
-  /** One drawn frame of a test screen: the rows of cells, and the cursor in screen cells. */
-  export interface Frame extends Size {
-    readonly cells: readonly (readonly ScreenCell[])[];
-    readonly cursor: Cursor | undefined;
-    /** The window title that the frame gave the terminal, or `undefined` for the title of the shell. */
-    readonly title: string | undefined;
-  }
 
   /**
    * The size of an element. `width` and `height` are cells, or a percent of the parent such as `"50%"`; without one,

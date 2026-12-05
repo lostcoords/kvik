@@ -133,18 +133,6 @@ pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>
         Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<bool> {
             Ok(held.display(&ctx)?.image_mode != ImageMode::None)
         })?,
-    )?;
-
-    let held = Rc::clone(frames);
-    object.set(
-        "termCellPixels",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>| -> rquickjs::Result<Option<Vec<u16>>> {
-                let pixels = held.display(&ctx)?.frame().cell_pixels;
-                Ok(pixels.map(|pixels| vec![pixels.width, pixels.height]))
-            },
-        )?,
     )
 }
 
@@ -383,7 +371,7 @@ impl Area {
 }
 
 /// Write the kitty image `id` on `screen` as placeholder cells in `area`.
-pub(super) fn write_image(screen: &mut Screen, id: u32, area: &Area) {
+fn write_image(screen: &mut Screen, id: u32, area: &Area) {
     for (row, image_row) in area.shown_rows() {
         screen.image(area.column, row, id, image_row, area.columns, area.clip_columns.clone());
     }
@@ -420,7 +408,7 @@ fn write_half_blocks(screen: &mut Screen, blocks: &mut HalfBlocks, area: &Area) 
 }
 
 /// The image id of a number from JavaScript: a whole number that fits in 32 bits.
-pub(super) fn image_id(value: f64) -> Option<u32> {
+fn image_id(value: f64) -> Option<u32> {
     whole(value).and_then(|value| u32::try_from(value).ok())
 }
 

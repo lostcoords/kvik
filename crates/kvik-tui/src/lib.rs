@@ -53,9 +53,9 @@ impl Tui {
 /// Where the terminal interface of a runtime draws.
 #[derive(Debug)]
 pub enum Terminal {
-    /// No terminal: only the text helpers of `kvik:tui` work, and the drawing functions and `term.run` throw.
+    /// No terminal: only the text helpers of `kvik:tui` work, and `Terminal.open` rejects.
     None,
-    /// The terminal of the process. The first `term.run` opens it, and kvik answers quit and suspend. A quit, the end
+    /// The terminal of the process. `Terminal.open` opens it, and kvik answers quit and suspend. A quit, the end
     /// of the input, and a panic restore it. A host that ends the process with `std::process::exit` calls [`restore`]
     /// first.
     Auto,

@@ -1,5 +1,5 @@
 declare module "kvik:internal/tui/native" {
-  import type { CanvasStyle, Cursor, Frame } from "kvik:tui";
+  import type { CanvasStyle, Cursor } from "kvik:tui";
 
   /** A color of the terminal grid: a palette index from 0 to 255, `#` and six hex digits, or `reset`. */
   export type TermColor = number | `#${string}` | "reset";
@@ -121,33 +121,6 @@ declare module "kvik:internal/tui/native" {
 
   /** True when `termImage` draws: with kitty images, or with half-blocks in a terminal with 24-bit color. */
   export function termImages(): boolean;
-
-  /** The size of one cell in pixels, or `undefined` when the terminal reports no pixels. */
-  export function termCellPixels(): [width: number, height: number] | undefined;
-
-  /** A grid of cells that no terminal shows, for the frame tests. It draws with the rules of the terminal grid. */
-  export class TestScreen {
-    constructor(columns: number, rows: number);
-    /** Change the size and blank the grid. */
-    resize(columns: number, rows: number): void;
-    /** Blank the grid and hide the cursor. */
-    clear(): void;
-    /** As `termText`, on this grid. */
-    text(x: number, y: number, text: string, style: TermStyle | undefined, left: number, right: number): number;
-    fill(x: number, y: number, width: number, height: number, style: TermStyle | undefined): void;
-    /** As `termImage`, on this grid. */
-    image(
-      x: number,
-      y: number,
-      id: number,
-      columns: number,
-      rows: number,
-      clip: readonly [left: number, top: number, right: number, bottom: number],
-    ): void;
-    cursor(cursor: Cursor | undefined): void;
-    /** The cells and the cursor. A hidden cursor gives no `cursor` key. */
-    frame(): Omit<Frame, "cursor"> & { readonly cursor?: Cursor };
-  }
 
   /** Ask the host to quit. The host writes `text`, when there is one, after it restores the terminal. */
   export function termQuit(text: string | undefined): void;

@@ -26,9 +26,9 @@ const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
 /// The frame loop state of one runtime. It holds no JavaScript value.
 #[derive(Debug)]
 pub(crate) struct Frames {
-    /// The display. With an automatic terminal, the first `term.run` gives it, and a close takes it.
+    /// The display. With an automatic terminal, `termOpen` gives it, and a close takes it.
     display: RefCell<Option<Arc<Display>>>,
-    /// The first `term.run` opens the terminal of the process.
+    /// `termOpen` opens the terminal of the process.
     auto: bool,
     /// The automatic terminal closed, so the frame loop ends.
     closed: Cell<bool>,
@@ -41,12 +41,12 @@ pub(crate) struct Frames {
     changed: Notify,
 }
 
-/// The functions of `term.run`.
+/// The functions of `termRun`.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Handler(Rc<RefCell<Option<Functions>>>);
 
 impl Handler {
-    /// `term.run` ran.
+    /// `termRun` ran.
     fn is_set(&self) -> bool {
         self.0.borrow().is_some()
     }
@@ -100,7 +100,7 @@ impl Frames {
     }
 }
 
-/// Add the terminal functions and `TestScreen` to `object`, the export object of the native module.
+/// Add the terminal functions to `object`, the export object of the native module.
 pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
     let frames: Rc<Frames> = kvik_core::native::state(ctx)?;
     add_drawing(ctx, object, &frames)?;
@@ -108,8 +108,7 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
     add_open(ctx, object, &frames)?;
     tree::add(ctx, object, &frames)?;
     add_text(ctx, object)?;
-    image::add(ctx, object, &frames)?;
-    screen::add(ctx, object)
+    image::add(ctx, object, &frames)
 }
 
 /// Add the functions that draw on the grid. Each needs the display.
@@ -239,15 +238,9 @@ fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
             ctx.clone(),
             move |ctx: Ctx<'js>, event: Function<'js>, draw: Function<'js>| -> rquickjs::Result<_> {
                 let handler = kvik_core::native::state::<Handler>(&ctx)?;
-                if held.auto && !handler.is_set() && held.display.borrow().is_none() {
-                    let opened = crate::auto::open_device().map_err(|error| {
-                        throw(&ctx, ErrorClass::Error, &format!("the terminal did not open: {error}"))
-                    })?;
-                    crate::auto::start(&ctx, &held, opened);
-                }
                 held.display(&ctx)?;
                 if handler.is_set() {
-                    return Err(throw(&ctx, ErrorClass::TypeError, "term.run runs once in a runtime"));
+                    return Err(throw(&ctx, ErrorClass::Error, "the terminal is open already"));
                 }
                 *handler.0.borrow_mut() = Some(Functions {
                     event: Persistent::save(&ctx, event),
@@ -447,9 +440,8 @@ fn dispatch<'js>(ctx: &Ctx<'js>, event: &Function<'js>, value: rquickjs::Result<
     reporter.finish_callback(ctx, caught(ctx, called));
 }
 
-/// Clear the grid, call `draw`, and give the changed cells to the writer. While the output writes, the frame waits for
-/// the redraw at the end of the write.
-/// Draw a frame, unless the writer still writes the frame before. Gives whether it drew.
+/// Clear the grid, call `draw`, and give the changed cells to the writer, unless the writer still writes the frame
+/// before: then the frame waits for the redraw at the end of the write. Gives whether it drew.
 fn paint<'js>(ctx: &Ctx<'js>, display: &Display, draw: &Function<'js>, reporter: &Reporter, input: Duration) -> bool {
     if !display.start_frame() {
         return false;
@@ -821,7 +813,6 @@ pub(super) fn wrap(text: &str, width: Option<usize>, head: usize) -> Vec<i32> {
 }
 
 mod image;
-mod screen;
 mod tree;
 
 #[cfg(test)]

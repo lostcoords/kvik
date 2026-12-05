@@ -24,9 +24,9 @@ pub enum DisplayInput {
 /// What the JavaScript asks of the host.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DisplayRequest {
-    /// `term.quit(text)` ran. The host writes the text, when there is one, after it restores the terminal.
+    /// `Terminal.close(text)` ran. The host writes the text, when there is one, after it restores the terminal.
     Quit(Option<String>),
-    /// `term.suspend()` ran: give the terminal to the shell until the shell resumes the process.
+    /// `Terminal.suspend()` ran: give the terminal to the shell until the shell resumes the process.
     Suspend,
 }
 

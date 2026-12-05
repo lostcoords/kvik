@@ -8,6 +8,6 @@ check<Conforms<typeof Tui, typeof import("kvik:tui")>>();
 
 check<Equal<KeyEvent, Extract<TermEvent, { type: "key" }>>>();
 
-// @ts-expect-error A color names the base palette or is an index, `#rrggbb`, or `reset`.
+// @ts-expect-error A color is an index, `#rrggbb`, or `reset`.
 const color: Style = { fg: "red" };
 void color;

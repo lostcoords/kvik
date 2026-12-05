@@ -1,4 +1,4 @@
-//! The terminal of a runtime with [`Terminal::Auto`](crate::Terminal::Auto): the first `term.run` opens the terminal of
+//! The terminal of a runtime with [`Terminal::Auto`](crate::Terminal::Auto): `Terminal.open` opens the terminal of
 //! the process, and this module answers quit and suspend in place of a host. One runtime of the process holds the
 //! terminal at a time. [`restore`] gives it back on each way out: a quit, the end of the input, a panic, and SIGHUP,
 //! SIGINT, SIGQUIT, or SIGTERM here; an exit of the process through the host, which runs no drop.

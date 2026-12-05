@@ -34,8 +34,6 @@ use kvik_core::error::caught;
 use kvik_core::{Options, Runtime, ScriptError};
 use kvik_tui::{Display, DisplayInput, DisplayRequest, Tui};
 
-/// An output that keeps what the frames write, and wakes a waiter at each flush. A closed gate holds each write, as a
-/// slow terminal does, and a planned failure fails the next write.
 /// A new empty folder for the test `name`, below the temporary folder.
 fn folder(name: &str) -> PathBuf {
     let folder = std::env::temp_dir()
@@ -91,6 +89,8 @@ const NAMES: &str = "const names = (calls) => calls.map((call) => {
        try { call(); return 'none'; } catch (error) { return error.name; }
      }).join(' ');";
 
+/// An output that keeps what the frames write, and wakes a waiter at each flush. A closed gate holds each write, as a
+/// slow terminal does, and a planned failure fails the next write.
 #[derive(Clone, Default)]
 struct Output {
     bytes: Arc<Mutex<Vec<u8>>>,
@@ -689,7 +689,7 @@ async fn term_run_runs_once_and_draws_need_a_display() {
     )
     .await
     .unwrap();
-    assert_eq!(second, "TypeError");
+    assert_eq!(second, "Error");
 
     let without = run_without_display(
         "draws_need_a_display",
@@ -1378,7 +1378,7 @@ async fn render_draws_a_tree_and_gives_each_paint_element_its_rect() {
          await Terminal.open({
            onDraw: (screen) => screen.render(
              column([
-               text('title', { style: { fg: 'accent' } }),
+               text('title', { style: { fg: '#a8cfa0' } }),
                row([
                  box(text('in box'), { title: 'B', width: 10 }),
                  paint((part) => { rects.push(`${part.width}x${part.height}`); part.text(0, 0, 'drawn'); }, { grow: 1 }),

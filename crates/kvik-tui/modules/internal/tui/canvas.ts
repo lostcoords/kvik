@@ -18,7 +18,7 @@ export interface Screen {
     rows: number,
     clip: readonly [number, number, number, number],
   ) => void;
-  /** The cell style of a style or of a list of styles: a later style wins per field. See `Styles.cell`. */
+  /** The cell style of a style or of a list of styles: a later style wins per field. */
   readonly resolve: (style: CanvasStyle | undefined) => TermStyle;
 }
 

@@ -6,17 +6,8 @@
 
 import { type TermEvent, term } from "kvik:internal/term";
 import { createCanvas, type Screen } from "kvik:internal/tui/canvas";
-import { DEFAULT_THEME } from "kvik:internal/tui/default-theme";
 import { ImageBitmap, LiveImage } from "kvik:internal/tui/image";
-import {
-  termCreateImage,
-  termCreateLiveImage,
-  termDeleteImage,
-  termImage,
-  termImages,
-  termOpen,
-  termUpdateLiveImage,
-} from "kvik:internal/tui/native";
+import { termCreateImage, termCreateLiveImage, termImage, termImages, termOpen } from "kvik:internal/tui/native";
 import { Styles } from "kvik:internal/tui/styles";
 import type { Cursor, Size, TerminalOptions } from "kvik:tui";
 
@@ -50,12 +41,7 @@ export class Terminal implements Disposable {
   private constructor(key: typeof OPENING, options: TerminalOptions) {
     if (key !== OPENING) throw new TypeError("Illegal constructor: use Terminal.open");
     this.#options = options;
-    this.#styles = new Styles(
-      () => term.truecolor,
-      () => term.background,
-      DEFAULT_THEME,
-      () => term.requestFrame(),
-    );
+    this.#styles = new Styles(term.truecolor);
   }
 
   get size(): Size {
@@ -92,15 +78,12 @@ export class Terminal implements Disposable {
   }
 
   async createImageBitmap(bytes: Uint8Array): Promise<ImageBitmap> {
-    return new ImageBitmap(await termCreateImage(bytes), termDeleteImage);
+    const created = await termCreateImage(bytes);
+    return new ImageBitmap(created.id, created.width, created.height);
   }
 
   createLiveImage(): LiveImage {
-    return new LiveImage(termCreateLiveImage(), {
-      updateLiveImage: termUpdateLiveImage,
-      deleteImage: termDeleteImage,
-      requestFrame: () => term.requestFrame(),
-    });
+    return new LiveImage(termCreateLiveImage());
   }
 
   suspend(): void {
@@ -139,7 +122,6 @@ export class Terminal implements Disposable {
         options.onFocus?.(event.focused);
         return;
       case "background":
-        this.#styles.refresh();
         options.onBackground?.(event.background);
         return;
     }

@@ -2,7 +2,7 @@
  * `Markdown` of `kvik:tui`: Markdown to styled rows. A stream parses again only its last two blocks. Each closed block
  * keeps its rows for its newest width. A segment with a source maps back to the source. A layout segment, such as the
  * continuation indent of a list item, has none. A link keeps its brackets and its target.
- * The style groups are `markdown.*`. The theme of the terminal gives most of them a look.
+ * The style groups are `markdown.*`.
  */
 import { graphemes, measure } from "kvik:internal/tui/text";
 import type { MarkdownBlock, SourceMapping, TextRow } from "kvik:tui";

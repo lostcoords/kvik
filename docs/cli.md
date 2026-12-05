@@ -188,7 +188,7 @@ is the one of `node:process`, which Deno also gives.
 | `Runtime::import_main(path)` imports the entry, whose `import.meta.main` is `true` | The main module of a program, as `load_main_es_module` of `deno_core`. |
 | `kvik_process::set_args`, `set_exit_function`, and `exit_code` | The host gives `args`, ends the process at `exit` after its cleanup, and reads `exitCode` at the end. |
 | A module table that a host gives at start, from the payload of a compiled program | The loader then reads the program from memory, not from files. |
-| `kvik_tui::install(&runtime, Terminal)` with `Terminal::None`, `Terminal::Auto`, and `Terminal::Host(display)` | `Auto` opens the terminal at the first `term.run`. yuke gives `Host`. |
+| `kvik_tui::install(&runtime, Terminal)` with `Terminal::None`, `Terminal::Auto`, and `Terminal::Host(display)` | `Auto` opens the terminal at `Terminal.open`. yuke gives `Host`. |
 
 ## Sources
 
@@ -218,7 +218,7 @@ Each step is one commit, and `mise run check` passes after each one.
    timer keeps the runtime busy, a cleared interval does not, and a promise that never settles does not.
 2. The JavaScript API: `args`, `exit`, `exitCode`, the default export of `kvik:process`, and `import.meta.main`.
 3. The crate `kvik-cli` with `kvik run`, `--version`, and `--help`: the fault ends the program, and the exit codes.
-4. `Terminal::Auto` in `kvik-tui`: the terminal opens at the first `term.run` and closes at the end, a fault, an
+4. `Terminal::Auto` in `kvik-tui`: the terminal opens at `Terminal.open` and closes at the end, a fault, an
    `exit`, and a panic.
 5. `kvik compile`: the walk of the import graph, the payload, the stamp, the in-memory module table, and the
    signature on macOS.

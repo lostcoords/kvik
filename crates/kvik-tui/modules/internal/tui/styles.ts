@@ -1,135 +1,66 @@
 /**
- * The styles of a terminal: the style groups and the palettes of the default theme. A color can name the palette, which
- * follows the color depth and the background of the terminal.
+ * The cell styles of a terminal: style objects and the style groups of `Markdown`. Without 24-bit color, each
+ * `#rrggbb` becomes the nearest of the 256 colors.
  */
 import type { TermColor, TermStyle } from "kvik:internal/tui/native";
-import type { CanvasStyle, PaletteColor, Style } from "kvik:tui";
+import type { CanvasStyle, Style } from "kvik:tui";
 
-const COLORS = ["fg", "bg", "underlineColor"] as const;
-/** The field of the cell style for each color field: the native style names the underline color `ul`. */
-const CELL_FIELD = { fg: "fg", bg: "bg", underlineColor: "ul" } as const;
+/** The style groups of `Markdown`. */
+const GROUPS: Readonly<Record<string, Style>> = {
+  "markdown.strong": { bold: true },
+  "markdown.emphasis": { italic: true },
+  "markdown.strongEmphasis": { bold: true, italic: true },
+  "markdown.code": { dim: true },
+  "markdown.heading": { bold: true },
+  "markdown.quote": { dim: true },
+  "markdown.codeBlock": { dim: true },
+  "markdown.rule": { dim: true },
+  "markdown.listMark": { dim: true },
+  "markdown.tableBorder": { dim: true },
+  "markdown.linkText": { underline: true },
+  "markdown.link": { dim: true },
+};
+
 const FLAGS = ["bold", "dim", "italic", "reverse", "underline"] as const;
 const NO_STYLE: TermStyle = Object.freeze({});
 
-export type Palette = Readonly<Record<PaletteColor, TermColor>>;
-
-/** The theme of the terminal for each background: the palettes and the style groups. */
-export type DefaultTheme = {
-  readonly [K in "dark" | "light"]: {
-    readonly palette: Palette;
-    readonly palette256: Palette;
-    readonly groups: Readonly<Record<string, Style>>;
-  };
-};
-
-/** The palette and the groups for the color depth and the background now. */
-interface Look {
-  readonly truecolor: boolean;
-  readonly palette: Palette;
-  readonly groups: Readonly<Record<string, Style>>;
-}
-
 export class Styles {
-  readonly #truecolor: () => boolean;
-  readonly #background: () => "dark" | "light";
-  readonly #theme: DefaultTheme;
-  readonly #changed: () => void;
-  readonly #cache = new Map<string, TermStyle>();
+  readonly #truecolor: boolean;
   /** The cell of each group name and of no style, and of each style list or style object by identity. */
   readonly #cells = new Map<string | undefined, TermStyle>();
-  #objectCells = new WeakMap<object, TermStyle>();
-  /** The look of the cached styles. */
-  #look: Look | undefined;
+  readonly #objectCells = new WeakMap<object, TermStyle>();
 
-  /**
-   * `truecolor` and `background` give the state of the terminal, which picks the palette. The styles read them at the
-   * first use and at each `refresh`. `changed` asks for a frame after a refresh.
-   */
-  constructor(truecolor: () => boolean, background: () => "dark" | "light", theme: DefaultTheme, changed: () => void) {
+  constructor(truecolor: boolean) {
     this.#truecolor = truecolor;
-    this.#background = background;
-    this.#theme = theme;
-    this.#changed = changed;
   }
 
-  /** Read the color depth and the background of the terminal again, after one of them changed. */
-  refresh(): void {
-    this.#look = undefined;
-    this.#cache.clear();
-    this.#cells.clear();
-    this.#objectCells = new WeakMap();
-    this.#changed();
-  }
-
-  /** The look for the color depth and the background of the last read. */
-  #lookNow(): Look {
-    if (this.#look !== undefined) return this.#look;
-    const theme = this.#theme[this.#background()];
-    const truecolor = this.#truecolor();
-    this.#look = { truecolor, palette: truecolor ? theme.palette : theme.palette256, groups: theme.groups };
-    return this.#look;
-  }
-
-  /** The cell style of the group `group`, or of the style object `group`. An unknown group has no field. */
-  resolve(group: string | Style): TermStyle {
-    const look = this.#lookNow();
-    if (typeof group !== "string") return this.#cell(group, look, new Set());
-    let style = this.#cache.get(group);
-    if (style === undefined) {
-      style = this.#named(group, look, new Set());
-      this.#cache.set(group, style);
-    }
-    return style;
-  }
-
-  /**
-   * The cell style of a draw: each item of `style` in order, and a later item wins per field. Each missing `fg` or `bg`
-   * then takes its palette color, unless that color is `reset`.
-   */
+  /** The cell style of a draw: each item of `style` in order, and a later item wins per field. */
   cell(style: CanvasStyle | undefined): TermStyle {
     const known = typeof style === "object" ? this.#objectCells.get(style) : this.#cells.get(style);
     if (known !== undefined) return known;
-    const look = this.#lookNow();
-    let merged: TermStyle = NO_STYLE;
-    if (Array.isArray(style)) merged = Object.freeze(Object.assign({}, ...style.map((item) => this.resolve(item))));
-    else if (style !== undefined) merged = this.resolve(style as string | Style);
-    const fg = merged.fg === undefined ? look.palette.fg : "reset";
-    const bg = merged.bg === undefined ? look.palette.bg : "reset";
-    const shown = (color: TermColor): TermColor => (look.truecolor ? color : indexed(color));
-    const cell =
-      fg === "reset" && bg === "reset"
-        ? merged
-        : Object.freeze({
-            ...merged,
-            ...(fg === "reset" ? {} : { fg: shown(fg) }),
-            ...(bg === "reset" ? {} : { bg: shown(bg) }),
-          });
+    let cell = NO_STYLE;
+    if (Array.isArray(style)) cell = Object.freeze(Object.assign({}, ...style.map((item) => this.#cell(item))));
+    else if (style !== undefined) cell = this.#cell(style as string | Style);
     if (typeof style === "object") this.#objectCells.set(style, cell);
     else this.#cells.set(style, cell);
     return cell;
   }
 
-  #named(name: string, look: Look, seen: Set<string>): TermStyle {
-    if (seen.has(name)) return {};
-    seen.add(name);
-    return this.#cell((Object.hasOwn(look.groups, name) ? look.groups[name] : undefined) ?? {}, look, seen);
+  /** The cell style of the group `style`, or of the style object `style`. An unknown group has no field. */
+  #cell(style: string | Style): TermStyle {
+    const source = typeof style === "string" ? (Object.hasOwn(GROUPS, style) ? GROUPS[style] : undefined) : style;
+    const cell: { -readonly [K in keyof TermStyle]: TermStyle[K] } = {};
+    if (source?.fg !== undefined) cell.fg = this.#color(source.fg);
+    if (source?.bg !== undefined) cell.bg = this.#color(source.bg);
+    if (source?.underlineColor !== undefined) cell.ul = this.#color(source.underlineColor);
+    for (const field of FLAGS) {
+      if (source?.[field] !== undefined) cell[field] = source[field];
+    }
+    return Object.freeze(cell);
   }
 
-  /** The cell style of `style`: its inherited group first, then its own fields, with each color from the palette. */
-  #cell(style: Style, look: Look, seen: Set<string>): TermStyle {
-    const cell: Record<string, unknown> =
-      style.inherits === undefined ? {} : { ...this.#named(style.inherits, look, seen) };
-    for (const field of COLORS) {
-      const color = style[field];
-      if (color === undefined) continue;
-      const value = isPaletteColor(color, this.#theme.dark.palette) ? look.palette[color] : color;
-      cell[CELL_FIELD[field]] = look.truecolor ? value : indexed(value);
-    }
-    for (const field of FLAGS) {
-      const flag = style[field];
-      if (flag !== undefined) cell[field] = flag;
-    }
-    return Object.freeze(cell) as TermStyle;
+  #color(color: TermColor): TermColor {
+    return this.#truecolor ? color : indexed(color);
   }
 }
 
@@ -150,8 +81,4 @@ function indexed(color: TermColor): TermColor {
   const level = 8 + 10 * gray;
   const cube = distance(steps.map((step) => CUBE[step] as number));
   return cube <= distance([level, level, level]) ? 16 + 36 * red + 6 * green + blue : 232 + gray;
-}
-
-function isPaletteColor(value: unknown, palette: Palette): value is PaletteColor {
-  return typeof value === "string" && Object.hasOwn(palette, value);
 }
