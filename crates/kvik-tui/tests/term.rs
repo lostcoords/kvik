@@ -730,7 +730,7 @@ async fn styles_take_indices_hex_colors_and_reset() {
                () => term.text(0, 0, 'a', {{ fg: 256 }}, 0, 9), () => term.text(0, 0, 'a', {{ fg: '#12345' }}, 0, 9),
                () => term.text(0, 0, 'a', {{ fg: '#12+456' }}, 0, 9), () => term.text(0, 0, 'a', {{ fg: 'red' }}, 0, 9),
                () => term.text(0, 0, 'a', {{ bold: 1 }}, 0, 9),
-               () => term.text(0, 0, 'a', {{ fg: 3, bg: '#102030', ul: 9, bold: true }}, 0, 9),
+               () => term.text(0, 0, 'a', {{ fg: 3, bg: '#102030', underlineColor: 9, bold: true }}, 0, 9),
                () => term.text(0, 0, 'a', {{ bg: 'reset' }}, 0, 9), () => term.text(0, 0, 'a', null, 0, 9),
              ]);"
         ),
@@ -1450,6 +1450,48 @@ async fn render_gives_equal_styles_one_cell_and_different_styles_their_own() {
     assert!(
         !style_of("plain").contains("255;0;0") && !style_of("plain").contains("0;255;0"),
         "{text:?}"
+    );
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_later_style_of_a_list_wins_per_field_and_a_hex_color_shows_in_256_colors_without_truecolor() {
+    let folder = folder("a_later_style_of_a_list_wins_per_field");
+    let output = Output::default();
+    let colors256 = Capabilities {
+        truecolor: false,
+        ..TRUECOLOR
+    };
+    let (display, _requests) =
+        Display::new(Size { columns: 12, rows: 3 }, Box::new(output.clone()), colors256).unwrap();
+    let (faults, _reports) = mpsc::unbounded_channel();
+    let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), faults).await;
+    evaluate::<()>(
+        &runtime,
+        "const { Terminal } = await import('kvik:tui');
+         globalThis.thrown = '';
+         await Terminal.open({
+           onDraw: (screen) => {
+             screen.text(0, 0, 'a', [{ fg: '#ff0000', bold: true }, { bold: false }]);
+             screen.text(0, 1, 'b', [{ fg: 3, italic: true }, { fg: 'reset' }]);
+             try { screen.text(0, 2, 'c', 'markdown.strong'); } catch (error) { thrown = error.name; }
+           },
+         });",
+    )
+    .await
+    .unwrap();
+    tui.show();
+    kvik_core::wait_for_settled().await;
+
+    let text = output.text(&display);
+    let style_of = |word: &str| {
+        let at = text.find(word).unwrap();
+        text[text[..at].rfind("\x1b[").unwrap()..at].to_owned()
+    };
+    assert_eq!(style_of("a"), "\x1b[0;38;5;196m");
+    assert_eq!(style_of("b"), "\x1b[0;3m");
+    assert_eq!(
+        evaluate::<String>(&runtime, "return thrown;").await.unwrap(),
+        "TypeError"
     );
 }
 

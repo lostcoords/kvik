@@ -22,7 +22,6 @@ import {
   termTitle,
   termTruecolor,
 } from "kvik:internal/tui/native";
-import { Styles } from "kvik:internal/tui/styles";
 import type { Cursor, KeyEvent, MouseEvent, PasteEvent, Size, TerminalOptions } from "kvik:tui";
 
 /** An event of the frame loop. */
@@ -39,7 +38,6 @@ const OPENING = Symbol("opening");
 
 export class Terminal implements Disposable {
   readonly #options: TerminalOptions;
-  readonly #styles: Styles;
   #title = "";
   #closed = false;
   /** The cursor of the next frames, or `null` for no cursor. */
@@ -64,7 +62,6 @@ export class Terminal implements Disposable {
   private constructor(key: typeof OPENING, options: TerminalOptions) {
     if (key !== OPENING) throw new TypeError("Illegal constructor: use Terminal.open");
     this.#options = options;
-    this.#styles = new Styles(termTruecolor());
   }
 
   get size(): Size {
@@ -155,6 +152,6 @@ export class Terminal implements Disposable {
     const size = termSize();
     const area = { column: 0, row: 0, width: size[0], height: size[1] };
     termCursor(this.cursor ?? undefined);
-    this.#options.onDraw?.(createCanvas(this.#styles, area, area));
+    this.#options.onDraw?.(createCanvas(area, area));
   }
 }

@@ -1,22 +1,6 @@
 declare module "kvik:internal/tui/native" {
   import type { CanvasStyle, Cursor } from "kvik:tui";
 
-  /** A color of the terminal grid: a palette index from 0 to 255, `#` and six hex digits, or `reset`. */
-  export type TermColor = number | `#${string}` | "reset";
-
-  /** A style of the terminal grid. */
-  export interface TermStyle {
-    readonly fg?: TermColor;
-    readonly bg?: TermColor;
-    /** The underline color. It does not turn the underline on. */
-    readonly ul?: TermColor;
-    readonly bold?: boolean;
-    readonly dim?: boolean;
-    readonly italic?: boolean;
-    readonly reverse?: boolean;
-    readonly underline?: boolean;
-  }
-
   /**
    * Start the frame loop with `event` and `draw`. A key event has the shape of `KeyEvent`, and a mouse event the shape of
    * `MouseEvent`. A second call throws. Without a display, it and the grid calls throw.
@@ -27,9 +11,8 @@ declare module "kvik:internal/tui/native" {
   export function termRequestFrame(delay: number): void;
 
   /**
-   * Lay out the element tree `tree` in the rect from (`column`, `row`) of `width` × `height` cells, and draw it.
-   * `resolve` gives the cell style of a style with `over` on top; Rust calls it once for each different pair. Gives the
-   * draw function and the rect of each paint element, in the order of the tree.
+   * Lay out the element tree `tree` in the rect from (`column`, `row`) of `width` × `height` cells, and draw it. Gives
+   * the draw function and the rect of each paint element, in the order of the tree.
    */
   export function termDrawTree(
     tree: object,
@@ -37,7 +20,6 @@ declare module "kvik:internal/tui/native" {
     row: number,
     width: number,
     height: number,
-    resolve: (style: CanvasStyle | undefined, over: CanvasStyle | undefined) => TermStyle,
   ): {
     draw: (canvas: import("kvik:tui").Canvas) => void;
     column: number;
@@ -52,8 +34,11 @@ declare module "kvik:internal/tui/native" {
    */
   export function termOpen(): Promise<void>;
 
-  /** Blank a rectangle of the next frame with `style`. */
-  export function termFill(x: number, y: number, width: number, height: number, style: TermStyle | undefined): void;
+  /**
+   * Blank a rectangle of the next frame with `style`. Without 24-bit color, each `#rrggbb` of a style shows as the
+   * nearest of the 256 colors.
+   */
+  export function termFill(x: number, y: number, width: number, height: number, style: CanvasStyle | undefined): void;
 
   /**
    * Write `text`, a well-formed string, on the row `y` of the next frame from the column `x`. The cell can lie outside
@@ -64,7 +49,7 @@ declare module "kvik:internal/tui/native" {
     x: number,
     y: number,
     text: string,
-    style: TermStyle | undefined,
+    style: CanvasStyle | undefined,
     left: number,
     right: number,
   ): number;

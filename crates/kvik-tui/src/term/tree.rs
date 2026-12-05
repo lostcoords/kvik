@@ -1,16 +1,15 @@
 //! The element tree of `kvik:tui`: at each frame the JavaScript gives a tree of `column`, `row`, `text`, `box`,
 //! `spacer`, and `paint`, and Rust lays it out and draws it in one call. A `paint` element draws itself: Rust gives back
-//! its rect, and the JavaScript calls its draw function after the call. Rust resolves each style through a function of
-//! the JavaScript once for each different style in a call.
+//! its rect, and the JavaScript calls its draw function after the call.
 
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use kvik_term::{Cursor, CursorShape, Screen, Style, graphemes};
 use rquickjs::{Array, Ctx, Exception, Function, Object, Value};
 
-use super::{Frames, style_of};
+use super::Frames;
+use super::style::Patch;
 use crate::display::Display;
 
 /// A size on one axis: cells, or a percent of the length of the parent.
@@ -122,8 +121,8 @@ struct Drawn {
 }
 
 /// The draws of a tree in the order of the tree, so a later layer covers an earlier one. A list, an input, and an image
-/// wait as they are until the draw: a list and an input need the styles of the JavaScript, and an image takes the grid
-/// itself.
+/// wait as they are until the draw: a list and an input read their state from the JavaScript, and an image takes the
+/// grid itself.
 #[derive(Default)]
 struct Recorder {
     ops: Vec<Op>,
@@ -315,41 +314,11 @@ pub(super) struct Area {
     pub(super) height: u16,
 }
 
-/// A style of the JavaScript as a key of the cache of resolved styles. Two keys are equal when the two styles are equal.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum StyleKey {
-    None,
-    Name(String),
-    Fields(Vec<FieldKey>),
-}
-
-/// The value of one field of a style object.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum FieldKey {
-    Missing,
-    Number(u64),
-    Text(String),
-    Flag(bool),
-}
-
-/// The fields of a style that change its cell.
-const STYLE_FIELDS: [&str; 9] = [
-    "fg",
-    "bg",
-    "underlineColor",
-    "bold",
-    "dim",
-    "italic",
-    "reverse",
-    "underline",
-    "inherits",
-];
-
-/// Reads the element tree of one call, and resolves each different style once.
+/// Reads the element tree of one call.
 struct Reader<'js> {
     ctx: Ctx<'js>,
-    resolve: Function<'js>,
-    resolved: HashMap<(StyleKey, StyleKey), Style>,
+    /// The terminal draws 24-bit color.
+    truecolor: bool,
     draws: Vec<Value<'js>>,
     lists: Vec<ListSource<'js>>,
     inputs: Vec<InputSource<'js>>,
@@ -358,50 +327,12 @@ struct Reader<'js> {
 }
 
 impl<'js> Reader<'js> {
-    /// The key of `style`, or `None` for a style that the cache does not take, such as a list of styles.
-    fn key(style: &Value<'js>) -> rquickjs::Result<Option<StyleKey>> {
-        if style.is_undefined() || style.is_null() {
-            return Ok(Some(StyleKey::None));
-        }
-        if let Some(name) = style.as_string() {
-            return Ok(Some(StyleKey::Name(name.to_string()?)));
-        }
-        let Some(object) = style.as_object().filter(|object| !object.is_array()) else {
-            return Ok(None);
-        };
-        let mut fields = Vec::with_capacity(STYLE_FIELDS.len());
-        for name in STYLE_FIELDS {
-            let value: Value<'js> = object.get(name)?;
-            fields.push(if let Some(number) = value.as_number() {
-                FieldKey::Number(number.to_bits())
-            } else if let Some(text) = value.as_string() {
-                FieldKey::Text(text.to_string()?)
-            } else if let Some(flag) = value.as_bool() {
-                FieldKey::Flag(flag)
-            } else if value.is_undefined() {
-                FieldKey::Missing
-            } else {
-                return Ok(None);
-            });
-        }
-        Ok(Some(StyleKey::Fields(fields)))
-    }
-
-    /// The cell style of `style`, with `over` on top, in the theme of the JavaScript.
-    fn style(&mut self, style: Value<'js>, over: Value<'js>) -> rquickjs::Result<Style> {
-        let key = match (Self::key(&style)?, Self::key(&over)?) {
-            (Some(style), Some(over)) => Some((style, over)),
-            _ => None,
-        };
-        if let Some(cell) = key.as_ref().and_then(|key| self.resolved.get(key)) {
-            return Ok(*cell);
-        }
-        let cell: Value<'js> = self.resolve.call((style, over))?;
-        let cell = style_of(&self.ctx, Some(cell))?;
-        if let Some(key) = key {
-            self.resolved.insert(key, cell);
-        }
-        Ok(cell)
+    /// The cell style of `style`, with `over` on top.
+    fn style(&self, style: &Value<'js>, over: &Value<'js>) -> rquickjs::Result<Style> {
+        let mut patch = Patch::default();
+        patch.add(&self.ctx, style)?;
+        patch.add(&self.ctx, over)?;
+        Ok(patch.style(self.truecolor))
     }
 
     /// The shown rows of the list `index` in `area`, each with its rect, its text, its style, and whether it is the
@@ -434,7 +365,7 @@ impl<'js> Reader<'js> {
             };
             let base = if own.is_undefined() { style.clone() } else { own };
             let chosen = Some(offset + row) == selected;
-            let cell = self.style(base, if chosen { selected_style.clone() } else { none.clone() })?;
+            let cell = self.style(&base, if chosen { &selected_style } else { &none })?;
             let part = Area {
                 row: area.row + count(row),
                 height: 1,
@@ -467,8 +398,8 @@ impl<'js> Reader<'js> {
         let backward = state.get::<_, Option<String>>("selectionDirection")?.as_deref() == Some("backward");
         let caret = if backward { from } else { to };
         let none = Value::new_undefined(self.ctx.clone());
-        let cell = self.style(style.clone(), none.clone())?;
-        let selection = self.style(style, selection_style)?;
+        let cell = self.style(&style, &none)?;
+        let selection = self.style(&style, &selection_style)?;
         let glyphs = glyphs(&value, password);
         let rows: Vec<(usize, usize)> = if multiline {
             area_rows(&value, area.width)
@@ -496,7 +427,7 @@ impl<'js> Reader<'js> {
         if value.is_empty()
             && let Some(placeholder) = placeholder
         {
-            let style = self.style(placeholder_style, none)?;
+            let style = self.style(&placeholder_style, &none)?;
             row_ops(
                 ops,
                 Area { height: 1, ..area },
@@ -605,7 +536,7 @@ impl<'js> Reader<'js> {
                     Some("right") => Align::Right,
                     _ => Align::Left,
                 },
-                style: self.style(object.get("style")?, none())?,
+                style: self.style(&object.get("style")?, &none())?,
                 sizing,
             },
             "column" | "row" => {
@@ -671,8 +602,8 @@ impl<'js> Reader<'js> {
                         None
                     },
                     padding: cells(object.get("padding")?).unwrap_or(0),
-                    title_style: self.style(style.clone(), object.get("titleStyle")?)?,
-                    style: self.style(style, none())?,
+                    title_style: self.style(&style, &object.get("titleStyle")?)?,
+                    style: self.style(&style, &none())?,
                     sizing,
                 }
             }
@@ -1155,14 +1086,12 @@ fn draw_frame(
     }
 }
 
-/// Read the element `tree`, then lay it out in `area` of the grid of `display` and draw it. The styles resolve before
-/// the draw takes the grid, because `resolve` reads the display. Gives the draw function and the area of each paint
-/// element, in the order of the tree.
+/// Read the element `tree`, then lay it out in `area` of the grid of `display` and draw it. Gives the draw function and
+/// the area of each paint element, in the order of the tree.
 fn draw<'js>(
     ctx: &Ctx<'js>,
     display: &Arc<Display>,
     tree: Value<'js>,
-    resolve: Function<'js>,
     area: Area,
 ) -> rquickjs::Result<Vec<(Value<'js>, Area)>> {
     let cell = display.frame().cell_pixels.map_or((1, 2), |pixels| {
@@ -1170,8 +1099,7 @@ fn draw<'js>(
     });
     let mut reader = Reader {
         ctx: ctx.clone(),
-        resolve,
-        resolved: HashMap::new(),
+        truecolor: display.truecolor,
         draws: Vec::new(),
         lists: Vec::new(),
         inputs: Vec::new(),
@@ -1233,8 +1161,7 @@ pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>
                   column: f64,
                   row: f64,
                   width: f64,
-                  height: f64,
-                  resolve: Function<'js>|
+                  height: f64|
                   -> rquickjs::Result<_> {
                 let display = held.display(&ctx)?;
                 let area = Area {
@@ -1243,7 +1170,7 @@ pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>
                     width: super::cell(width).unwrap_or(0),
                     height: super::cell(height).unwrap_or(0),
                 };
-                let canvases = draw(&ctx, &display, tree, resolve, area)?;
+                let canvases = draw(&ctx, &display, tree, area)?;
                 let list = Array::new(ctx.clone())?;
                 for (index, (draw, area)) in canvases.into_iter().enumerate() {
                     let entry = Object::new(ctx.clone())?;

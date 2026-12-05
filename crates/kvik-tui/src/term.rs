@@ -9,11 +9,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use kvik_term::{
-    Attributes, BACKGROUND_QUERY, Button, Code, Color, Cursor, CursorShape, Direction, Event, Modifiers, MouseKind,
-    Rgb, Screen, Style, graphemes,
+    BACKGROUND_QUERY, Button, Code, Cursor, CursorShape, Direction, Event, Modifiers, MouseKind, Screen, Style,
+    graphemes,
 };
 use rquickjs::function::Opt;
-use rquickjs::{Coerced, Ctx, Function, Object, Persistent, Promise, TypedArray, Value};
+use rquickjs::{Ctx, Function, Object, Persistent, Promise, TypedArray, Value};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
@@ -120,15 +120,9 @@ fn add_drawing<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -
         "termFill",
         Function::new(
             ctx.clone(),
-            move |ctx: Ctx<'js>,
-                  x: f64,
-                  y: f64,
-                  width: f64,
-                  height: f64,
-                  style: Opt<Value<'js>>|
-                  -> rquickjs::Result<_> {
-                let style = style_of(&ctx, style.0)?;
+            move |ctx: Ctx<'js>, x: f64, y: f64, width: f64, height: f64, style: Value<'js>| -> rquickjs::Result<_> {
                 let display = held.display(&ctx)?;
+                let style = style::read(&ctx, &style, display.truecolor)?;
                 if let (Some(x), Some(y), Some(width), Some(height)) = (cell(x), cell(y), cell(width), cell(height)) {
                     display.frame().screen.fill(x, y, width, height, style);
                 }
@@ -146,12 +140,12 @@ fn add_drawing<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -
                   x: f64,
                   y: f64,
                   text: String,
-                  style: Opt<Value<'js>>,
+                  style: Value<'js>,
                   left: f64,
                   right: f64|
                   -> rquickjs::Result<_> {
-                let style = style_of(&ctx, style.0)?;
                 let display = held.display(&ctx)?;
+                let style = style::read(&ctx, &style, display.truecolor)?;
                 Ok(write_text(&mut display.frame().screen, x, y, &text, style, left, right))
             },
         )?,
@@ -661,74 +655,6 @@ fn cursor_of(value: Option<Value<'_>>) -> rquickjs::Result<Option<Cursor>> {
     })
 }
 
-/// The style of a `term` call: `fg`, `bg`, `ul`, `bold`, `dim`, `italic`, `reverse`, and `underline`. A value that is
-/// no object gives the default style, and a flag is on when its value is truthy.
-fn style_of<'js>(ctx: &Ctx<'js>, value: Option<Value<'js>>) -> rquickjs::Result<Style> {
-    let Some(object) = value.and_then(Value::into_object) else {
-        return Ok(Style::default());
-    };
-    let mut attributes = Attributes::NONE;
-    for (name, attribute) in [
-        ("bold", Attributes::BOLD),
-        ("dim", Attributes::DIM),
-        ("italic", Attributes::ITALIC),
-        ("underline", Attributes::UNDERLINE),
-        ("reverse", Attributes::REVERSE),
-    ] {
-        if object.get::<_, Coerced<bool>>(name)?.0 {
-            attributes |= attribute;
-        }
-    }
-    Ok(Style {
-        fg: color_of(ctx, &object.get("fg")?)?,
-        bg: color_of(ctx, &object.get("bg")?)?,
-        underline_color: color_of(ctx, &object.get("ul")?)?,
-        attributes,
-    })
-}
-
-/// A color: a palette index from 0 to 255, `#rrggbb`, or `reset`.
-fn color_of<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<Color> {
-    if value.is_undefined() {
-        return Ok(Color::Default);
-    }
-    if let Some(index) = value
-        .as_number()
-        .filter(|number| number.fract() == 0.0)
-        .and_then(whole)
-        .and_then(|number| u8::try_from(number).ok())
-    {
-        return Ok(Color::Index(index));
-    }
-    if let Some(text) = value.as_string() {
-        let text = text.to_string()?;
-        if text == "reset" {
-            return Ok(Color::Default);
-        }
-        if let Some(rgb) = hex(&text) {
-            return Ok(Color::Rgb(rgb));
-        }
-    }
-    Err(throw(
-        ctx,
-        ErrorClass::TypeError,
-        "a color is an index from 0 to 255, #rrggbb, or reset",
-    ))
-}
-
-fn hex(text: &str) -> Option<Rgb> {
-    let digits = text
-        .strip_prefix('#')
-        // External: `from_str_radix` takes a sign too.
-        .filter(|digits| digits.len() == 6 && digits.bytes().all(|byte| byte.is_ascii_hexdigit()))?;
-    let channel = |at: usize| u8::from_str_radix(&digits[at..at + 2], 16).ok();
-    Some(Rgb {
-        red: channel(0)?,
-        green: channel(2)?,
-        blue: channel(4)?,
-    })
-}
-
 /// Write `text` from the cell (`x`, `y`) of `screen`, clipped to the columns from `left` to before `right`, and give
 /// the column after the whole text. The cell can lie outside the grid.
 pub(super) fn write_text(screen: &mut Screen, x: f64, y: f64, text: &str, style: Style, left: f64, right: f64) -> f64 {
@@ -813,6 +739,7 @@ pub(super) fn wrap(text: &str, width: Option<usize>, head: usize) -> Vec<i32> {
 }
 
 mod image;
+mod style;
 mod tree;
 
 #[cfg(test)]

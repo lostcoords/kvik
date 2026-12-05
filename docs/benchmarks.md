@@ -204,6 +204,29 @@ frames each, no errors. `widgets` and `list-1k` did not change, and they stay th
   `canvas` draw p50 1.859 → 1.616 ms, `markdown` 0.445 → 0.380 ms (9 runs, alternating, load average 17), and the
   rest the same within the noise.
 
+### Styles read in Rust (KVIK-30, 2026-12-05)
+
+Rust reads each style of a draw itself, with no callback into the JavaScript and no cache: a `Style`, or a list of
+them. Before: c0947768. Load average 4 to 8, 7 runs, alternating, 300 frames each, no errors.
+
+| Scenario | Build | draw p50 ms | draw p95 ms | latency p95 ms | bytes p50 |
+| --- | --- | --- | --- | --- | --- |
+| canvas | before | 1.554 (1.490–1.606) | 1.812 (1.531–1.889) | 2.030 (1.718–2.108) | 52,741 |
+| canvas | after | 1.435 (1.419–1.572) | 1.742 (1.621–2.216) | 1.980 (1.895–2.489) | 52,741 |
+| list | before | 0.807 (0.805–0.845) | 0.851 (0.824–0.947) | 0.912 (0.881–1.012) | 9,308 |
+| list | after | 0.806 (0.803–0.854) | 0.849 (0.827–0.962) | 0.916 (0.888–1.032) | 9,308 |
+| markdown | before | 0.143 (0.142–0.151) | 0.156 (0.154–0.170) | 0.201 (0.198–0.219) | 3,900 |
+| markdown | after | 0.138 (0.137–0.151) | 0.153 (0.149–0.207) | 0.198 (0.191–0.261) | 3,900 |
+| editor | before | 0.024 (0.021–0.025) | 0.030 (0.029–0.032) | 0.062 (0.059–0.069) | 38 |
+| editor | after | 0.023 (0.022–0.023) | 0.029 (0.028–0.034) | 0.061 (0.060–0.106) | 38 |
+| widgets | before | 0.279 (0.269–0.292) | 0.307 (0.281–0.709) | 0.374 (0.341–0.889) | 7,262 |
+| widgets | after | 0.276 (0.265–0.288) | 0.305 (0.277–0.644) | 0.372 (0.337–0.787) | 7,262 |
+| list-1k | before | 0.043 (0.043–0.043) | 0.046 (0.044–0.055) | 0.086 (0.083–0.098) | 2,076 |
+| list-1k | after | 0.040 (0.039–0.041) | 0.042 (0.042–0.079) | 0.083 (0.080–0.171) | 2,076 |
+
+Reading a style object field by field costs no more than the caches did: `canvas`, one style for each word, is 8%
+faster; the rest is the same.
+
 ## The start of `kvik run`
 
 A release build of `kvik-cli` (7.9 MB), a warm strip cache, 20 runs each, from a Python loop that checks the exit

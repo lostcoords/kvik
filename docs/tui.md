@@ -139,7 +139,7 @@ once: it takes the view tree and the plugin model from the history of kvik into 
    are `width` and `height` (cells or `"50%"`), `grow`, `gap`, `padding`, `align`; a box has `title` and
    `borderStyle` (`single`, `double`, `rounded`, `heavy`). The names are the words of CSS flexbox and of OpenTUI, not
    of Swift. `Layout`, `Block`, and `Paragraph` leave the public API.
-   Rust resolves the styles while it reads the tree, once for each different style in a render.
+   Rust reads the styles while it reads the tree.
 6. Done: `image(bitmap, options)`: an element that draws an `ImageBitmap` (kitty images, else half-blocks), and
    takes the rows of its aspect at its width, as `tui.imageRows` gives them. `Terminal.createImageBitmap` makes one.
    A width or a height of a child counts on both axes now, in a stack and in a box, as in CSS.
@@ -159,7 +159,9 @@ once: it takes the view tree and the plugin model from the history of kvik into 
    Next: `table`, `tabs`, `progress`, `spinner`, `markdown`, the toast, the status bar, and the key bindings with their help. Later: an `id` on an element, and
    `render` gives the rect of each id, for the mouse.
 9. Done: kvik drops the view tree and the plugin model (KVIK-13). `Terminal` gains `createLiveImage`. The benchmark
-   scenarios that used `run()` draw on a `Terminal` now (`docs/benchmarks.md`).
+   scenarios that used `run()` draw on a `Terminal` now (`docs/benchmarks.md`). Rust reads each style itself (KVIK-30):
+   a `Style` or a list of them, with `#rrggbb` as the nearest of the 256 colors without truecolor. No style group names
+   and no palette names: `Markdown` gives `Style` objects.
 10. yuke: one change to the new kvik.
 
 Each step keeps the benchmark numbers or explains a change.
@@ -177,7 +179,7 @@ links) and `/tmp/tui-audit/report.md` (each part of today's `kvik:tui`, and its 
 | --- | --- | --- |
 | Open, events, close, size, colors, suspend | `run()`, `kvik:internal/term` | `Terminal.open({ onKey, onMouse, onPaste, onResize, onFocus, onBackground, onDraw })`, as decided. |
 | Drawing | `Canvas`: `text`, `fill`, `drawImage`, `region`, `cursor` | Keep. A `Rect` (`{ column, row, width, height }`) for each area, as ratatui's `Rect`. |
-| Styles | `Style`, `Color`, palette names | Keep `Style` and `Color` here. Themes go to layer 2. |
+| Styles | `Style`, `Color`, palette names | Kept `Style` and `Color`; Rust reads them. No palette names and no themes (KVIK-30). |
 | Images | `createImageBitmap`, `createLiveImage`, `imageRows` | Keep: the terminal draws them. |
 | Clipboard, title | `clipboard`, `setTitle` | Keep, on the terminal. |
 | Test frames | `Frame`, `ScreenCell` | Keep, for tests of a program. |

@@ -2,10 +2,9 @@
  * `Markdown` of `kvik:tui`: Markdown to styled rows. A stream parses again only its last two blocks. Each closed block
  * keeps its rows for its newest width. A segment with a source maps back to the source. A layout segment, such as the
  * continuation indent of a list item, has none. A link keeps its brackets and its target.
- * The style groups are `markdown.*`.
  */
 import { graphemes, measure } from "kvik:internal/tui/text";
-import type { MarkdownBlock, SourceMapping, TextRow } from "kvik:tui";
+import type { MarkdownBlock, SourceMapping, Style, TextRow } from "kvik:tui";
 
 /** Printable ASCII: each character is one cell and one grapheme. */
 const ASCII = /^[\x20-\x7e]*$/;
@@ -15,10 +14,10 @@ function widthOf(text: string): number {
   return ASCII.test(text) ? text.length : measure(text);
 }
 
-/** A segment before the renderer returns it, with a style group name. */
+/** A segment before the renderer returns it. */
 interface Part {
   text: string;
-  style: string;
+  style: Style;
   source?: SourceMapping;
   link?: string;
   copy?: false;
@@ -31,24 +30,24 @@ interface Row {
   width?: number;
 }
 
-/** The style groups of the rendered text. */
+/** The styles of the rendered text. Each one is its own object, so two parts join only when they share a style. */
 const STYLE = {
-  text: "markdown.text",
-  strong: "markdown.strong",
-  emphasis: "markdown.emphasis",
-  strongEmphasis: "markdown.strongEmphasis",
-  code: "markdown.code",
-  heading: "markdown.heading",
-  quote: "markdown.quote",
-  codeBlock: "markdown.codeBlock",
-  rule: "markdown.rule",
-  listMark: "markdown.listMark",
-  tableBorder: "markdown.tableBorder",
+  text: Object.freeze({}),
+  strong: Object.freeze({ bold: true }),
+  emphasis: Object.freeze({ italic: true }),
+  strongEmphasis: Object.freeze({ bold: true, italic: true }),
+  code: Object.freeze({ dim: true }),
+  heading: Object.freeze({ bold: true }),
+  quote: Object.freeze({ dim: true }),
+  codeBlock: Object.freeze({ dim: true }),
+  rule: Object.freeze({ dim: true }),
+  listMark: Object.freeze({ dim: true }),
+  tableBorder: Object.freeze({ dim: true }),
   /** The label of a link. */
-  linkText: "markdown.linkText",
+  linkText: Object.freeze({ underline: true }),
   /** The brackets and the target of a link. */
-  link: "markdown.link",
-} as const;
+  link: Object.freeze({ dim: true }),
+} satisfies Record<string, Style>;
 
 /** A contiguous source range of inline text: the inline index `at` maps to the source offset `sourceOffset`. */
 interface SourceRun {
@@ -416,8 +415,8 @@ const ESCAPABLE = "\\`*{}[]()#+-.!_<>~|";
 /** The characters that start an inline rule. Each is ASCII. */
 const INLINE_MARKER = /[\\`[*_<]/g;
 
-/** The emphasis group for a bold and an italic depth. */
-function emphasisStyle(bold: boolean, italic: boolean): string | undefined {
+/** The emphasis style for a bold and an italic depth. */
+function emphasisStyle(bold: boolean, italic: boolean): Style | undefined {
   if (bold && italic) return STYLE.strongEmphasis;
   if (bold) return STYLE.strong;
   if (italic) return STYLE.emphasis;
@@ -427,7 +426,7 @@ function emphasisStyle(bold: boolean, italic: boolean): string | undefined {
 /** A piece of inline text with the UTF-16 range `at`, `len` of its source. */
 interface Piece {
   text: string;
-  style: string;
+  style: Style;
   at: number;
   len: number;
   link?: string;
@@ -435,7 +434,7 @@ interface Piece {
 
 type InlineNode =
   | { kind: "text"; text: string; at: number; len: number; link?: string }
-  | { kind: "styled"; text: string; style: string; at: number; len: number; link?: string }
+  | { kind: "styled"; text: string; style: Style; at: number; len: number; link?: string }
   | Delimiter;
 
 interface Delimiter {
@@ -526,7 +525,7 @@ function scanLink(text: string, open: number): { close: number; end: number } | 
  * The styled pieces of the inline text `text`. Code spans and links resolve first, then a delimiter stack folds the
  * emphasis. A link keeps its brackets and its target as `link` pieces, and its label shows its own inline markup.
  */
-function parseInline(text: string, baseStyle: string = STYLE.text): Piece[] {
+function parseInline(text: string, baseStyle: Style = STYLE.text): Piece[] {
   const span = (from: number, to: number): { at: number; len: number } => ({ at: from, len: to - from });
   const nodes: InlineNode[] = [];
   const delimiters: number[] = [];
@@ -655,11 +654,11 @@ function foldEmphasis(nodes: readonly InlineNode[], delimiters: readonly number[
 }
 
 /** The pieces of the folded nodes. Two pieces join only while their source stays contiguous. */
-function flattenInline(nodes: readonly InlineNode[], baseStyle: string): Piece[] {
+function flattenInline(nodes: readonly InlineNode[], baseStyle: Style): Piece[] {
   const out: Piece[] = [];
   let bold = 0;
   let italic = 0;
-  const emit = (text: string, style: string, at: number, len: number, link: string | undefined): void => {
+  const emit = (text: string, style: Style, at: number, len: number, link: string | undefined): void => {
     if (text === "") return;
     const last = out.at(-1);
     const joins =
@@ -763,7 +762,7 @@ function appendPart(parts: Part[], part: Part): void {
 interface WrapOptions {
   firstPrefix?: Part;
   restPrefix?: Part;
-  emptyStyle?: string;
+  emptyStyle?: Style;
 }
 
 /** Printable ASCII with blanks: each character that is no blank is one cell. */
@@ -991,7 +990,7 @@ function columnWidths(cells: readonly Part[][][], available: number): number[] {
   return widths;
 }
 
-function plainRow(text: string, style: string = STYLE.text): Row {
+function plainRow(text: string, style: Style = STYLE.text): Row {
   return { segments: [{ text, style }], join: "\n" };
 }
 
@@ -1004,7 +1003,7 @@ function withPrefix(row: Row, prefix: Part): Row {
 }
 
 /** The rows of the blocks inside a list item or a quote. A blank line between two blocks shows as an empty row. */
-function renderChildren(blocks: readonly Block[], width: number, base: string): Row[] {
+function renderChildren(blocks: readonly Block[], width: number, base: Style): Row[] {
   const rows: Row[] = [];
   for (const [index, block] of blocks.entries()) {
     if (index > 0 && block.gap) rows.push(plainRow("", base));
@@ -1018,7 +1017,7 @@ function renderChildren(blocks: readonly Block[], width: number, base: string): 
  * The rows of `block` at `width`. A replacement segment, such as a list mark, maps to the markup that
  * it stands for. The last row joins with "\n". `base` is the style of plain text, which a quote changes.
  */
-function renderBlock(block: Block, width: number, base: string = STYLE.text): Row[] {
+function renderBlock(block: Block, width: number, base: Style = STYLE.text): Row[] {
   switch (block.kind) {
     case "heading": {
       const segments = resolveSegments(parseInline(block.text, STYLE.heading), block.runs);

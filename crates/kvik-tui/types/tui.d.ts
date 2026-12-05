@@ -49,8 +49,11 @@ declare module "kvik:tui" {
     readonly underline?: boolean;
   }
 
-  /** A style group name, a style, or a list of style group names and styles. A later item wins per field. */
-  export type CanvasStyle = string | Style | readonly (string | Style)[];
+  /**
+   * A style, or a list of styles where a later item wins per field. Without 24-bit color, each `#rrggbb` shows as the
+   * nearest of the 256 colors.
+   */
+  export type CanvasStyle = Style | readonly Style[];
 
   /**
    * What `onDraw` and a `paint` element draw on. Use it only during the draw call that gets it. A draw outside its rect
