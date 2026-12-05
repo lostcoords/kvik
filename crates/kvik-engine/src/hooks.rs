@@ -55,14 +55,7 @@ impl Engine {
     /// Run the oldest pending job of the engine: a promise reaction, a dynamic import, or a job of
     /// [`Ctx::enqueue_job`]. It does not run the jobs that the job adds: call it again.
     pub fn run_job(&self) -> JobResult<'_> {
-        let mut context = ptr::null_mut();
-        // SAFETY: the runtime is alive, and QuickJS writes the context of the job.
-        let status = unsafe { qjs::JS_ExecutePendingJob(self.runtime_ptr(), &raw mut context) };
-        match status {
-            0 => JobResult::Idle,
-            1.. => JobResult::Ran,
-            ..0 => JobResult::Threw(self.ctx().catch()),
-        }
+        self.ctx().run_job()
     }
 
     /// Whether a job waits to run.
@@ -83,17 +76,15 @@ impl Engine {
     }
 
     /// Call `f` when a promise is rejected with no handler, with the promise, the reason, and `false`; and when a
-    /// handler comes later to a promise that `f` saw, with the same promise, its reason, and `true`. A later call
-    /// replaces `f`.
+    /// handler comes later to a promise that `f` saw, with the same promise, its reason, and `true`. The event loop
+    /// tracks the rejections for [`Engine::set_unhandled`] on its own: `f` is for a host that also wants the late
+    /// handlers, such as `rejectionHandled`. A later call replaces `f`.
     pub fn set_rejection_tracker<F>(&self, f: F)
     where
         F: for<'v> Fn(Ctx<'v>, &Value<'v>, &Value<'v>, bool) + 'static,
     {
         // SAFETY: the shared state belongs to the live runtime, and the trampoline reads it.
-        unsafe {
-            *shared(self.ctx().as_ptr()).rejection_tracker.borrow_mut() = Some(Rc::new(f));
-            qjs::JS_SetHostPromiseRejectionTracker(self.runtime_ptr(), Some(track_rejection), ptr::null_mut());
-        }
+        unsafe { *shared(self.ctx().as_ptr()).rejection_tracker.borrow_mut() = Some(Rc::new(f)) };
     }
 
     /// Call `f` for each event of each promise, with the promise and its parent. A later call replaces `f`.
@@ -110,6 +101,18 @@ impl Engine {
 }
 
 impl<'js> Ctx<'js> {
+    /// Run the oldest pending job, as [`Engine::run_job`] does.
+    pub(crate) fn run_job(self) -> JobResult<'js> {
+        let mut context = ptr::null_mut();
+        // SAFETY: the context has a live runtime, and QuickJS writes the context of the job.
+        let status = unsafe { qjs::JS_ExecutePendingJob(qjs::JS_GetRuntime(self.as_ptr()), &raw mut context) };
+        match status {
+            0 => JobResult::Idle,
+            1.. => JobResult::Ran,
+            ..0 => JobResult::Threw(self.catch()),
+        }
+    }
+
     /// Add a job that calls `callback` with no argument. [`Engine::run_job`] runs it in its turn with the promise
     /// reactions, and a throw of the callback is the exception of the job.
     ///
@@ -137,8 +140,8 @@ unsafe extern "C" fn interrupt(ctx: *mut qjs::JSContext, _opaque: *mut c_void) -
     callback.is_some_and(|callback| callback()).into()
 }
 
-/// The tracker of promise rejections of QuickJS.
-unsafe extern "C" fn track_rejection(
+/// The tracker of promise rejections of QuickJS: the event loop keeps its list, then the host sees the event.
+pub(crate) unsafe extern "C" fn track_rejection(
     ctx: *mut qjs::JSContext,
     promise: qjs::JSValue,
     reason: qjs::JSValue,
@@ -147,13 +150,15 @@ unsafe extern "C" fn track_rejection(
 ) {
     // SAFETY: QuickJS gives a live context and two values that stay alive during the call.
     unsafe {
-        let Some(callback) = shared(ctx).rejection_tracker.borrow().clone() else {
-            return;
-        };
+        let shared = shared(ctx);
         let ctx = Ctx::from_raw(NonNull::new_unchecked(ctx));
         let promise = Value::borrowed(ctx, promise);
         let reason = Value::borrowed(ctx, reason);
-        callback(ctx, &promise, &reason, handled);
+        shared.event_loop.track_rejection(&promise, &reason, handled);
+        let callback = shared.rejection_tracker.borrow().clone();
+        if let Some(callback) = callback {
+            callback(ctx, &promise, &reason, handled);
+        }
     }
 }
 

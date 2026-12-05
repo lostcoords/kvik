@@ -10,8 +10,9 @@ use kvik_engine_sys as qjs;
 
 use crate::class::CLOSURE_CLASS;
 use crate::ctx::Ctx;
+use crate::event_loop::EventLoop;
 use crate::function;
-use crate::hooks::{InterruptFn, PromiseHookFn, RejectionTrackerFn};
+use crate::hooks::{InterruptFn, PromiseHookFn, RejectionTrackerFn, track_rejection};
 use crate::module::Loader;
 
 /// The engine did not start: QuickJS could not allocate its runtime or its context.
@@ -46,6 +47,8 @@ pub(crate) struct Shared {
     pub(crate) rejection_tracker: RefCell<Option<Rc<RejectionTrackerFn>>>,
     /// The hook of promises.
     pub(crate) promise_hook: RefCell<Option<Rc<PromiseHookFn>>>,
+    /// The queues and the hooks of the event loop.
+    pub(crate) event_loop: EventLoop,
 }
 
 /// One QuickJS runtime with one context. It is neither `Send` nor `Sync`: the engine runs on the thread that made it.
@@ -100,6 +103,7 @@ impl Engine {
             });
             qjs::JS_SetRuntimeOpaque(runtime.as_ptr(), Box::into_raw(shared).cast());
             qjs::JS_SetMaxStackSize(runtime.as_ptr(), stack as u64);
+            qjs::JS_SetHostPromiseRejectionTracker(runtime.as_ptr(), Some(track_rejection), std::ptr::null_mut());
             let Some(context) = NonNull::new(qjs::JS_NewContext(runtime.as_ptr())) else {
                 drop(Box::from_raw(
                     qjs::JS_GetRuntimeOpaque(runtime.as_ptr()).cast::<Shared>(),
@@ -136,9 +140,11 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         // SAFETY: no value outlives the borrow of the engine, so the context and the runtime hold only their own
-        // references. The finalizers run inside `JS_FreeRuntime` and read the shared state, which drops after it.
+        // references. The event loop drops its persistents first, while the runtime is alive. The finalizers run
+        // inside `JS_FreeRuntime` and read the shared state, which drops after it.
         unsafe {
             let shared = qjs::JS_GetRuntimeOpaque(self.runtime.as_ptr()).cast::<Shared>();
+            (*shared).event_loop.clear();
             qjs::JS_FreeContext(self.context.as_ptr());
             qjs::JS_FreeRuntime(self.runtime.as_ptr());
             drop(Box::from_raw(shared));

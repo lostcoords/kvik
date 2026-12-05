@@ -104,6 +104,15 @@ impl Persistent {
         unsafe { ctx.value(qjs::JS_DupValue(ctx.as_ptr(), self.raw)) }
     }
 
+    /// Whether `value` is the object that the persistent keeps.
+    pub(crate) fn is(&self, value: &Value<'_>) -> bool {
+        // SAFETY: the check reads only tags and pointers.
+        unsafe {
+            qjs::JS_VALUE_GET_TAG(self.raw) == qjs::JS_VALUE_GET_TAG(value.as_raw())
+                && qjs::JS_VALUE_GET_PTR(self.raw) == qjs::JS_VALUE_GET_PTR(value.as_raw())
+        }
+    }
+
     /// Mark the value for the cycle collector, from the [`trace`](crate::Class::trace) of a class that holds the
     /// persistent.
     pub fn trace(&self, tracer: &mut Tracer) {

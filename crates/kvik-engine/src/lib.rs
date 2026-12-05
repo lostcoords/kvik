@@ -8,6 +8,8 @@
 //!   are values of a known type.
 //! - A failure is [`Thrown`]: the exception waits in the context, and [`Ctx::catch`] takes it.
 //! - A native function is a Rust function of `(Ctx, &Args)`; [`Function::new`] makes it a JavaScript function.
+//! - The event loop of Node is a set of queues that the host turns with [`Engine::turn`]; the module documentation of
+//!   `event_loop` has its phases and its checkpoint.
 //!
 //! The `unsafe` code of kvik stays in this crate: each other crate uses only its safe API.
 
@@ -20,6 +22,7 @@ mod convert;
 mod ctx;
 mod engine;
 mod error;
+mod event_loop;
 mod function;
 mod hooks;
 mod module;
@@ -36,6 +39,7 @@ pub use convert::{FromJs, IntoJs};
 pub use ctx::Ctx;
 pub use engine::{Engine, EngineError};
 pub use error::{Result, Thrown};
+pub use event_loop::*;
 pub use function::Function;
 pub use hooks::*;
 pub use module::*;

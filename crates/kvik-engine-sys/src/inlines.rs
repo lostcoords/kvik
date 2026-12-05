@@ -82,7 +82,7 @@ pub unsafe fn JS_IsObject(v: JSValue) -> bool {
 
 #[inline]
 pub unsafe fn JS_ToCString(ctx: *mut JSContext, val: JSValue) -> *const c_char {
-    // Type her can differ depending on architecture.
+    // External: the C type of this argument differs by architecture.
     #[allow(clippy::useless_conversion)]
     JS_ToCStringLen2(ctx, ptr::null_mut(), val, (false).into())
 }
@@ -92,7 +92,7 @@ pub unsafe fn JS_ToCStringLen(
     plen: *mut usize,
     val: JSValue,
 ) -> *const c_char {
-    // Type her can differ depending on architecture.
+    // External: the C type of this argument differs by architecture.
     #[allow(clippy::useless_conversion)]
     JS_ToCStringLen2(ctx, plen as _, val, (false).into())
 }
