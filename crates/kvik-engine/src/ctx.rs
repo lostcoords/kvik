@@ -10,14 +10,12 @@ use crate::error::{Result, Thrown};
 use crate::object::Object;
 use crate::value::Value;
 
-/// Makes `'js` invariant, so a value of one engine borrow never passes as a value of another.
-type Invariant<'js> = PhantomData<fn(&'js ()) -> &'js ()>;
-
 /// The handle of the context of an [`Engine`](crate::Engine). It is `Copy`: a copy holds no reference.
 #[derive(Clone, Copy)]
 pub struct Ctx<'js> {
     raw: NonNull<qjs::JSContext>,
-    _scope: Invariant<'js>,
+    /// Makes `'js` invariant, so a value of one engine borrow never passes as a value of another.
+    _scope: PhantomData<fn(&'js ()) -> &'js ()>,
 }
 
 impl fmt::Debug for Ctx<'_> {
@@ -76,12 +74,6 @@ impl<'js> Ctx<'js> {
         unsafe { self.value(qjs::JS_UNDEFINED) }
     }
 
-    /// `null`.
-    pub fn null(self) -> Value<'js> {
-        // SAFETY: `null` holds no reference.
-        unsafe { self.value(qjs::JS_NULL) }
-    }
-
     /// The global object.
     pub fn globals(self) -> Object<'js> {
         // SAFETY: QuickJS gives a new reference to the global object.
@@ -94,15 +86,14 @@ impl<'js> Ctx<'js> {
     ///
     /// Returns [`Thrown`] when the script does not parse or throws.
     pub fn eval(self, source: &str, file: &str) -> Result<Value<'js>> {
-        let mut source_bytes = Vec::with_capacity(source.len() + 1);
-        source_bytes.extend_from_slice(source.as_bytes());
-        source_bytes.push(0);
+        let terminated = [source.as_bytes(), b"\0"].concat();
         let file = c_string(file);
-        // SAFETY: QuickJS reads `source.len()` bytes of the source, which ends with a zero byte as QuickJS needs.
+        // SAFETY: QuickJS reads `source.len()` bytes of the source, which `terminated` ends with the zero byte that
+        // QuickJS needs.
         unsafe {
             self.check(qjs::JS_Eval(
                 self.as_ptr(),
-                source_bytes.as_ptr().cast(),
+                terminated.as_ptr().cast(),
                 source.len() as u64,
                 file.as_ptr(),
                 qjs::JS_EVAL_TYPE_GLOBAL.cast_signed(),
@@ -119,23 +110,23 @@ impl<'js> Ctx<'js> {
 
     /// Throw a `TypeError` with `message`.
     pub fn throw_type_error(self, message: &str) -> Thrown {
-        // SAFETY: the format reads the length and the bytes of `message`.
-        unsafe { qjs::JS_ThrowTypeError(self.as_ptr(), c"%.*s".as_ptr(), c_length(message), message.as_ptr()) };
+        // SAFETY: the format reads one C string.
+        unsafe { qjs::JS_ThrowTypeError(self.as_ptr(), c"%s".as_ptr(), c_string(message).as_ptr()) };
         Thrown
     }
 
     /// Throw a `RangeError` with `message`.
     pub fn throw_range_error(self, message: &str) -> Thrown {
-        // SAFETY: the format reads the length and the bytes of `message`.
-        unsafe { qjs::JS_ThrowRangeError(self.as_ptr(), c"%.*s".as_ptr(), c_length(message), message.as_ptr()) };
+        // SAFETY: the format reads one C string.
+        unsafe { qjs::JS_ThrowRangeError(self.as_ptr(), c"%s".as_ptr(), c_string(message).as_ptr()) };
         Thrown
     }
 
     /// Throw an `Error` with `message`.
     pub fn throw_error(self, message: &str) -> Thrown {
-        // SAFETY: `JS_NewError` gives a new error object, and the message is a new string.
+        // SAFETY: `JS_NewError` gives a new error object.
         let error = unsafe { Object::from_value_unchecked(self.value(qjs::JS_NewError(self.as_ptr()))) };
-        match crate::string::JsString::new(self, message).and_then(|text| error.set("message", text)) {
+        match error.define("message", message, false) {
             Ok(()) => self.throw(error.into_value()),
             Err(thrown) => thrown,
         }
@@ -152,9 +143,4 @@ impl<'js> Ctx<'js> {
 pub(crate) fn c_string(text: &str) -> std::ffi::CString {
     let end = text.find('\0').unwrap_or(text.len());
     std::ffi::CString::new(&text[..end]).unwrap_or_default()
-}
-
-/// The length of `text` for the `%.*s` format, which takes an `int`.
-fn c_length(text: &str) -> i32 {
-    i32::try_from(text.len()).unwrap_or(i32::MAX)
 }

@@ -12,8 +12,6 @@ publish = false
 cc = "1.2"
 
 [lints.rust]
-unsafe_code = "allow"
-missing_docs = "allow"
 non_camel_case_types = "allow"
 non_snake_case = "allow"
 non_upper_case_globals = "allow"

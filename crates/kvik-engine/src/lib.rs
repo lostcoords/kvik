@@ -4,8 +4,8 @@
 //! - An [`Engine`] owns the runtime and the context. [`Engine::ctx`] gives a [`Ctx`], the handle that every call
 //!   takes.
 //! - A [`Value`] holds one reference of a JavaScript value: a clone adds a reference, and a drop frees one. Its
-//!   lifetime `'js` borrows the engine, so no value outlives it. [`Object`], [`Function`], [`Array`], and [`JsString`]
-//!   are values of a known type.
+//!   lifetime `'js` borrows the engine, so no value outlives it. [`Object`], [`Function`], and [`Array`] are values of
+//!   a known type.
 //! - A failure is [`Thrown`]: the exception waits in the context, and [`Ctx::catch`] takes it.
 //! - A native function is a Rust function of `(Ctx, &Args)`; [`Function::new`] makes it a JavaScript function.
 //! - The event loop of Node is a set of queues that the host turns with [`Engine::turn`]; the module documentation of
@@ -46,5 +46,5 @@ pub use module::*;
 pub use object::{Array, Object};
 pub use persistent::*;
 pub use promise::*;
-pub use string::{JsString, Str};
+pub use string::Str;
 pub use value::{Type, Value};

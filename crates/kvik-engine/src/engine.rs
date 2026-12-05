@@ -12,7 +12,7 @@ use crate::class::CLOSURE_CLASS;
 use crate::ctx::Ctx;
 use crate::event_loop::EventLoop;
 use crate::function;
-use crate::hooks::{InterruptFn, PromiseHookFn, RejectionTrackerFn, track_rejection};
+use crate::hooks::{InterruptFn, PromiseHookFn, track_rejection};
 use crate::module::Loader;
 
 /// The engine did not start: QuickJS could not allocate its runtime or its context.
@@ -27,15 +27,13 @@ impl fmt::Display for EngineError {
 
 impl std::error::Error for EngineError {}
 
-/// The state that the runtime keeps for kvik, in the opaque pointer of the runtime.
-///
-/// A callback lives here as a `'static` box, and drops after the runtime has freed its objects: a finalizer can still
-/// read the state while it runs.
+/// The state that the runtime keeps for kvik, in the opaque pointer of the runtime. It drops after the runtime has
+/// freed its objects, so a finalizer can still read it.
 #[derive(Default)]
 pub(crate) struct Shared {
-    /// The class of [`CLOSURE_CLASS`].
-    pub(crate) closure_class: u32,
-    /// The loader of modules, which the runtime calls to resolve and to load.
+    /// Whether the runtime is alive: a [`Persistent`](crate::Persistent) that outlives the engine frees nothing.
+    pub(crate) alive: Rc<Cell<bool>>,
+    /// The loader of modules.
     pub(crate) loader: RefCell<Option<Rc<dyn Loader>>>,
     /// The name of the main module: its `import.meta.main` is `true`.
     pub(crate) main: RefCell<Option<String>>,
@@ -43,8 +41,6 @@ pub(crate) struct Shared {
     pub(crate) main_requested: Cell<bool>,
     /// The interrupt handler.
     pub(crate) interrupt: RefCell<Option<Rc<InterruptFn>>>,
-    /// The tracker of promise rejections.
-    pub(crate) rejection_tracker: RefCell<Option<Rc<RejectionTrackerFn>>>,
     /// The hook of promises.
     pub(crate) promise_hook: RefCell<Option<Rc<PromiseHookFn>>>,
     /// The queues and the hooks of the event loop.
@@ -55,7 +51,6 @@ pub(crate) struct Shared {
 pub struct Engine {
     runtime: NonNull<qjs::JSRuntime>,
     context: NonNull<qjs::JSContext>,
-    /// Keeps the engine on its thread.
     _thread: PhantomData<*mut ()>,
 }
 
@@ -72,20 +67,17 @@ impl Engine {
     /// # Errors
     ///
     /// Returns [`EngineError`] when QuickJS cannot allocate the runtime or the context.
-    ///
-    /// # Panics
-    ///
-    /// Panics when a build of QuickJS has so many classes of its own that they reach the class of the native closures.
     pub fn new(stack: usize) -> Result<Self, EngineError> {
-        // SAFETY: each call gets a pointer that the call before it made and checked, on this thread.
+        // SAFETY: each call gets the runtime that the first call made, on this thread.
         unsafe {
             let runtime = NonNull::new(qjs::JS_NewRuntime()).ok_or(EngineError)?;
-            let mut first_free = 0;
-            assert!(
-                qjs::JS_NewClassID(runtime.as_ptr(), &raw mut first_free) <= CLOSURE_CLASS,
-                "QuickJS numbers its own classes up to the class of the native closures"
-            );
-            let closure_class = CLOSURE_CLASS;
+            let shared = Box::into_raw(Box::new(Shared {
+                alive: Rc::new(Cell::new(true)),
+                ..Shared::default()
+            }));
+            qjs::JS_SetRuntimeOpaque(runtime.as_ptr(), shared.cast());
+            qjs::JS_SetMaxStackSize(runtime.as_ptr(), stack as u64);
+            qjs::JS_SetHostPromiseRejectionTracker(runtime.as_ptr(), Some(track_rejection), std::ptr::null_mut());
             let definition = qjs::JSClassDef {
                 class_name: c"NativeClosure".as_ptr(),
                 finalizer: Some(function::finalize_closure),
@@ -93,22 +85,14 @@ impl Engine {
                 call: None,
                 exotic: std::ptr::null_mut(),
             };
-            if qjs::JS_NewClass(runtime.as_ptr(), closure_class, &raw const definition) != 0 {
+            let context = if qjs::JS_NewClass(runtime.as_ptr(), CLOSURE_CLASS, &raw const definition) == 0 {
+                NonNull::new(qjs::JS_NewContext(runtime.as_ptr()))
+            } else {
+                None
+            };
+            let Some(context) = context else {
                 qjs::JS_FreeRuntime(runtime.as_ptr());
-                return Err(EngineError);
-            }
-            let shared = Box::new(Shared {
-                closure_class,
-                ..Shared::default()
-            });
-            qjs::JS_SetRuntimeOpaque(runtime.as_ptr(), Box::into_raw(shared).cast());
-            qjs::JS_SetMaxStackSize(runtime.as_ptr(), stack as u64);
-            qjs::JS_SetHostPromiseRejectionTracker(runtime.as_ptr(), Some(track_rejection), std::ptr::null_mut());
-            let Some(context) = NonNull::new(qjs::JS_NewContext(runtime.as_ptr())) else {
-                drop(Box::from_raw(
-                    qjs::JS_GetRuntimeOpaque(runtime.as_ptr()).cast::<Shared>(),
-                ));
-                qjs::JS_FreeRuntime(runtime.as_ptr());
+                drop(Box::from_raw(shared));
                 return Err(EngineError);
             };
             Ok(Self {
@@ -147,8 +131,27 @@ impl Drop for Engine {
             (*shared).event_loop.clear();
             qjs::JS_FreeContext(self.context.as_ptr());
             qjs::JS_FreeRuntime(self.runtime.as_ptr());
+            (*shared).alive.set(false);
             drop(Box::from_raw(shared));
         }
+    }
+}
+
+impl<'js> Ctx<'js> {
+    /// The handle of the context that QuickJS gives to a callback.
+    ///
+    /// # Safety
+    ///
+    /// `raw` is the live context of an engine.
+    pub(crate) unsafe fn from_callback(raw: *mut qjs::JSContext) -> Self {
+        // SAFETY: QuickJS gives a context that is not null.
+        unsafe { Self::from_raw(NonNull::new_unchecked(raw)) }
+    }
+
+    /// The shared state of the runtime.
+    pub(crate) fn shared(self) -> &'js Shared {
+        // SAFETY: the context is live for `'js`, and the state drops after the runtime.
+        unsafe { shared(self.as_ptr()) }
     }
 }
 

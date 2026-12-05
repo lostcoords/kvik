@@ -7,8 +7,13 @@ use kvik_engine_sys as qjs;
 
 use crate::convert::{FromJs, IntoJs};
 use crate::ctx::{Ctx, c_string};
-use crate::error::Result;
+use crate::error::{Result, Thrown};
 use crate::value::{Type, Value};
+
+/// `Ok` when the `status` of a QuickJS call is not negative, and [`Thrown`] when the call threw.
+fn succeeded(status: i32) -> Result<()> {
+    if status < 0 { Err(Thrown) } else { Ok(()) }
+}
 
 /// A JavaScript object, a function or an array included.
 #[derive(Clone)]
@@ -19,7 +24,7 @@ impl<'js> Object<'js> {
     ///
     /// # Errors
     ///
-    /// Returns [`Thrown`](crate::Thrown) when the engine is out of memory.
+    /// Returns [`Thrown`] when the engine is out of memory.
     pub fn new(ctx: Ctx<'js>) -> Result<Self> {
         // SAFETY: QuickJS gives a new object, or the exception marker.
         unsafe { ctx.check(qjs::JS_NewObject(ctx.as_ptr())).map(Self) }
@@ -45,7 +50,7 @@ impl<'js> Object<'js> {
     ///
     /// # Errors
     ///
-    /// Returns [`Thrown`](crate::Thrown) when a getter throws or the value is no `T`.
+    /// Returns [`Thrown`] when a getter throws or the value is no `T`.
     pub fn get<T: FromJs<'js>>(&self, key: &str) -> Result<T> {
         let ctx = self.ctx();
         let key = c_string(key);
@@ -58,21 +63,21 @@ impl<'js> Object<'js> {
     ///
     /// # Errors
     ///
-    /// Returns [`Thrown`](crate::Thrown) when a setter throws or the object is frozen.
+    /// Returns [`Thrown`] when a setter throws or the object is frozen.
     pub fn set(&self, key: &str, value: impl IntoJs<'js>) -> Result<()> {
         let ctx = self.ctx();
         let value = value.into_js(ctx)?;
         let key = c_string(key);
         // SAFETY: `JS_SetPropertyStr` takes the reference of the value.
         let status = unsafe { qjs::JS_SetPropertyStr(ctx.as_ptr(), self.as_raw(), key.as_ptr(), value.into_raw()) };
-        if status < 0 { Err(crate::Thrown) } else { Ok(()) }
+        succeeded(status)
     }
 
     /// Define the property `key` as `value`: writable and configurable, and enumerable when `enumerable` is true.
     ///
     /// # Errors
     ///
-    /// Returns [`Thrown`](crate::Thrown) when the object refuses the property.
+    /// Returns [`Thrown`] when the object refuses the property.
     pub fn define(&self, key: &str, value: impl IntoJs<'js>, enumerable: bool) -> Result<()> {
         let ctx = self.ctx();
         let value = value.into_js(ctx)?;
@@ -91,7 +96,7 @@ impl<'js> Object<'js> {
                 flags.cast_signed(),
             )
         };
-        if status < 0 { Err(crate::Thrown) } else { Ok(()) }
+        succeeded(status)
     }
 }
 
@@ -118,7 +123,7 @@ impl<'js> Array<'js> {
     ///
     /// # Errors
     ///
-    /// Returns [`Thrown`](crate::Thrown) when the engine is out of memory.
+    /// Returns [`Thrown`] when the engine is out of memory.
     pub fn new(ctx: Ctx<'js>) -> Result<Self> {
         // SAFETY: QuickJS gives a new array, or the exception marker.
         unsafe {
@@ -136,31 +141,20 @@ impl<'js> Array<'js> {
     ///
     /// # Errors
     ///
-    /// Returns [`Thrown`](crate::Thrown) when the length getter throws.
-    pub fn len(&self) -> Result<u32> {
+    /// Returns [`Thrown`] when the length getter throws.
+    pub fn length(&self) -> Result<u32> {
         let mut length = 0;
         // SAFETY: QuickJS writes the length.
         let status = unsafe { qjs::JS_GetLength(self.ctx().as_ptr(), self.as_raw(), &raw mut length) };
-        if status < 0 {
-            return Err(crate::Thrown);
-        }
+        succeeded(status)?;
         Ok(u32::try_from(length).unwrap_or(u32::MAX))
-    }
-
-    /// Whether the array has no element.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Thrown`](crate::Thrown) when the length getter throws.
-    pub fn is_empty(&self) -> Result<bool> {
-        self.len().map(|length| length == 0)
     }
 
     /// The element at `index`, as `T`.
     ///
     /// # Errors
     ///
-    /// Returns [`Thrown`](crate::Thrown) when a getter throws or the element is no `T`.
+    /// Returns [`Thrown`] when a getter throws or the element is no `T`.
     pub fn get<T: FromJs<'js>>(&self, index: u32) -> Result<T> {
         let ctx = self.ctx();
         // SAFETY: QuickJS gives the element with a new reference, or the exception marker.
@@ -172,18 +166,18 @@ impl<'js> Array<'js> {
     ///
     /// # Errors
     ///
-    /// Returns [`Thrown`](crate::Thrown) when a setter throws.
+    /// Returns [`Thrown`] when a setter throws.
     pub fn set(&self, index: u32, value: impl IntoJs<'js>) -> Result<()> {
         let ctx = self.ctx();
         let value = value.into_js(ctx)?;
         // SAFETY: `JS_SetPropertyUint32` takes the reference of the value.
         let status = unsafe { qjs::JS_SetPropertyUint32(ctx.as_ptr(), self.as_raw(), index, value.into_raw()) };
-        if status < 0 { Err(crate::Thrown) } else { Ok(()) }
+        succeeded(status)
     }
 
-    /// The object of the array.
-    pub fn into_object(self) -> Object<'js> {
-        self.0
+    /// The value of the array.
+    pub fn into_value(self) -> Value<'js> {
+        self.0.into_value()
     }
 }
 

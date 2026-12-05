@@ -9,8 +9,6 @@
 
 #![no_std]
 
-use core::ptr;
-
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("kvik-engine-sys supports only 64-bit targets");
 

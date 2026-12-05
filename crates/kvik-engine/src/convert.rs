@@ -7,7 +7,7 @@ use crate::ctx::Ctx;
 use crate::error::{Result, Thrown};
 use crate::function::Function;
 use crate::object::{Array, Object};
-use crate::string::{JsString, Str};
+use crate::string::Str;
 use crate::value::{Type, Value};
 
 /// A Rust value that a JavaScript value converts to.
@@ -58,12 +58,6 @@ impl<'js> FromJs<'js> for Array<'js> {
 impl<'js> FromJs<'js> for Function<'js> {
     fn from_js(value: &Value<'js>) -> Result<Self> {
         Function::from_value(value.clone()).ok_or_else(|| wrong_type(value, "a function"))
-    }
-}
-
-impl<'js> FromJs<'js> for JsString<'js> {
-    fn from_js(value: &Value<'js>) -> Result<Self> {
-        JsString::from_value(value.clone()).ok_or_else(|| wrong_type(value, "a string"))
     }
 }
 
@@ -121,21 +115,14 @@ macro_rules! integers_from {
     )*};
 }
 
-integers_from!(i8, u8, i16, u16, i32, u32, i64, u64, usize);
+integers_from!(i32, u32, i64, u64, usize);
 
-/// Add [`IntoJs`] for each integer type that always fits an `i32`.
-macro_rules! small_into {
-    ($($integer:ty),*) => {$(
-        impl<'js> IntoJs<'js> for $integer {
-            fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>> {
-                // SAFETY: an integer holds no reference.
-                Ok(unsafe { ctx.value(qjs::JS_MKVAL(qjs::JS_TAG_INT, i32::from(self))) })
-            }
-        }
-    )*};
+impl<'js> IntoJs<'js> for i32 {
+    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>> {
+        // SAFETY: an integer holds no reference.
+        Ok(unsafe { ctx.value(qjs::JS_MKVAL(qjs::JS_TAG_INT, self)) })
+    }
 }
-
-small_into!(i8, u8, i16, u16, i32);
 
 impl<'js> IntoJs<'js> for u32 {
     fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>> {
@@ -159,22 +146,16 @@ wide_into!(i64, u64, usize);
 
 impl<'js, T: FromJs<'js>> FromJs<'js> for Option<T> {
     fn from_js(value: &Value<'js>) -> Result<Self> {
-        if value.is_nullish() {
-            return Ok(None);
+        match value.type_of() {
+            Type::Undefined | Type::Null => Ok(None),
+            _ => T::from_js(value).map(Some),
         }
-        T::from_js(value).map(Some)
     }
 }
 
 impl<'js> IntoJs<'js> for Value<'js> {
     fn into_js(self, _ctx: Ctx<'js>) -> Result<Value<'js>> {
         Ok(self)
-    }
-}
-
-impl<'js> IntoJs<'js> for &Value<'js> {
-    fn into_js(self, _ctx: Ctx<'js>) -> Result<Value<'js>> {
-        Ok(self.clone())
     }
 }
 
@@ -186,17 +167,11 @@ impl<'js> IntoJs<'js> for Object<'js> {
 
 impl<'js> IntoJs<'js> for Array<'js> {
     fn into_js(self, _ctx: Ctx<'js>) -> Result<Value<'js>> {
-        Ok(self.into_object().into_value())
-    }
-}
-
-impl<'js> IntoJs<'js> for Function<'js> {
-    fn into_js(self, _ctx: Ctx<'js>) -> Result<Value<'js>> {
         Ok(self.into_value())
     }
 }
 
-impl<'js> IntoJs<'js> for JsString<'js> {
+impl<'js> IntoJs<'js> for Function<'js> {
     fn into_js(self, _ctx: Ctx<'js>) -> Result<Value<'js>> {
         Ok(self.into_value())
     }
@@ -224,17 +199,18 @@ impl<'js> IntoJs<'js> for f64 {
 
 impl<'js> IntoJs<'js> for &str {
     fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>> {
-        JsString::new(ctx, self).map(JsString::into_value)
+        // SAFETY: QuickJS copies `self.len()` bytes of UTF-8, and gives a new string or the exception marker.
+        unsafe {
+            ctx.check(qjs::JS_NewStringLen(
+                ctx.as_ptr(),
+                self.as_ptr().cast(),
+                self.len() as u64,
+            ))
+        }
     }
 }
 
 impl<'js> IntoJs<'js> for String {
-    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>> {
-        self.as_str().into_js(ctx)
-    }
-}
-
-impl<'js> IntoJs<'js> for &String {
     fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>> {
         self.as_str().into_js(ctx)
     }

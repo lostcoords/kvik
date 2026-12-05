@@ -1,13 +1,10 @@
 //! Modules: the loader of the host, imports, bytecode, and native modules.
 //!
-//! The host gives the engine a [`Loader`]. QuickJS asks it to resolve each import name against the name of the
-//! importer, and to load each module that it has not loaded yet. A failure of either one rejects the import with the
-//! exception that the loader threw.
+//! QuickJS asks the [`Loader`] to resolve each import name against the name of the importer, and to load each module
+//! that it has not loaded yet. A failure of either one rejects the import with the exception that the loader threw.
 
-use std::any::Any;
 use std::borrow::Cow;
-use std::ffi::{CStr, c_char, c_int};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ffi::{CStr, c_char, c_int, c_void};
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
 
@@ -15,7 +12,7 @@ use kvik_engine_sys as qjs;
 
 use crate::convert::IntoJs;
 use crate::ctx::{Ctx, c_string};
-use crate::engine::{Engine, shared};
+use crate::engine::Engine;
 use crate::error::{Result, Thrown};
 use crate::object::Object;
 use crate::value::Value;
@@ -44,12 +41,14 @@ pub trait Loader: 'static {
 ///
 /// `import.meta` has `url`, which is the name of the module, and `main`, which is `true` for the module that
 /// [`Ctx::import_main`] started. [`Source::meta`] adds an entry, or replaces one of them.
+#[derive(Debug)]
 pub struct Source<'js> {
     kind: Kind<'js>,
     meta: Vec<(String, Value<'js>)>,
 }
 
 /// What a [`Source`] holds.
+#[derive(Debug)]
 enum Kind<'js> {
     Text(String),
     Bytecode(Cow<'static, [u8]>),
@@ -68,7 +67,7 @@ impl<'js> Source<'js> {
     /// # Safety
     ///
     /// `bytes` is the output of [`Ctx::compile_module`] of the same build of the engine, for a target of the same
-    /// byte order. The engine reads bytecode without checks.
+    /// byte order. The engine reads bytecode without checks, and takes it for a module.
     pub unsafe fn bytecode(bytes: impl Into<Cow<'static, [u8]>>) -> Self {
         Self::of(Kind::Bytecode(bytes.into()))
     }
@@ -94,27 +93,13 @@ impl<'js> Source<'js> {
     }
 }
 
-impl std::fmt::Debug for Source<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let kind = match self.kind {
-            Kind::Text(_) => "text",
-            Kind::Bytecode(_) => "bytecode",
-            Kind::Native(_) => "native",
-        };
-        f.debug_struct("Source").field("kind", &kind).finish_non_exhaustive()
-    }
-}
-
 impl Engine {
     /// Use `loader` to resolve and to load each module. A later call replaces the loader. Without a loader, no
     /// import resolves, and a module still compiles with [`Ctx::compile_module`].
     pub fn set_loader(&self, loader: impl Loader) {
-        let ctx = self.ctx();
-        // SAFETY: the shared state belongs to the live runtime of this engine.
-        unsafe {
-            *shared(ctx.as_ptr()).loader.borrow_mut() = Some(Rc::new(loader));
-            qjs::JS_SetModuleLoaderFunc2(self.runtime_ptr(), Some(normalize), Some(load), None, ptr::null_mut());
-        }
+        *self.ctx().shared().loader.borrow_mut() = Some(Rc::new(loader));
+        // SAFETY: the runtime is alive, and the trampolines read the loader that is stored before them.
+        unsafe { qjs::JS_SetModuleLoaderFunc2(self.runtime_ptr(), Some(normalize), Some(load), None, ptr::null_mut()) };
     }
 }
 
@@ -147,15 +132,11 @@ impl<'js> Ctx<'js> {
     ///
     /// Returns [`Thrown`] when the engine is out of memory.
     pub fn import_main(self, name: &str) -> Result<Value<'js>> {
-        // SAFETY: the shared state belongs to the live runtime of the context.
-        unsafe {
-            let shared = shared(self.as_ptr());
-            *shared.main.borrow_mut() = None;
-            shared.main_requested.set(true);
-        }
+        let shared = self.shared();
+        *shared.main.borrow_mut() = None;
+        shared.main_requested.set(true);
         let promise = self.import(name);
-        // SAFETY: as above.
-        unsafe { shared(self.as_ptr()).main_requested.set(false) };
+        shared.main_requested.set(false);
         promise
     }
 
@@ -166,6 +147,7 @@ impl<'js> Ctx<'js> {
     /// # Errors
     ///
     /// Returns [`Thrown`] with a `SyntaxError` when `source` does not parse.
+    #[expect(clippy::cast_possible_truncation, reason = "kvik runs on 64-bit targets")]
     pub fn compile_module(self, name: &str, source: &str) -> Result<Vec<u8>> {
         let module = compile_text(self, name, source.to_owned())?;
         let mut size = 0;
@@ -176,7 +158,7 @@ impl<'js> Ctx<'js> {
             if bytes.is_null() {
                 return Err(Thrown);
             }
-            let copy = std::slice::from_raw_parts(bytes, usize::try_from(size).unwrap_or(0)).to_vec();
+            let copy = std::slice::from_raw_parts(bytes, size as usize).to_vec();
             qjs::js_free(self.as_ptr(), bytes.cast());
             Ok(copy)
         }
@@ -202,43 +184,21 @@ fn compile_text<'js>(ctx: Ctx<'js>, name: &str, text: String) -> Result<Value<'j
     }
 }
 
-/// The module of the bytecode `bytes`, read and not evaluated.
-fn read_bytecode<'js>(ctx: Ctx<'js>, bytes: &[u8]) -> Result<Value<'js>> {
-    // SAFETY: `Source::bytecode` makes its caller vouch for the bytes.
+/// The string of `atom`.
+///
+/// # Safety
+///
+/// `atom` is an atom of the context.
+unsafe fn atom_string(ctx: Ctx<'_>, atom: qjs::JSAtom) -> Result<String> {
+    // SAFETY: QuickJS gives the text with a reference, which this function frees.
     unsafe {
-        ctx.check(qjs::JS_ReadObject(
-            ctx.as_ptr(),
-            bytes.as_ptr(),
-            bytes.len() as u64,
-            qjs::JS_READ_OBJ_BYTECODE.cast_signed(),
-        ))
-    }
-}
-
-/// The definition of the module that `value` holds, or `None` when `value` is no module.
-fn definition(value: &Value<'_>) -> Option<NonNull<qjs::JSModuleDef>> {
-    // SAFETY: the tag says that the value holds the pointer of a module; the context keeps the definition alive.
-    unsafe {
-        if qjs::JS_VALUE_GET_TAG(value.as_raw()) != qjs::JS_TAG_MODULE {
-            return None;
-        }
-        NonNull::new(qjs::JS_VALUE_GET_PTR(value.as_raw()).cast())
-    }
-}
-
-/// The name of the module `module`.
-fn module_name(ctx: Ctx<'_>, module: NonNull<qjs::JSModuleDef>) -> Result<String> {
-    // SAFETY: QuickJS gives an atom with a reference, and its text with a reference.
-    unsafe {
-        let atom = qjs::JS_GetModuleName(ctx.as_ptr(), module.as_ptr());
         let text = qjs::JS_AtomToCStringLen(ctx.as_ptr(), ptr::null_mut(), atom);
-        qjs::JS_FreeAtom(ctx.as_ptr(), atom);
         if text.is_null() {
             return Err(Thrown);
         }
-        let name = CStr::from_ptr(text).to_string_lossy().into_owned();
+        let string = CStr::from_ptr(text).to_string_lossy().into_owned();
         qjs::JS_FreeCString(ctx.as_ptr(), text);
-        Ok(name)
+        Ok(string)
     }
 }
 
@@ -259,43 +219,12 @@ fn own_names<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<Vec<String>> {
         {
             return Err(Thrown);
         }
-        let mut names = Vec::with_capacity(length as usize);
-        let mut failed = false;
-        for index in 0..length as usize {
-            let text = qjs::JS_AtomToCStringLen(ctx.as_ptr(), ptr::null_mut(), (*table.add(index)).atom);
-            if text.is_null() {
-                failed = true;
-                break;
-            }
-            names.push(CStr::from_ptr(text).to_string_lossy().into_owned());
-            qjs::JS_FreeCString(ctx.as_ptr(), text);
-        }
+        let names = (0..length as usize)
+            .map(|index| atom_string(ctx, (*table.add(index)).atom))
+            .collect();
         qjs::JS_FreePropertyEnum(ctx.as_ptr(), table, length);
-        if failed { Err(Thrown) } else { Ok(names) }
+        names
     }
-}
-
-/// The message of the payload of a panic.
-fn panic_message(panic: &(dyn Any + Send)) -> &str {
-    panic
-        .downcast_ref::<String>()
-        .map(String::as_str)
-        .or_else(|| panic.downcast_ref::<&str>().copied())
-        .unwrap_or("no message")
-}
-
-/// Run `f`, a callback of the loader of the host. A panic of `f` throws an `Error` in place of an unwind through C.
-fn guarded<T>(ctx: Ctx<'_>, what: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
-    match catch_unwind(AssertUnwindSafe(f)) {
-        Ok(result) => result,
-        Err(panic) => Err(ctx.throw_error(&format!("the module {what} panicked: {}", panic_message(&*panic)))),
-    }
-}
-
-/// The loader of the engine of `ctx`.
-fn loader(ctx: Ctx<'_>) -> Option<Rc<dyn Loader>> {
-    // SAFETY: QuickJS calls the module functions only after `Engine::set_loader`, in a live runtime.
-    unsafe { shared(ctx.as_ptr()).loader.borrow().clone() }
 }
 
 /// The module normalizer of QuickJS: [`Loader::resolve`].
@@ -303,25 +232,27 @@ unsafe extern "C" fn normalize(
     ctx: *mut qjs::JSContext,
     base: *const c_char,
     name: *const c_char,
-    _opaque: *mut std::ffi::c_void,
+    _opaque: *mut c_void,
 ) -> *mut c_char {
-    // SAFETY: QuickJS gives a live context and two C strings.
+    // SAFETY: QuickJS gives a live context and two C strings, and calls this only after `Engine::set_loader`.
     unsafe {
-        let ctx = Ctx::from_raw(NonNull::new_unchecked(ctx));
-        let Some(loader) = loader(ctx) else {
+        let ctx = Ctx::from_callback(ctx);
+        let shared = ctx.shared();
+        let Some(loader) = shared.loader.borrow().clone() else {
             return ptr::null_mut();
         };
         let base = CStr::from_ptr(base).to_string_lossy();
         let name = CStr::from_ptr(name).to_string_lossy();
-        let main_requested = base.is_empty() && shared(ctx.as_ptr()).main_requested.replace(false);
-        let Ok(resolved) = guarded(ctx, "resolver", || loader.resolve(ctx, &base, &name)) else {
+        let main_requested = base.is_empty() && shared.main_requested.replace(false);
+        let Ok(resolved) = crate::function::guarded(ctx, "the module resolver", || loader.resolve(ctx, &base, &name))
+        else {
             return ptr::null_mut();
         };
+        let copy = qjs::js_strndup(ctx.as_ptr(), resolved.as_ptr().cast(), resolved.len() as u64);
         if main_requested {
-            *shared(ctx.as_ptr()).main.borrow_mut() = Some(resolved.clone());
+            *shared.main.borrow_mut() = Some(resolved);
         }
-        let end = resolved.find('\0').unwrap_or(resolved.len());
-        qjs::js_strndup(ctx.as_ptr(), resolved.as_ptr().cast(), end as u64)
+        copy
     }
 }
 
@@ -329,19 +260,18 @@ unsafe extern "C" fn normalize(
 unsafe extern "C" fn load(
     ctx: *mut qjs::JSContext,
     name: *const c_char,
-    _opaque: *mut std::ffi::c_void,
+    _opaque: *mut c_void,
     _attributes: qjs::JSValue,
 ) -> *mut qjs::JSModuleDef {
-    // SAFETY: QuickJS gives a live context and a C string.
+    // SAFETY: QuickJS gives a live context and a C string, and calls this only after `Engine::set_loader`.
     unsafe {
-        let ctx = Ctx::from_raw(NonNull::new_unchecked(ctx));
-        let Some(loader) = loader(ctx) else {
+        let ctx = Ctx::from_callback(ctx);
+        let Some(loader) = ctx.shared().loader.borrow().clone() else {
             return ptr::null_mut();
         };
         let name = CStr::from_ptr(name).to_string_lossy();
-        let module = guarded(ctx, "loader", || {
-            let source = loader.load(ctx, &name)?;
-            define(ctx, &name, source)
+        let module = crate::function::guarded(ctx, "the module loader", || {
+            define(ctx, &name, loader.load(ctx, &name)?)
         });
         module.map_or(ptr::null_mut(), NonNull::as_ptr)
     }
@@ -349,30 +279,41 @@ unsafe extern "C" fn load(
 
 /// The definition of the module `name` from `source`, with its `import.meta`.
 fn define<'js>(ctx: Ctx<'js>, name: &str, source: Source<'js>) -> Result<NonNull<qjs::JSModuleDef>> {
-    let Source { kind, meta } = source;
-    let module = match kind {
+    let module = match source.kind {
         Kind::Native(exports) => return native_module(ctx, name, &exports),
         Kind::Text(text) => compile_text(ctx, name, text)?,
-        Kind::Bytecode(bytes) => read_bytecode(ctx, &bytes)?,
+        // SAFETY: `Source::bytecode` makes its caller vouch for the bytes.
+        Kind::Bytecode(bytes) => unsafe {
+            ctx.check(qjs::JS_ReadObject(
+                ctx.as_ptr(),
+                bytes.as_ptr(),
+                bytes.len() as u64,
+                qjs::JS_READ_OBJ_BYTECODE.cast_signed(),
+            ))?
+        },
     };
-    let Some(definition) = definition(&module) else {
-        return Err(ctx.throw_type_error(&format!("the bytecode of {name} is not a module")));
+    // SAFETY: a module value holds the pointer of its definition, which the context keeps alive.
+    let definition =
+        unsafe { NonNull::new_unchecked(qjs::JS_VALUE_GET_PTR(module.as_raw()).cast::<qjs::JSModuleDef>()) };
+    // SAFETY: QuickJS gives the name as an atom with a reference.
+    let compiled_name = unsafe {
+        let atom = qjs::JS_GetModuleName(ctx.as_ptr(), definition.as_ptr());
+        let compiled_name = atom_string(ctx, atom);
+        qjs::JS_FreeAtom(ctx.as_ptr(), atom);
+        compiled_name?
     };
-    let compiled_name = module_name(ctx, definition)?;
     if compiled_name != name {
         return Err(ctx.throw_error(&format!(
             "the bytecode of {name} has the module name {compiled_name}: compile it with the name that loads it"
         )));
     }
     // SAFETY: QuickJS gives the object of `import.meta` with a new reference.
-    let meta_object = unsafe { ctx.check(qjs::JS_GetImportMeta(ctx.as_ptr(), definition.as_ptr()))? };
-    let meta_object = Object::from_value(meta_object).ok_or(Thrown)?;
-    // SAFETY: the shared state belongs to the live runtime of the context.
-    let main = unsafe { shared(ctx.as_ptr()).main.borrow().as_deref() == Some(name) };
-    meta_object.set("url", name)?;
-    meta_object.set("main", main)?;
-    for (key, value) in meta {
-        meta_object.set(&key, value)?;
+    let meta = unsafe { ctx.check(qjs::JS_GetImportMeta(ctx.as_ptr(), definition.as_ptr()))? };
+    let meta = Object::from_value_unchecked(meta);
+    meta.set("url", name)?;
+    meta.set("main", ctx.shared().main.borrow().as_deref() == Some(name))?;
+    for (key, value) in source.meta {
+        meta.set(&key, value)?;
     }
     Ok(definition)
 }
@@ -391,8 +332,7 @@ fn native_module<'js>(ctx: Ctx<'js>, name: &str, exports: &Object<'js>) -> Resul
     let module = module.ok_or(Thrown)?;
     let snapshot = Object::new(ctx)?;
     for key in own_names(ctx, exports)? {
-        let value: Value<'js> = exports.get(&key)?;
-        snapshot.define(&key, value, true)?;
+        snapshot.define(&key, exports.get::<Value<'js>>(&key)?, true)?;
         let c_key = c_string(&key);
         // SAFETY: the module is not instantiated yet.
         if unsafe { qjs::JS_AddModuleExport(ctx.as_ptr(), module.as_ptr(), c_key.as_ptr()) } < 0 {
@@ -404,35 +344,25 @@ fn native_module<'js>(ctx: Ctx<'js>, name: &str, exports: &Object<'js>) -> Resul
     Ok(module)
 }
 
-/// The initializer of a native module: give each export its value from the snapshot of the module.
+/// The initializer of a native module: give each export its value from the snapshot of the module. `JS_SetModuleExport`
+/// takes the reference of the value.
 unsafe extern "C" fn initialize_native(ctx: *mut qjs::JSContext, module: *mut qjs::JSModuleDef) -> c_int {
-    // SAFETY: QuickJS gives a live context and the module that `native_module` made.
+    // SAFETY: QuickJS gives a live context and the module that `native_module` made, with its snapshot.
     unsafe {
-        let ctx = Ctx::from_raw(NonNull::new_unchecked(ctx));
-        match export_snapshot(ctx, module) {
-            Ok(()) => 0,
-            Err(Thrown) => -1,
+        let ctx = Ctx::from_callback(ctx);
+        let snapshot = Object::from_value_unchecked(ctx.value(qjs::JS_GetModulePrivateValue(ctx.as_ptr(), module)));
+        let Ok(keys) = own_names(ctx, &snapshot) else {
+            return -1;
+        };
+        for key in keys {
+            let Ok(value) = snapshot.get::<Value<'_>>(&key) else {
+                return -1;
+            };
+            let c_key = c_string(&key);
+            if qjs::JS_SetModuleExport(ctx.as_ptr(), module, c_key.as_ptr(), value.into_raw()) < 0 {
+                return -1;
+            }
         }
+        0
     }
-}
-
-/// Export each property of the snapshot of `module`.
-///
-/// # Safety
-///
-/// `module` is a native module of `native_module`, in the evaluation of its initializer.
-unsafe fn export_snapshot<'js>(ctx: Ctx<'js>, module: *mut qjs::JSModuleDef) -> Result<()> {
-    // SAFETY: QuickJS gives the private value with a new reference.
-    let snapshot = unsafe { ctx.value(qjs::JS_GetModulePrivateValue(ctx.as_ptr(), module)) };
-    let snapshot =
-        Object::from_value(snapshot).ok_or_else(|| ctx.throw_type_error("a native module has no exports"))?;
-    for key in own_names(ctx, &snapshot)? {
-        let value: Value<'js> = snapshot.get(&key)?;
-        let c_key = c_string(&key);
-        // SAFETY: `JS_SetModuleExport` takes the reference of the value.
-        if unsafe { qjs::JS_SetModuleExport(ctx.as_ptr(), module, c_key.as_ptr(), value.into_raw()) } < 0 {
-            return Err(ctx.throw_type_error(&format!("a native module has no export {key}")));
-        }
-    }
-    Ok(())
 }

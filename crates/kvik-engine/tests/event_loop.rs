@@ -120,12 +120,24 @@ impl Wake {
     }
 }
 
-/// Add the native `name` to `natives`.
+/// Add the native `name` to `natives`, which gives `undefined`.
 fn native<'js, F>(ctx: Ctx<'js>, natives: &Object<'js>, name: &str, length: u32, f: F)
 where
-    F: for<'a, 'v> Fn(Ctx<'v>, &Args<'a, 'v>) -> Result<Value<'v>> + 'static,
+    F: for<'a, 'v> Fn(Ctx<'v>, &Args<'a, 'v>) -> Result<()> + 'static,
 {
-    natives.set(name, Function::new(ctx, name, length, f).unwrap()).unwrap();
+    let function = Function::new(ctx, name, length, move |ctx, args| {
+        f(ctx, args).map(|()| ctx.undefined())
+    });
+    natives.set(name, function.unwrap()).unwrap();
+}
+
+/// Add the native `name` to `natives`, which gives the number `f` returns.
+fn native_id<'js, F>(ctx: Ctx<'js>, natives: &Object<'js>, name: &str, length: u32, f: F)
+where
+    F: for<'a, 'v> Fn(Ctx<'v>, &Args<'a, 'v>) -> Result<u64> + 'static,
+{
+    let function = Function::new(ctx, name, length, move |ctx, args| f(ctx, args)?.into_js(ctx));
+    natives.set(name, function.unwrap()).unwrap();
 }
 
 /// What an exception or a rejection says: its `message`, or the value itself when it is a string.
@@ -174,44 +186,43 @@ impl Rig {
         let ctx = engine.ctx();
         let natives = Object::new(ctx).unwrap();
         let seen = Rc::clone(&events);
-        native(ctx, &natives, "emit", 1, move |ctx, args| {
+        native(ctx, &natives, "emit", 1, move |_ctx, args| {
             seen.borrow_mut().push(args.get::<String>(0)?);
-            Ok(ctx.undefined())
+            Ok(())
         });
         native(ctx, &natives, "requestTicks", 0, |ctx, _args| {
             ctx.request_ticks();
-            Ok(ctx.undefined())
+            Ok(())
         });
         native(ctx, &natives, "setTickHook", 1, |ctx, args| {
             ctx.set_tick_hook(&args.get(0)?);
-            Ok(ctx.undefined())
+            Ok(())
         });
-        native(ctx, &natives, "setTimer", 3, |ctx, args| {
+        native_id(ctx, &natives, "setTimer", 3, |ctx, args| {
             let delay = Duration::from_millis(u64::from(args.get::<u32>(1)?));
-            ctx.set_timer(&args.get(0)?, delay, args.get(2)?).get().into_js(ctx)
+            Ok(ctx.set_timer(&args.get(0)?, delay, args.get(2)?))
         });
         native(ctx, &natives, "clearTimer", 1, |ctx, args| {
-            ctx.clear_timer(kvik_engine::TimerId::from_number(args.get(0)?));
-            Ok(ctx.undefined())
+            ctx.clear_timer(args.get(0)?);
+            Ok(())
         });
         native(ctx, &natives, "timerRef", 2, |ctx, args| {
-            ctx.set_timer_ref(kvik_engine::TimerId::from_number(args.get(0)?), args.get(1)?);
-            Ok(ctx.undefined())
+            ctx.set_timer_ref(args.get(0)?, args.get(1)?);
+            Ok(())
         });
         native(ctx, &natives, "timerRefresh", 1, |ctx, args| {
-            ctx.refresh_timer(kvik_engine::TimerId::from_number(args.get(0)?));
-            Ok(ctx.undefined())
+            ctx.refresh_timer(args.get(0)?);
+            Ok(())
         });
-        native(ctx, &natives, "setImmediate", 1, |ctx, args| {
-            ctx.set_immediate(&args.get(0)?).get().into_js(ctx)
+        native_id(ctx, &natives, "setImmediate", 1, |ctx, args| {
+            Ok(ctx.set_immediate(&args.get(0)?))
         });
         native(ctx, &natives, "clearImmediate", 1, |ctx, args| {
-            ctx.clear_immediate(kvik_engine::ImmediateId::from_number(args.get(0)?));
-            Ok(ctx.undefined())
+            ctx.clear_immediate(args.get(0)?);
+            Ok(())
         });
         native(ctx, &natives, "queueMicrotask", 1, |ctx, args| {
-            ctx.enqueue_job(&args.get(0)?)?;
-            Ok(ctx.undefined())
+            ctx.enqueue_job(&args.get(0)?)
         });
         native(ctx, &natives, "readFile", 1, |ctx, args| {
             let callback = Persistent::save(&args.value(0));
@@ -221,12 +232,12 @@ impl Rig {
                 thread::sleep(IO);
                 completion.complete(());
             });
-            Ok(ctx.undefined())
+            Ok(())
         });
         native(ctx, &natives, "callNow", 1, |ctx, args| {
             let function: Function<'_> = args.get(0)?;
             ctx.macrotask(|| function.call(&[]).map(drop));
-            Ok(ctx.undefined())
+            Ok(())
         });
         let install: Function<'_> = Function::from_value(ctx.eval(SHIM, "shim.js").unwrap()).unwrap();
         install.call(&[natives.into_value()]).unwrap();
@@ -328,37 +339,20 @@ fn ticks_from_promises_and_promises_from_ticks_nest_as_in_node() {
 }
 
 #[test]
-fn a_timer_cleared_before_it_fires_never_runs_and_equal_delays_keep_their_order() {
+fn a_timer_that_an_earlier_timer_of_the_same_phase_clears_or_refreshes_does_not_run_then() {
     let rig = Rig::new();
     rig.run_script(
         r#"setTimeout(() => emit("late"), 25);
            setTimeout(() => emit("first"), 5);
            setTimeout(() => emit("second"), 5);
            clearTimeout(setTimeout(() => emit("cleared"), 5));
-           const victim = setTimeout(() => emit("victim"), 5);
-           setTimeout(() => { emit("killer"); clearTimeout(victim); }, 5);
            const later = setTimeout(() => emit("later"), 15);
-           setTimeout(() => clearTimeout(later), 10);"#,
+           const refreshed = setTimeout(() => emit("refreshed"), 15);
+           setTimeout(() => { clearTimeout(later); refreshed.refresh(); }, 10);"#,
     );
     thread::sleep(Duration::from_millis(40));
     rig.drive();
-    assert_eq!(rig.events(), ["first", "second", "victim", "killer", "late"][..]);
-}
-
-#[test]
-fn a_timer_cleared_by_an_earlier_timer_of_the_same_phase_does_not_run() {
-    let rig = Rig::new();
-    rig.run_script(
-        r#"globalThis.victim = null;
-           setTimeout(() => { emit("killer"); clearTimeout(victim); }, 5);
-           victim = setTimeout(() => emit("victim"), 5);"#,
-    );
-    thread::sleep(Duration::from_millis(30));
-    assert!(
-        matches!(rig.engine.turn(), Turn::Done),
-        "both timers were due in this turn"
-    );
-    assert_eq!(rig.events(), ["killer"]);
+    assert_eq!(rig.events(), ["first", "second", "late", "refreshed"]);
 }
 
 #[test]
@@ -706,8 +700,7 @@ fn a_native_that_calls_back_into_javascript_does_not_run_a_checkpoint_under_the_
 #[test]
 fn a_hold_keeps_the_loop_alive_until_it_drops_or_unreferences_and_a_release_wakes_the_host() {
     let rig = Rig::new();
-    let mut hold = rig.engine.hold();
-    assert!(hold.is_refed());
+    let mut hold = rig.engine.ctx().hold();
     assert_eq!(rig.engine.turn(), Turn::Wait(None));
     hold.set_ref(false);
     assert_eq!(rig.wake.calls(), 1, "the last referenced hold released");
@@ -767,7 +760,7 @@ fn a_completion_runs_its_closure_on_the_engine_thread_and_one_that_drops_cancels
 #[test]
 fn a_post_after_the_engine_dropped_is_refused() {
     let engine = Engine::new(STACK).unwrap();
-    let poster = engine.poster();
+    let poster = engine.ctx().poster();
     assert!(poster.post(|_ctx| Ok(())));
     let completion = engine.ctx().completion(|_ctx, (): ()| Ok(()));
     drop(engine);

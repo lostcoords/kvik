@@ -30,7 +30,7 @@ pub enum Type {
     Array,
     /// Any other object.
     Object,
-    /// A value of the engine that a script never sees, such as a module.
+    /// A value that a script never sees, such as a compiled module.
     Other,
 }
 
@@ -98,12 +98,6 @@ impl<'js> Value<'js> {
     pub fn is_undefined(&self) -> bool {
         // SAFETY: the check reads only the tag.
         unsafe { qjs::JS_IsUndefined(self.raw) }
-    }
-
-    /// Whether the value is `undefined` or `null`.
-    pub fn is_nullish(&self) -> bool {
-        // SAFETY: the checks read only the tag.
-        unsafe { qjs::JS_IsUndefined(self.raw) || qjs::JS_IsNull(self.raw) }
     }
 
     /// Whether the value is an object, a function included.

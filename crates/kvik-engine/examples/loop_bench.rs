@@ -109,9 +109,7 @@ fn main() {
     globals.set("print", print).unwrap();
     let set_timeout = Function::new(ctx, "setTimeout", 2, |ctx, args| {
         let callback: Function<'_> = args.get(0)?;
-        ctx.set_timer(&callback, Duration::from_millis(1), false)
-            .get()
-            .into_js(ctx)
+        ctx.set_timer(&callback, Duration::from_millis(1), false).into_js(ctx)
     })
     .unwrap();
     globals.set("setTimeout", set_timeout).unwrap();
@@ -120,8 +118,8 @@ fn main() {
     drive(&engine, &wake);
 
     let counter = Arc::new(AtomicUsize::new(0));
-    let hold = engine.hold();
-    let poster = engine.poster();
+    let hold = ctx.hold();
+    let poster = ctx.poster();
     let started = Instant::now();
     let sender = {
         let counter = Arc::clone(&counter);

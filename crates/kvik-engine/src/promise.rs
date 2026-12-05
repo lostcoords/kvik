@@ -70,11 +70,6 @@ impl<'js> Promise<'js> {
         // SAFETY: QuickJS gives the result with a new reference.
         unsafe { ctx.value(qjs::JS_PromiseResult(ctx.as_ptr(), self.as_raw())) }
     }
-
-    /// The object of the promise.
-    pub fn into_object(self) -> Object<'js> {
-        self.0
-    }
 }
 
 impl<'js> Deref for Promise<'js> {

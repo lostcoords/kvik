@@ -29,8 +29,6 @@ fn values_convert_both_ways_and_free_their_references() {
     assert_eq!(object.get::<Option<u32>>("missing").unwrap(), None);
 
     object.set("back", vec![1_u32, 2, 3]).unwrap();
-    let joined = ctx.eval("1", "test.js").unwrap();
-    drop(joined);
     let copy = object.clone();
     drop(object);
     assert_eq!(copy.get::<Value<'_>>("back").unwrap().type_of(), Type::Array);
@@ -63,8 +61,10 @@ fn a_lone_surrogate_reads_as_the_replacement_character() {
     let engine = Engine::new(STACK).unwrap();
     let ctx = engine.ctx();
     let value = ctx.eval("'a\\uD800b'", "test.js").unwrap();
-    let text = Str::of(&value).unwrap();
-    assert_eq!(text.to_str(), "a\u{FFFD}b");
+    assert_eq!(Str::of(&value).unwrap().to_str(), "a\u{FFFD}b");
+
+    let two = ctx.eval("'\\uDC00\\uD800é'", "test.js").unwrap();
+    assert_eq!(Str::of(&two).unwrap().to_str(), "\u{FFFD}\u{FFFD}é");
 
     let plain = ctx.eval("'plain'", "test.js").unwrap();
     assert!(matches!(
@@ -129,7 +129,10 @@ fn a_closure_keeps_its_capture_until_the_function_is_collected() {
         })
         .unwrap();
         ctx.globals().set("count", function).unwrap();
-        ctx.eval("count(); count(); count.name", "test.js").unwrap();
+        let name = ctx
+            .eval("count(); count(); count.name + count.length", "test.js")
+            .unwrap();
+        assert_eq!(Str::of(&name).unwrap().to_str(), "count0");
         assert_eq!(calls.get(), 2);
         assert_eq!(drops.get(), 0);
 

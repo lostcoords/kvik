@@ -25,8 +25,7 @@
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::cmp::Reverse;
-use std::collections::{BTreeMap, BinaryHeap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -44,10 +43,10 @@ use crate::persistent::Persistent;
 use crate::value::Value;
 
 /// The hook of an exception that no JavaScript catches.
-pub(crate) type UncaughtFn = dyn for<'v> Fn(Ctx<'v>, Value<'v>);
+type UncaughtFn = dyn for<'v> Fn(Ctx<'v>, Value<'v>);
 
 /// The hook of a promise that is rejected with no handler, with the promise and the reason.
-pub(crate) type UnhandledFn = dyn for<'v> Fn(Ctx<'v>, &Value<'v>, &Value<'v>) -> Result<()>;
+type UnhandledFn = dyn for<'v> Fn(Ctx<'v>, &Value<'v>, &Value<'v>) -> Result<()>;
 
 /// A callback of the engine thread.
 type Task = Box<dyn for<'v> FnOnce(Ctx<'v>) -> Result<()>>;
@@ -57,9 +56,6 @@ type PostedTask = Box<dyn for<'v> FnOnce(Ctx<'v>) -> Result<()> + Send>;
 
 /// The function that wakes the host.
 type Waker = Arc<dyn Fn() + Send + Sync>;
-
-/// How long a delay that does not fit the clock waits instead.
-const FAR: Duration = Duration::from_hours(8760);
 
 /// What a [`Engine::turn`] leaves to the host.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,39 +69,6 @@ pub enum Turn {
     /// waker fires, and then turns again. The next timer can be an unreferenced one: it still fires while the loop
     /// is alive.
     Wait(Option<Instant>),
-}
-
-/// A timer of [`Ctx::set_timer`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct TimerId(u64);
-
-impl TimerId {
-    /// The number of the timer, to hand it to JavaScript.
-    pub fn get(self) -> u64 {
-        self.0
-    }
-
-    /// The timer with the number `number`, which [`TimerId::get`] gave. A number that names no timer does nothing.
-    pub fn from_number(number: u64) -> Self {
-        Self(number)
-    }
-}
-
-/// An immediate of [`Ctx::set_immediate`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct ImmediateId(u64);
-
-impl ImmediateId {
-    /// The number of the immediate, to hand it to JavaScript.
-    pub fn get(self) -> u64 {
-        self.0
-    }
-
-    /// The immediate with the number `number`, which [`ImmediateId::get`] gave. A number that names no immediate
-    /// does nothing.
-    pub fn from_number(number: u64) -> Self {
-        Self(number)
-    }
 }
 
 /// What other threads share with the loop: the posted tasks, the waker, and the count of the holds.
@@ -131,13 +94,11 @@ impl Inbox {
     }
 
     /// Queue `task`, and wake the host when the queue was empty: a host that wakes drains all of it. A refused task
-    /// drops outside the lock.
+    /// drops after the lock is released, because a task can own a [`Hold`], whose drop takes the lock.
     fn post(&self, task: PostedTask) -> bool {
         let waker = {
             let mut queue = self.lock();
             if queue.closed {
-                drop(queue);
-                drop(task);
                 return false;
             }
             let first = queue.tasks.is_empty();
@@ -150,10 +111,12 @@ impl Inbox {
         true
     }
 
-    fn wake(&self) {
-        let waker = self.lock().waker.clone();
-        if let Some(waker) = waker {
-            waker();
+    fn release(&self) {
+        if self.holds.fetch_sub(1, Ordering::AcqRel) == 1 {
+            let waker = self.lock().waker.clone();
+            if let Some(waker) = waker {
+                waker();
+            }
         }
     }
 
@@ -161,21 +124,11 @@ impl Inbox {
         std::mem::take(&mut self.lock().tasks)
     }
 
-    fn is_empty(&self) -> bool {
-        self.lock().tasks.is_empty()
-    }
-
     /// Refuse each later post, and give back the tasks that wait.
     fn close(&self) -> Vec<PostedTask> {
         let mut queue = self.lock();
         queue.closed = true;
         std::mem::take(&mut queue.tasks)
-    }
-
-    fn release(&self) {
-        if self.holds.fetch_sub(1, Ordering::AcqRel) == 1 {
-            self.wake();
-        }
     }
 }
 
@@ -189,8 +142,7 @@ impl Poster {
     /// Queue `task` to run on the engine thread, in the next turn, as a macrotask. It runs with the other tasks
     /// that wait, in the order of the posts. The first post after the host drained the queue fires the waker.
     ///
-    /// The task gives no value to its poster: to settle a promise, keep its resolvers in a [`Completion`], which
-    /// runs a closure of the engine thread with the result of the work.
+    /// The task gives no value to its poster: to settle a promise, keep its resolvers in a [`Completion`].
     ///
     /// Returns `false`, and drops `task`, when the engine is gone.
     pub fn post(&self, task: impl for<'v> FnOnce(Ctx<'v>) -> Result<()> + Send + 'static) -> bool {
@@ -217,12 +169,7 @@ impl Hold {
         Self { inbox, refed: true }
     }
 
-    /// Whether the hold keeps the loop alive. It does until [`Hold::set_ref`] says otherwise.
-    pub fn is_refed(&self) -> bool {
-        self.refed
-    }
-
-    /// Make the hold keep the loop alive, or not, as `unref` and `ref` do in Node.
+    /// Make the hold keep the loop alive, or not, as `ref` and `unref` do in Node.
     pub fn set_ref(&mut self, refed: bool) {
         if refed == self.refed {
             return;
@@ -274,14 +221,21 @@ impl<T: Send + 'static> Completion<T> {
     ///
     /// Returns `false` when the engine is gone.
     pub fn complete(mut self, value: T) -> bool {
-        let Some(Armed { id, poster, hold }) = self.armed.take() else {
+        self.finish(Some(Box::new(value)))
+    }
+}
+
+impl<T> Completion<T> {
+    /// Post the end of the completion: the closure runs with `value`, or drops without one.
+    fn finish(&mut self, value: Option<Box<dyn Any + Send>>) -> bool {
+        let Some(armed) = self.armed.take() else {
             return false;
         };
-        poster.post(move |ctx| {
-            let _hold = hold;
-            let finish = state(ctx).completions.borrow_mut().pending.remove(&id);
-            match finish {
-                Some(finish) => finish(ctx, Box::new(value)),
+        armed.poster.post(move |ctx| {
+            let _hold = armed.hold;
+            let finish = state(ctx).completions.borrow_mut().pending.remove(&armed.id);
+            match finish.zip(value) {
+                Some((finish, value)) => finish(ctx, value),
                 None => Ok(()),
             }
         })
@@ -290,14 +244,7 @@ impl<T: Send + 'static> Completion<T> {
 
 impl<T> Drop for Completion<T> {
     fn drop(&mut self) {
-        if let Some(Armed { id, poster, hold }) = self.armed.take() {
-            poster.post(move |ctx| {
-                let _hold = hold;
-                let finish = state(ctx).completions.borrow_mut().pending.remove(&id);
-                drop(finish);
-                Ok(())
-            });
-        }
+        self.finish(None);
     }
 }
 
@@ -325,38 +272,33 @@ struct Timer {
     delay: Duration,
     repeat: bool,
     refed: bool,
-    /// Which arming of the timer is the live one: the entries of the heap with another number are stale.
+    /// The last arming of the timer, which is the live one: a due list that holds another number is stale.
     seq: u64,
-    /// The heap holds a live entry for the timer.
-    armed: bool,
+    deadline: Instant,
 }
 
-/// The timers: a heap by deadline and then by arming, and the table of the timers themselves. A clear or a refresh
-/// leaves a stale entry in the heap, which the heap skips when it reaches it, and which a rebuild drops when stale
-/// entries outnumber the timers.
+/// The timers: the table of the timers themselves, and their deadlines in order, by deadline and then by arming.
 #[derive(Default)]
 struct Timers {
-    entries: HashMap<TimerId, Timer>,
-    heap: BinaryHeap<Reverse<(Instant, u64, TimerId)>>,
+    entries: HashMap<u64, Timer>,
+    queue: BTreeMap<(Instant, u64), u64>,
     next_id: u64,
     next_seq: u64,
     /// How many timers are referenced.
     refed: usize,
-    /// How many stale entries the heap holds.
-    stale: usize,
 }
 
 impl Timers {
-    fn insert(&mut self, callback: Persistent, delay: Duration, repeat: bool) -> TimerId {
+    fn insert(&mut self, callback: Persistent, delay: Duration, repeat: bool) -> u64 {
         self.next_id += 1;
-        let id = TimerId(self.next_id);
+        let id = self.next_id;
         let timer = Timer {
             callback,
             delay,
             repeat,
             refed: true,
             seq: 0,
-            armed: false,
+            deadline: Instant::now(),
         };
         self.entries.insert(id, timer);
         self.refed += 1;
@@ -365,42 +307,27 @@ impl Timers {
     }
 
     /// Start the delay of the timer `id` now.
-    fn arm(&mut self, id: TimerId) {
+    fn arm(&mut self, id: u64) {
         let Some(timer) = self.entries.get_mut(&id) else {
             return;
         };
-        if timer.armed {
-            self.stale += 1;
-        }
+        self.queue.remove(&(timer.deadline, timer.seq));
         self.next_seq += 1;
         timer.seq = self.next_seq;
-        timer.armed = true;
-        let now = Instant::now();
-        let deadline = now
-            .checked_add(timer.delay)
-            .or_else(|| now.checked_add(FAR))
-            .unwrap_or(now);
-        self.heap.push(Reverse((deadline, timer.seq, id)));
-        if self.stale > 64 && self.stale > self.entries.len() {
-            let entries = &self.entries;
-            self.heap
-                .retain(|Reverse((_, seq, id))| entries.get(id).is_some_and(|timer| timer.armed && timer.seq == *seq));
-            self.stale = 0;
-        }
+        timer.deadline = Instant::now() + timer.delay;
+        self.queue.insert((timer.deadline, timer.seq), id);
     }
 
-    fn remove(&mut self, id: TimerId) -> Option<Timer> {
+    fn remove(&mut self, id: u64) -> Option<Timer> {
         let timer = self.entries.remove(&id)?;
-        if timer.armed {
-            self.stale += 1;
-        }
+        self.queue.remove(&(timer.deadline, timer.seq));
         if timer.refed {
             self.refed -= 1;
         }
         Some(timer)
     }
 
-    fn set_ref(&mut self, id: TimerId, refed: bool) {
+    fn set_ref(&mut self, id: u64, refed: bool) {
         let Some(timer) = self.entries.get_mut(&id) else {
             return;
         };
@@ -414,48 +341,25 @@ impl Timers {
         }
     }
 
-    /// Drop the stale entries at the top of the heap.
-    fn skip_stale(&mut self) {
-        while let Some(&Reverse((_, seq, id))) = self.heap.peek() {
-            if self
-                .entries
-                .get(&id)
-                .is_some_and(|timer| timer.armed && timer.seq == seq)
-            {
-                return;
-            }
-            self.heap.pop();
-            self.stale = self.stale.saturating_sub(1);
-        }
-    }
-
-    /// Take the timers that are due at `now`, in the order of their deadlines.
-    fn take_due(&mut self, now: Instant) -> Vec<(TimerId, u64)> {
+    /// Take the timers that are due at `now`, in the order of their deadlines, with the arming of each.
+    fn take_due(&mut self, now: Instant) -> Vec<(u64, u64)> {
         let mut due = Vec::new();
-        loop {
-            self.skip_stale();
-            let Some(&Reverse((deadline, seq, id))) = self.heap.peek() else {
-                return due;
-            };
-            if deadline > now {
-                return due;
-            }
-            self.heap.pop();
-            if let Some(timer) = self.entries.get_mut(&id) {
-                timer.armed = false;
-            }
+        while let Some(entry) = self.queue.first_entry()
+            && entry.key().0 <= now
+        {
+            let ((_, seq), id) = entry.remove_entry();
             due.push((id, seq));
         }
+        due
     }
 
-    fn next_deadline(&mut self) -> Option<Instant> {
-        self.skip_stale();
-        self.heap.peek().map(|Reverse((deadline, ..))| *deadline)
+    fn next_deadline(&self) -> Option<Instant> {
+        self.queue.first_key_value().map(|(&(deadline, _), _)| deadline)
     }
 
     /// The timer `id` ran its callback that came from the arming `seq`: a repeating timer waits again, and any other
     /// leaves the table, which this gives back. A timer that the callback cleared or refreshed stays as it is.
-    fn finish(&mut self, id: TimerId, seq: u64) -> Option<Timer> {
+    fn finish(&mut self, id: u64, seq: u64) -> Option<Timer> {
         let timer = self.entries.get(&id).filter(|timer| timer.seq == seq)?;
         if timer.repeat {
             self.arm(id);
@@ -471,6 +375,14 @@ impl Timers {
 struct Immediates {
     next: u64,
     queue: BTreeMap<u64, Persistent>,
+}
+
+impl Immediates {
+    /// Take the first immediate that was set before `barrier`.
+    fn pop_before(&mut self, barrier: u64) -> Option<Persistent> {
+        let entry = self.queue.first_entry()?;
+        (*entry.key() < barrier).then(|| entry.remove())
+    }
 }
 
 /// A promise that was rejected with no handler, and has none yet.
@@ -520,24 +432,17 @@ impl EventLoop {
     /// Drop everything that the loop keeps, while the runtime is alive: a persistent freed after the runtime frees
     /// nothing. Each queue leaves its borrow before its entries drop, because a finalizer can run.
     pub(crate) fn clear(&self) {
-        let posted = self.inbox.close();
-        let timers = std::mem::take(&mut *self.timers.borrow_mut());
-        let immediates = std::mem::take(&mut *self.immediates.borrow_mut());
-        let tasks = std::mem::take(&mut *self.tasks.borrow_mut());
-        let closers = std::mem::take(&mut *self.closers.borrow_mut());
-        let rejections = std::mem::take(&mut *self.rejections.borrow_mut());
-        let completions = std::mem::take(&mut *self.completions.borrow_mut());
-        let tick_hook = self.tick_hook.borrow_mut().take();
-        drop((
-            posted,
-            timers,
-            immediates,
-            tasks,
-            closers,
-            rejections,
-            completions,
-            tick_hook,
-        ));
+        let kept = (
+            self.inbox.close(),
+            self.timers.take(),
+            self.immediates.take(),
+            self.tasks.take(),
+            self.closers.take(),
+            self.rejections.take(),
+            self.completions.take(),
+            self.tick_hook.take(),
+        );
+        drop(kept);
     }
 
     /// What the host does after a turn.
@@ -548,11 +453,11 @@ impl EventLoop {
         let queued = !self.immediates.borrow().queue.is_empty()
             || !self.tasks.borrow().is_empty()
             || !self.closers.borrow().is_empty()
-            || !self.inbox.is_empty();
+            || !self.inbox.lock().tasks.is_empty();
         if queued {
             return Turn::Ready;
         }
-        let mut timers = self.timers.borrow_mut();
+        let timers = self.timers.borrow();
         if timers.refed == 0 && self.inbox.holds.load(Ordering::Acquire) == 0 {
             return Turn::Done;
         }
@@ -564,30 +469,6 @@ impl EventLoop {
 fn state(ctx: Ctx<'_>) -> &EventLoop {
     // SAFETY: the shared state lives as long as the engine, which `'js` borrows.
     unsafe { &shared(ctx.as_ptr()).event_loop }
-}
-
-/// An entry into JavaScript from the host. The exit of the outermost one runs the checkpoint.
-struct Entered<'js> {
-    ctx: Ctx<'js>,
-}
-
-impl<'js> Entered<'js> {
-    fn new(ctx: Ctx<'js>) -> Self {
-        let state = state(ctx);
-        state.depth.set(state.depth.get() + 1);
-        Self { ctx }
-    }
-}
-
-impl Drop for Entered<'_> {
-    fn drop(&mut self) {
-        let state = state(self.ctx);
-        let depth = state.depth.get() - 1;
-        state.depth.set(depth);
-        if depth == 0 {
-            checkpoint(self.ctx);
-        }
-    }
 }
 
 /// Run the ticks and the jobs until none is left, and then report the unhandled rejections, and run what the report
@@ -633,7 +514,7 @@ fn drain_jobs(ctx: Ctx<'_>) {
 /// Report each rejection that is still unhandled to the hook of the host, and say whether there was any.
 fn report_rejections(ctx: Ctx<'_>) -> bool {
     let state = state(ctx);
-    let rejections = std::mem::take(&mut *state.rejections.borrow_mut());
+    let rejections = state.rejections.take();
     if rejections.is_empty() {
         return false;
     }
@@ -677,74 +558,6 @@ where
     }
 }
 
-impl Engine {
-    /// Run one iteration of the loop without blocking, with the phases of Node: the timers that are due, the posted
-    /// tasks and then the queued tasks, the immediates that were queued before the phase began, and the close
-    /// callbacks. Each callback is a macrotask with a checkpoint after it. A timer or a task that a callback adds
-    /// waits for the next turn, and so does the immediate that an immediate adds.
-    ///
-    /// Call it from the host, outside JavaScript. A stopped loop does nothing and gives [`Turn::Done`].
-    pub fn turn(&self) -> Turn {
-        let ctx = self.ctx();
-        let state = state(ctx);
-        debug_assert_eq!(state.depth.get(), 0, "the host turns the loop outside JavaScript");
-        if !state.stopped.get() {
-            run_timers(ctx);
-            run_all(ctx, state.inbox.take());
-            let tasks = std::mem::take(&mut *state.tasks.borrow_mut());
-            run_all(ctx, tasks);
-            run_immediates(ctx);
-            let closers = std::mem::take(&mut *state.closers.borrow_mut());
-            run_all(ctx, closers);
-        }
-        state.status()
-    }
-
-    /// Call `f` for an exception that no JavaScript catches: a macrotask, a tick, or a job of
-    /// [`Ctx::enqueue_job`] that threw, or the main module that failed. Without a hook, the loop drops the exception
-    /// and goes on; a host that does not want that sets a hook that calls [`Ctx::stop_loop`]. A later call replaces
-    /// `f`.
-    pub fn set_uncaught<F>(&self, f: F)
-    where
-        F: for<'v> Fn(Ctx<'v>, Value<'v>) + 'static,
-    {
-        *state(self.ctx()).uncaught.borrow_mut() = Some(Rc::new(f));
-    }
-
-    /// Call `f` with the promise and the reason of each promise that is rejected and has no handler after a
-    /// checkpoint: the ticks and the jobs have run, and a handler that came in them counts. An `Err` of `f` goes to
-    /// [`Engine::set_uncaught`]. Without a hook, the loop forgets the rejection. A later call replaces `f`.
-    pub fn set_unhandled<F>(&self, f: F)
-    where
-        F: for<'v> Fn(Ctx<'v>, &Value<'v>, &Value<'v>) -> Result<()> + 'static,
-    {
-        *state(self.ctx()).unhandled.borrow_mut() = Some(Rc::new(f));
-    }
-
-    /// Call `waker` from the thread of a [`Poster`], when a post finds the queue empty, and when the last
-    /// referenced [`Hold`] drops or unreferences. The host makes its wait end, and turns the loop. A post that comes
-    /// while the host is not waiting must not be lost: the waker sets a flag that the wait reads. A later call
-    /// replaces `waker`.
-    pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
-        state(self.ctx()).inbox.lock().waker = Some(Arc::new(waker));
-    }
-
-    /// The poster of the engine.
-    pub fn poster(&self) -> Poster {
-        self.ctx().poster()
-    }
-
-    /// A new referenced hold of the loop.
-    pub fn hold(&self) -> Hold {
-        self.ctx().hold()
-    }
-
-    /// Stop the loop, as [`Ctx::stop_loop`] does.
-    pub fn stop_loop(&self) {
-        self.ctx().stop_loop();
-    }
-}
-
 /// Run each timer that is due.
 fn run_timers(ctx: Ctx<'_>) {
     let state = state(ctx);
@@ -778,19 +591,62 @@ fn run_immediates(ctx: Ctx<'_>) {
         if state.stopped.get() {
             return;
         }
-        let next = {
-            let mut immediates = state.immediates.borrow_mut();
-            match immediates.queue.first_key_value() {
-                Some((&key, _)) if key < barrier => immediates.queue.pop_first().map(|(_, callback)| callback),
-                _ => None,
-            }
+        let Some(callback) = state.immediates.borrow_mut().pop_before(barrier) else {
+            return;
         };
-        let Some(callback) = next else { return };
-        let Some(function) = Function::from_value(callback.restore(ctx)) else {
-            continue;
-        };
-        drop(callback);
-        ctx.macrotask(|| function.call(&[]).map(drop));
+        if let Some(function) = Function::from_value(callback.restore(ctx)) {
+            ctx.macrotask(|| function.call(&[]).map(drop));
+        }
+    }
+}
+
+impl Engine {
+    /// Run one iteration of the loop without blocking, with the phases of Node: the timers that are due, the posted
+    /// tasks and then the queued tasks, the immediates that were queued before the phase began, and the close
+    /// callbacks. Each callback is a macrotask with a checkpoint after it. A timer or a task that a callback adds
+    /// waits for the next turn, and so does the immediate that an immediate adds.
+    ///
+    /// Call it from the host, outside JavaScript. A stopped loop does nothing and gives [`Turn::Done`].
+    pub fn turn(&self) -> Turn {
+        let ctx = self.ctx();
+        let state = state(ctx);
+        if !state.stopped.get() {
+            run_timers(ctx);
+            run_all(ctx, state.inbox.take());
+            run_all(ctx, state.tasks.take());
+            run_immediates(ctx);
+            run_all(ctx, state.closers.take());
+        }
+        state.status()
+    }
+
+    /// Call `f` for an exception that no JavaScript catches: a macrotask, a tick, or a job of
+    /// [`Ctx::enqueue_job`] that threw, or the main module that failed. Without a hook, the loop drops the exception
+    /// and goes on; a host that does not want that sets a hook that calls [`Ctx::stop_loop`]. A later call replaces
+    /// `f`.
+    pub fn set_uncaught<F>(&self, f: F)
+    where
+        F: for<'v> Fn(Ctx<'v>, Value<'v>) + 'static,
+    {
+        *state(self.ctx()).uncaught.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Call `f` with the promise and the reason of each promise that is rejected and has no handler after a
+    /// checkpoint: the ticks and the jobs have run, and a handler that came in them counts. An `Err` of `f` goes to
+    /// [`Engine::set_uncaught`]. Without a hook, the loop forgets the rejection. A later call replaces `f`.
+    pub fn set_unhandled<F>(&self, f: F)
+    where
+        F: for<'v> Fn(Ctx<'v>, &Value<'v>, &Value<'v>) -> Result<()> + 'static,
+    {
+        *state(self.ctx()).unhandled.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Call `waker` from the thread of a [`Poster`], when a post finds the queue empty, and when the last
+    /// referenced [`Hold`] drops or unreferences. The host makes its wait end, and turns the loop. A post that comes
+    /// while the host is not waiting must not be lost: the waker sets a flag that the wait reads. A later call
+    /// replaces `waker`.
+    pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
+        state(self.ctx()).inbox.lock().waker = Some(Arc::new(waker));
     }
 }
 
@@ -817,9 +673,7 @@ impl<'js> Ctx<'js> {
     /// Set the function that runs the `process.nextTick` queue: [`Ctx::request_ticks`] makes the next checkpoint
     /// call it, before the jobs. It runs the whole queue and returns. A later call replaces the hook.
     pub fn set_tick_hook(self, hook: &Function<'js>) {
-        let hook = Persistent::save(hook);
-        let replaced = state(self).tick_hook.borrow_mut().replace(hook);
-        drop(replaced);
+        drop(state(self).tick_hook.replace(Some(Persistent::save(hook))));
     }
 
     /// Ask the next checkpoint to call the tick hook. It does nothing when the queue is empty, so JavaScript asks
@@ -833,11 +687,16 @@ impl<'js> Ctx<'js> {
     /// entry point of a CJS module is one. A native function that wants the exception of the function that it
     /// calls does not use it: it calls the function.
     pub fn macrotask(self, f: impl FnOnce() -> Result<()>) {
-        let entered = Entered::new(self);
+        let state = state(self);
+        state.depth.set(state.depth.get() + 1);
         if f().is_err() {
             report_thrown(self);
         }
-        drop(entered);
+        let depth = state.depth.get() - 1;
+        state.depth.set(depth);
+        if depth == 0 {
+            checkpoint(self);
+        }
     }
 
     /// Start the ES module `name` as the main module ([`Ctx::import_main`]) in a job, inside a macrotask. The import
@@ -866,43 +725,43 @@ impl<'js> Ctx<'js> {
     }
 
     /// Call `callback` with no argument after `delay`, as a macrotask in the timers phase, and every `delay` after
-    /// that when `repeat` is true. The timer is referenced. The caller clamps the delay as its API says: Node makes
-    /// it at least a millisecond.
-    pub fn set_timer(self, callback: &Function<'js>, delay: Duration, repeat: bool) -> TimerId {
+    /// that when `repeat` is true. The timer is referenced. The caller clamps the delay as its API says, as Node
+    /// does: a delay that overflows the clock panics.
+    pub fn set_timer(self, callback: &Function<'js>, delay: Duration, repeat: bool) -> u64 {
         let callback = Persistent::save(callback);
         state(self).timers.borrow_mut().insert(callback, delay, repeat)
     }
 
     /// Cancel the timer `id`. A timer that ran or was cleared before does nothing.
-    pub fn clear_timer(self, id: TimerId) {
+    pub fn clear_timer(self, id: u64) {
         let removed = state(self).timers.borrow_mut().remove(id);
         drop(removed);
     }
 
     /// Make the timer `id` keep the loop alive, or not.
-    pub fn set_timer_ref(self, id: TimerId, refed: bool) {
+    pub fn set_timer_ref(self, id: u64, refed: bool) {
         state(self).timers.borrow_mut().set_ref(id, refed);
     }
 
     /// Start the delay of the timer `id` again. A timer that finished and left the loop does nothing.
-    pub fn refresh_timer(self, id: TimerId) {
+    pub fn refresh_timer(self, id: u64) {
         state(self).timers.borrow_mut().arm(id);
     }
 
     /// Call `callback` with no argument as a macrotask in the immediates phase of the next turn that has not
     /// begun, after the tasks.
-    pub fn set_immediate(self, callback: &Function<'js>) -> ImmediateId {
+    pub fn set_immediate(self, callback: &Function<'js>) -> u64 {
         let callback = Persistent::save(callback);
         let mut immediates = state(self).immediates.borrow_mut();
         let id = immediates.next;
         immediates.next += 1;
         immediates.queue.insert(id, callback);
-        ImmediateId(id)
+        id
     }
 
     /// Cancel the immediate `id`. An immediate that ran or was cleared before does nothing.
-    pub fn clear_immediate(self, id: ImmediateId) {
-        let removed = state(self).immediates.borrow_mut().queue.remove(&id.0);
+    pub fn clear_immediate(self, id: u64) {
+        let removed = state(self).immediates.borrow_mut().queue.remove(&id);
         drop(removed);
     }
 
@@ -925,15 +784,12 @@ impl<'js> Ctx<'js> {
     ) -> Completion<T> {
         let finish: Finish = Box::new(move |ctx, value| match value.downcast::<T>() {
             Ok(value) => finish(ctx, *value),
-            Err(_) => Err(ctx.throw_type_error("a completion got a value of another type")),
+            Err(_) => unreachable!("a completion gets the type that it was made with"),
         });
-        let id = {
-            let mut completions = state(self).completions.borrow_mut();
-            completions.next += 1;
-            let id = completions.next;
-            completions.pending.insert(id, finish);
-            id
-        };
+        let mut completions = state(self).completions.borrow_mut();
+        completions.next += 1;
+        let id = completions.next;
+        completions.pending.insert(id, finish);
         Completion {
             armed: Some(Armed {
                 id,

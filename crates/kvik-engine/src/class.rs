@@ -2,7 +2,7 @@
 //! marks what it holds for the cycle collector.
 
 use std::any::TypeId;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::fmt;
 use std::marker::PhantomData;
@@ -13,23 +13,21 @@ use kvik_engine_sys as qjs;
 
 use crate::convert::{FromJs, IntoJs, wrong_type};
 use crate::ctx::{Ctx, c_string};
-use crate::error::{Result, Thrown};
+use crate::error::Result;
 use crate::object::Object;
 use crate::value::Value;
 
-/// The class id of the holder of a native closure. QuickJS numbers its own classes below it, which
-/// [`Engine::new`](crate::Engine::new) checks.
+/// The class id of the holder of a native closure. QuickJS numbers its own classes below it: a clash makes
+/// [`Engine::new`](crate::Engine::new) fail.
 pub(crate) const CLOSURE_CLASS: u32 = 127;
 
 /// The first class id of Rust types.
 const FIRST_CLASS: u32 = CLOSURE_CLASS + 1;
 
 thread_local! {
-    /// The class id of each Rust type. An engine runs on one thread, so ids that are the same for each runtime of the
-    /// thread are enough, and need no lock.
-    static CLASSES: RefCell<Vec<(TypeId, u32)>> = const { RefCell::new(Vec::new()) };
-    /// The next class id of this thread.
-    static NEXT_CLASS: Cell<u32> = const { Cell::new(FIRST_CLASS) };
+    /// The Rust types that have a class on this thread: the class id of a type is [`FIRST_CLASS`] plus its position.
+    /// An engine runs on one thread, so ids that are the same for each runtime of the thread are enough.
+    static CLASSES: RefCell<Vec<TypeId>> = const { RefCell::new(Vec::new()) };
 }
 
 /// A Rust type that lives inside a JavaScript object, made by [`Instance::new`].
@@ -37,8 +35,9 @@ pub trait Class: Sized + 'static {
     /// The name of the class: ASCII text.
     const NAME: &'static str;
 
-    /// Mark each [`Persistent`](crate::Persistent) that `self` holds, with [`Persistent::trace`](crate::Persistent::trace).
-    /// A persistent that no trace marks keeps its object alive for good when the object holds the instance.
+    /// Mark each [`Persistent`](crate::Persistent) that `self` holds, with
+    /// [`Persistent::trace`](crate::Persistent::trace). A persistent that no trace marks keeps its object alive for
+    /// good when the object holds the instance.
     ///
     /// The collector calls this at any allocation, while a native function may hold a borrow of `self`: read each
     /// `RefCell` with `try_borrow`.
@@ -66,22 +65,19 @@ impl fmt::Debug for Tracer {
     }
 }
 
-/// The class id of `T` on this thread, when it has one.
-fn known_id<T: Class>() -> Option<u32> {
-    CLASSES.with_borrow(|classes| {
-        classes
-            .iter()
-            .find(|(kind, _)| *kind == TypeId::of::<T>())
-            .map(|&(_, id)| id)
-    })
-}
-
 /// The class id of `T` on this thread, made on the first call.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a program has far fewer than 2^32 Rust types"
+)]
 fn id<T: Class>() -> u32 {
-    known_id::<T>().unwrap_or_else(|| {
-        let id = NEXT_CLASS.replace(NEXT_CLASS.get() + 1);
-        CLASSES.with_borrow_mut(|classes| classes.push((TypeId::of::<T>(), id)));
-        id
+    CLASSES.with_borrow_mut(|classes| {
+        let kind = TypeId::of::<T>();
+        let index = classes.iter().position(|known| *known == kind).unwrap_or_else(|| {
+            classes.push(kind);
+            classes.len() - 1
+        });
+        FIRST_CLASS + index as u32
     })
 }
 
@@ -111,25 +107,17 @@ fn registered<T: Class>(ctx: Ctx<'_>) -> Result<u32> {
 
 /// The finalizer of a class: drop the data of the object.
 unsafe extern "C" fn finalize<T: Class>(_runtime: *mut qjs::JSRuntime, value: qjs::JSValue) {
-    // SAFETY: the object has the class of `T`, whose opaque pointer is a leaked `Box<T>` or null, and the finalizer
-    // runs once.
-    unsafe {
-        let data = qjs::JS_GetOpaque(value, qjs::JS_GetClassID(value)).cast::<T>();
-        if !data.is_null() {
-            drop(Box::from_raw(data));
-        }
-    }
+    // SAFETY: the object has the class of `T`, and `Instance::new` sets its opaque pointer to a leaked `Box<T>` at
+    // once. The finalizer runs once.
+    drop(unsafe { Box::from_raw(qjs::JS_GetOpaque(value, qjs::JS_GetClassID(value)).cast::<T>()) });
 }
 
 /// The mark hook of a class: let the data trace what it holds.
 unsafe extern "C" fn mark<T: Class>(runtime: *mut qjs::JSRuntime, value: qjs::JSValue, mark: qjs::JS_MarkFunc) {
-    // SAFETY: the object has the class of `T`, whose opaque pointer is a leaked `Box<T>` or null.
-    unsafe {
-        let data = qjs::JS_GetOpaque(value, qjs::JS_GetClassID(value)).cast::<T>();
-        if let Some(data) = data.as_ref() {
-            data.trace(&mut Tracer { runtime, mark });
-        }
-    }
+    // SAFETY: the object has the class of `T`, and `Instance::new` sets its opaque pointer to a leaked `Box<T>` at
+    // once.
+    let data = unsafe { &*qjs::JS_GetOpaque(value, qjs::JS_GetClassID(value)).cast::<T>() };
+    data.trace(&mut Tracer { runtime, mark });
 }
 
 /// An object that holds a [`Class`] value of type `T`: a handle with one reference to the object.
@@ -143,16 +131,13 @@ impl<'js, T: Class> Instance<'js, T> {
     ///
     /// # Errors
     ///
-    /// Returns [`Thrown`] when the engine is out of memory. `data` drops then.
+    /// Returns [`Thrown`](crate::Thrown) when the engine is out of memory. `data` drops then.
     pub fn new(ctx: Ctx<'js>, data: T) -> Result<Self> {
         let id = registered::<T>(ctx)?;
         // SAFETY: the class is registered, and QuickJS gives a new object or the exception marker.
         let object = unsafe { ctx.check(qjs::JS_NewObjectClass(ctx.as_ptr(), id))? };
-        // SAFETY: the object has the class of `T`, and the finalizer drops the box.
-        let status = unsafe { qjs::JS_SetOpaque(object.as_raw(), Box::into_raw(Box::new(data)).cast::<c_void>()) };
-        if status < 0 {
-            return Err(Thrown);
-        }
+        // SAFETY: the object is an object, and the finalizer drops the box. Nothing runs JavaScript before the call.
+        unsafe { qjs::JS_SetOpaque(object.as_raw(), Box::into_raw(Box::new(data)).cast::<c_void>()) };
         Ok(Self {
             object: Object::from_value_unchecked(object),
             _data: PhantomData,
@@ -161,9 +146,8 @@ impl<'js, T: Class> Instance<'js, T> {
 
     /// The instance of `value`, or `None` when `value` is no object made by [`Instance::new`] with a `T`.
     pub fn from_value(value: Value<'js>) -> Option<Self> {
-        let id = known_id::<T>()?;
-        // SAFETY: the check reads only the class of the value.
-        let data = unsafe { qjs::JS_GetOpaque(value.as_raw(), id) };
+        // SAFETY: the call reads only the class of the value, and gives null for another class.
+        let data = unsafe { qjs::JS_GetOpaque(value.as_raw(), id::<T>()) };
         (!data.is_null()).then(|| Self {
             object: Object::from_value_unchecked(value),
             _data: PhantomData,
@@ -173,14 +157,8 @@ impl<'js, T: Class> Instance<'js, T> {
     /// The data. Change it through a `Cell` or a `RefCell` of `T`.
     pub fn get(&self) -> &T {
         // SAFETY: the opaque pointer of an object of this class is a leaked `Box<T>`, which stays valid while the
-        // object lives, and the instance holds a reference to the object. `from_value` and `new` check that the
-        // pointer is set.
+        // object lives, and the instance holds a reference to the object.
         unsafe { &*qjs::JS_GetOpaque(self.object.as_raw(), id::<T>()).cast::<T>() }
-    }
-
-    /// The object of the instance.
-    pub fn into_object(self) -> Object<'js> {
-        self.object
     }
 }
 
