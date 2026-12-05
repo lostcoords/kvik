@@ -41,7 +41,7 @@ fn a_conversion_checks_the_type_and_the_range_without_coercion() {
     let object = Object::from_value(ctx.eval("({ s: '5', n: -1, f: 1.5 })", "test.js").unwrap()).unwrap();
 
     assert!(object.get::<u32>("s").is_err());
-    assert_eq!(caught_message(ctx).as_deref(), Some("expected a number, got String"));
+    assert_eq!(caught_message(ctx).as_deref(), Some("expected a number, got string"));
     assert!(object.get::<u32>("n").is_err());
     assert_eq!(
         caught_message(ctx).as_deref(),
@@ -53,7 +53,7 @@ fn a_conversion_checks_the_type_and_the_range_without_coercion() {
         Some("expected an integer of i64, got 1.5")
     );
     assert!(object.get::<String>("n").is_err());
-    assert_eq!(caught_message(ctx).as_deref(), Some("expected a string, got Number"));
+    assert_eq!(caught_message(ctx).as_deref(), Some("expected a string, got number"));
 }
 
 #[test]
@@ -61,14 +61,14 @@ fn a_lone_surrogate_reads_as_the_replacement_character() {
     let engine = Engine::new(STACK).unwrap();
     let ctx = engine.ctx();
     let value = ctx.eval("'a\\uD800b'", "test.js").unwrap();
-    assert_eq!(Str::of(&value).unwrap().to_str(), "a\u{FFFD}b");
+    assert_eq!(Str::of(&value).unwrap().to_string_lossy(), "a\u{FFFD}b");
 
     let two = ctx.eval("'\\uDC00\\uD800é'", "test.js").unwrap();
-    assert_eq!(Str::of(&two).unwrap().to_str(), "\u{FFFD}\u{FFFD}é");
+    assert_eq!(Str::of(&two).unwrap().to_string_lossy(), "\u{FFFD}\u{FFFD}é");
 
     let plain = ctx.eval("'plain'", "test.js").unwrap();
     assert!(matches!(
-        Str::of(&plain).unwrap().to_str(),
+        Str::of(&plain).unwrap().to_string_lossy(),
         std::borrow::Cow::Borrowed("plain")
     ));
 }
@@ -89,7 +89,7 @@ fn a_native_function_takes_its_arguments_and_throws_on_a_bad_one() {
     let sum = ctx.eval("add(2, 3)", "test.js").unwrap();
     assert_eq!(sum.as_number(), Some(5.0));
     let name = ctx.eval("add.name + add.length", "test.js").unwrap();
-    assert_eq!(Str::of(&name).unwrap().to_str(), "add2");
+    assert_eq!(Str::of(&name).unwrap().to_string_lossy(), "add2");
 
     let error = ctx
         .eval(
@@ -98,8 +98,8 @@ fn a_native_function_takes_its_arguments_and_throws_on_a_bad_one() {
         )
         .unwrap();
     assert_eq!(
-        Str::of(&error).unwrap().to_str(),
-        "TypeError: expected a number, got String"
+        Str::of(&error).unwrap().to_string_lossy(),
+        "TypeError: expected a number, got string"
     );
 }
 
@@ -132,7 +132,7 @@ fn a_closure_keeps_its_capture_until_the_function_is_collected() {
         let name = ctx
             .eval("count(); count(); count.name + count.length", "test.js")
             .unwrap();
-        assert_eq!(Str::of(&name).unwrap().to_str(), "count0");
+        assert_eq!(Str::of(&name).unwrap().to_string_lossy(), "count0");
         assert_eq!(calls.get(), 2);
         assert_eq!(drops.get(), 0);
 
@@ -152,7 +152,7 @@ fn a_panic_of_a_native_throws_an_error_to_the_script() {
 
     let message = ctx.eval("try { boom() } catch (e) { e.message }", "test.js").unwrap();
     assert_eq!(
-        Str::of(&message).unwrap().to_str(),
+        Str::of(&message).unwrap().to_string_lossy(),
         "a native function panicked: broken invariant"
     );
 }
@@ -186,5 +186,56 @@ fn a_deep_recursion_throws_a_range_error() {
             "test.js",
         )
         .unwrap();
-    assert_eq!(Str::of(&name).unwrap().to_str(), "RangeError");
+    assert_eq!(Str::of(&name).unwrap().to_string_lossy(), "RangeError");
+}
+
+thread_local! {
+    /// The drops of [`Guard`].
+    static GUARD_DROPS: Cell<u32> = const { Cell::new(0) };
+}
+
+/// A capture with no bytes that counts its drops.
+struct Guard;
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        GUARD_DROPS.set(GUARD_DROPS.get() + 1);
+    }
+}
+
+#[test]
+fn a_capture_with_no_bytes_drops_with_its_function() {
+    {
+        let engine = Engine::new(STACK).unwrap();
+        let ctx = engine.ctx();
+        let guard = Guard;
+        let function = Function::new(ctx, "guarded", 0, move |ctx, _args| {
+            let _guard = &guard;
+            Ok(ctx.undefined())
+        })
+        .unwrap();
+        ctx.globals().set("guarded", function).unwrap();
+        ctx.eval("guarded()", "test.js").unwrap();
+        assert_eq!(GUARD_DROPS.get(), 0);
+    }
+    assert_eq!(GUARD_DROPS.get(), 1);
+}
+
+#[test]
+fn catch_with_no_exception_gives_undefined() {
+    let engine = Engine::new(STACK).unwrap();
+    assert_eq!(engine.ctx().catch().type_of(), Type::Undefined);
+}
+
+#[test]
+fn a_thrown_message_keeps_all_its_text_and_a_key_keeps_its_zero_byte() {
+    let engine = Engine::new(STACK).unwrap();
+    let ctx = engine.ctx();
+    let long = "é".repeat(300);
+    ctx.throw_type_error(&long);
+    assert_eq!(caught_message(ctx).as_deref(), Some(long.as_str()));
+
+    let object = Object::new(ctx).unwrap();
+    object.set("a", 1).unwrap();
+    assert_eq!(object.get::<Option<u32>>("a\0b").unwrap(), None);
 }

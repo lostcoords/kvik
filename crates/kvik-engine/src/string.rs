@@ -10,7 +10,7 @@ use crate::error::{Result, Thrown};
 use crate::value::Value;
 
 /// The UTF-8 text of a string, which the engine keeps until the drop. A string can hold a lone surrogate, which UTF-8
-/// has no form for: [`Str::to_str`] gives it as U+FFFD, as `TextEncoder` does.
+/// has no form for: [`Str::to_string_lossy`] gives it as U+FFFD, as `TextEncoder` does.
 pub struct Str<'js> {
     ctx: Ctx<'js>,
     text: *const std::ffi::c_char,
@@ -38,7 +38,7 @@ impl<'js> Str<'js> {
     ///
     /// QuickJS writes a lone surrogate as three bytes of WTF-8 that start with `ED`. UTF-8 rejects them one byte at a
     /// time, so the `ED` gives the U+FFFD and the two bytes after it give none.
-    pub fn to_str(&self) -> Cow<'_, str> {
+    pub fn to_string_lossy(&self) -> Cow<'_, str> {
         // SAFETY: QuickJS keeps `length` bytes at `text` until `JS_FreeCString`.
         let bytes: &[u8] = unsafe { std::slice::from_raw_parts(self.text.cast(), self.length) };
         if bytes.is_ascii() || !bytes.windows(2).any(|pair| pair[0] == 0xED && pair[1] >= 0xA0) {
@@ -55,11 +55,6 @@ impl<'js> Str<'js> {
         }
         Cow::Owned(text)
     }
-
-    /// The text as a `String`, with each lone surrogate as U+FFFD.
-    pub fn to_string_lossy(&self) -> String {
-        self.to_str().into_owned()
-    }
 }
 
 impl Drop for Str<'_> {
@@ -71,6 +66,6 @@ impl Drop for Str<'_> {
 
 impl fmt::Debug for Str<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(&self.to_str(), f)
+        fmt::Debug::fmt(&self.to_string_lossy(), f)
     }
 }

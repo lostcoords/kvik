@@ -34,7 +34,7 @@ pub trait IntoJs<'js> {
 pub(crate) fn wrong_type(value: &Value<'_>, expected: &str) -> Thrown {
     value
         .ctx()
-        .throw_type_error(&format!("expected {expected}, got {:?}", value.type_of()))
+        .throw_type_error(&format!("expected {expected}, got {}", value.type_of()))
 }
 
 impl<'js> FromJs<'js> for Value<'js> {
@@ -72,7 +72,7 @@ impl<'js> FromJs<'js> for Str<'js> {
 
 impl<'js> FromJs<'js> for String {
     fn from_js(value: &Value<'js>) -> Result<Self> {
-        Str::from_js(value).map(|text| text.to_string_lossy())
+        Str::from_js(value).map(|text| text.to_string_lossy().into_owned())
     }
 }
 

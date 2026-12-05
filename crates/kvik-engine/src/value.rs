@@ -34,6 +34,25 @@ pub enum Type {
     Other,
 }
 
+impl fmt::Display for Type {
+    /// The name of the type as an error message gives it: the name of `typeof`, with `null` and `array` apart.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Undefined => "undefined",
+            Self::Null => "null",
+            Self::Bool => "boolean",
+            Self::Number => "number",
+            Self::BigInt => "bigint",
+            Self::String => "string",
+            Self::Symbol => "symbol",
+            Self::Function => "function",
+            Self::Array => "array",
+            Self::Object => "object",
+            Self::Other => "an engine value",
+        })
+    }
+}
+
 /// A JavaScript value that holds one reference. A clone adds a reference, and a drop frees one.
 pub struct Value<'js> {
     ctx: Ctx<'js>,

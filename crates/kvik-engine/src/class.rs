@@ -2,12 +2,13 @@
 //! marks what it holds for the cycle collector.
 
 use std::any::TypeId;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ops::Deref;
 use std::ptr;
+use std::rc::Rc;
 
 use kvik_engine_sys as qjs;
 
@@ -17,12 +18,9 @@ use crate::error::Result;
 use crate::object::Object;
 use crate::value::Value;
 
-/// The class id of the holder of a native closure. QuickJS numbers its own classes below it: a clash makes
-/// [`Engine::new`](crate::Engine::new) fail.
-pub(crate) const CLOSURE_CLASS: u32 = 127;
-
-/// The first class id of Rust types.
-const FIRST_CLASS: u32 = CLOSURE_CLASS + 1;
+/// The first class id of Rust types. QuickJS numbers its own classes below it, about 70 of them, and allocates no
+/// other id: a clash makes the registration of the class fail.
+const FIRST_CLASS: u32 = 128;
 
 thread_local! {
     /// The Rust types that have a class on this thread: the class id of a type is [`FIRST_CLASS`] plus its position.
@@ -52,10 +50,15 @@ pub struct Tracer {
 
 impl Tracer {
     /// Mark `value` of `runtime` as held by the class that traces.
-    pub(crate) fn mark(&mut self, runtime: *mut qjs::JSRuntime, value: qjs::JSValue) {
-        assert!(runtime == self.runtime, "a class holds a persistent of another engine");
+    pub(crate) fn mark(&mut self, alive: &Rc<Cell<bool>>, value: qjs::JSValue) {
+        // SAFETY: the collector runs this call while the engine of the runtime lives, so its shared state does.
+        let shared = unsafe { &*qjs::JS_GetRuntimeOpaque(self.runtime).cast::<crate::engine::Shared>() };
+        assert!(
+            Rc::ptr_eq(alive, &shared.alive),
+            "a class holds a persistent of another engine"
+        );
         // SAFETY: the collector runs this call of the runtime, and the value belongs to the runtime.
-        unsafe { qjs::JS_MarkValue(runtime, value, self.mark) }
+        unsafe { qjs::JS_MarkValue(self.runtime, value, self.mark) }
     }
 }
 
@@ -102,6 +105,10 @@ fn registered<T: Class>(ctx: Ctx<'_>) -> Result<u32> {
     if unsafe { qjs::JS_NewClass(runtime, id, &raw const definition) } < 0 {
         return Err(ctx.throw_error(&format!("the class {} could not be registered", T::NAME)));
     }
+    let prototype = Object::new(ctx)?;
+    // SAFETY: the context takes the reference of the prototype, a plain object: an instance gets `Object.prototype`
+    // through it, so `String(instance)` works.
+    unsafe { qjs::JS_SetClassProto(ctx.as_ptr(), id, prototype.into_value().into_raw()) };
     Ok(id)
 }
 

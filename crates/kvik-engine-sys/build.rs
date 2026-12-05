@@ -10,8 +10,7 @@ fn main() {
         .define("_GNU_SOURCE", None)
         .flag("-funsigned-char")
         .flag("-fwrapv")
-        .warnings(false)
-        .extra_warnings(false);
+        .warnings(false);
     if std::env::var("PROFILE").as_deref() == Ok("release") {
         build.define("NDEBUG", None);
     }

@@ -14,7 +14,8 @@ use crate::value::Value;
 #[derive(Clone, Copy)]
 pub struct Ctx<'js> {
     raw: NonNull<qjs::JSContext>,
-    /// Makes `'js` invariant, so a value of one engine borrow never passes as a value of another.
+    /// Makes `'js` invariant. It ties a value to a borrow of an engine; it does not keep the values of two engines on one
+    /// thread apart, so a host keeps one engine per thread, as kvik does.
     _scope: PhantomData<fn(&'js ()) -> &'js ()>,
 }
 
@@ -110,32 +111,48 @@ impl<'js> Ctx<'js> {
 
     /// Throw a `TypeError` with `message`.
     pub fn throw_type_error(self, message: &str) -> Thrown {
-        // SAFETY: the format reads one C string.
-        unsafe { qjs::JS_ThrowTypeError(self.as_ptr(), c"%s".as_ptr(), c_string(message).as_ptr()) };
-        Thrown
+        self.throw_new("TypeError", message)
     }
 
     /// Throw a `RangeError` with `message`.
     pub fn throw_range_error(self, message: &str) -> Thrown {
-        // SAFETY: the format reads one C string.
-        unsafe { qjs::JS_ThrowRangeError(self.as_ptr(), c"%s".as_ptr(), c_string(message).as_ptr()) };
-        Thrown
+        self.throw_new("RangeError", message)
+    }
+
+    /// Throw a `SyntaxError` with `message`.
+    pub fn throw_syntax_error(self, message: &str) -> Thrown {
+        self.throw_new("SyntaxError", message)
     }
 
     /// Throw an `Error` with `message`.
     pub fn throw_error(self, message: &str) -> Thrown {
-        // SAFETY: `JS_NewError` gives a new error object.
-        let error = unsafe { Object::from_value_unchecked(self.value(qjs::JS_NewError(self.as_ptr()))) };
-        match error.define("message", message, false) {
-            Ok(()) => self.throw(error.into_value()),
+        self.throw_new("Error", message)
+    }
+
+    /// Throw `new <class>(message)`, with the global error class `class`. The constructor keeps the whole message,
+    /// where the `JS_Throw*Error` functions of QuickJS cut it at 255 bytes.
+    fn throw_new(self, class: &str, message: &str) -> Thrown {
+        let made = self
+            .globals()
+            .get::<crate::Function<'js>>(class)
+            .and_then(|class| class.construct(&[crate::IntoJs::into_js(message, self)?]));
+        match made {
+            Ok(error) => self.throw(error),
             Err(thrown) => thrown,
         }
     }
 
     /// Take the exception that waits in the context: the value of the last [`Thrown`].
     pub fn catch(self) -> Value<'js> {
-        // SAFETY: QuickJS gives the exception with its reference, and `undefined` when none waits.
-        unsafe { self.value(qjs::JS_GetException(self.as_ptr())) }
+        // SAFETY: QuickJS gives the exception with its reference, and `JS_UNINITIALIZED`, which holds none, when none
+        // waits.
+        let raw = unsafe { qjs::JS_GetException(self.as_ptr()) };
+        // SAFETY: the tag reads only the value.
+        if unsafe { qjs::JS_VALUE_GET_TAG(raw) } == qjs::JS_TAG_UNINITIALIZED {
+            return self.undefined();
+        }
+        // SAFETY: the exception is a value of this context with its reference.
+        unsafe { self.value(raw) }
     }
 }
 

@@ -6,13 +6,38 @@ use std::ops::Deref;
 use kvik_engine_sys as qjs;
 
 use crate::convert::{FromJs, IntoJs};
-use crate::ctx::{Ctx, c_string};
+use crate::ctx::Ctx;
 use crate::error::{Result, Thrown};
 use crate::value::{Type, Value};
 
 /// `Ok` when the `status` of a QuickJS call is not negative, and [`Thrown`] when the call threw.
 fn succeeded(status: i32) -> Result<()> {
     if status < 0 { Err(Thrown) } else { Ok(()) }
+}
+
+/// The atom of a property key, with all of its bytes: a key with a zero byte is its own key. The drop frees it.
+struct Atom<'js> {
+    ctx: Ctx<'js>,
+    raw: qjs::JSAtom,
+}
+
+impl<'js> Atom<'js> {
+    fn new(ctx: Ctx<'js>, key: &str) -> Result<Self> {
+        // SAFETY: QuickJS reads `key.len()` bytes, and gives the null atom when it is out of memory.
+        let raw = unsafe { qjs::JS_NewAtomLen(ctx.as_ptr(), key.as_ptr().cast(), key.len() as u64) };
+        if raw == qjs::JS_ATOM_NULL {
+            Err(Thrown)
+        } else {
+            Ok(Self { ctx, raw })
+        }
+    }
+}
+
+impl Drop for Atom<'_> {
+    fn drop(&mut self) {
+        // SAFETY: the atom holds one reference.
+        unsafe { qjs::JS_FreeAtom(self.ctx.as_ptr(), self.raw) }
+    }
 }
 
 /// A JavaScript object, a function or an array included.
@@ -53,9 +78,9 @@ impl<'js> Object<'js> {
     /// Returns [`Thrown`] when a getter throws or the value is no `T`.
     pub fn get<T: FromJs<'js>>(&self, key: &str) -> Result<T> {
         let ctx = self.ctx();
-        let key = c_string(key);
+        let key = Atom::new(ctx, key)?;
         // SAFETY: QuickJS gives the property with a new reference, or the exception marker.
-        let value = unsafe { ctx.check(qjs::JS_GetPropertyStr(ctx.as_ptr(), self.as_raw(), key.as_ptr()))? };
+        let value = unsafe { ctx.check(qjs::JS_GetProperty(ctx.as_ptr(), self.as_raw(), key.raw))? };
         T::from_js(&value)
     }
 
@@ -67,33 +92,29 @@ impl<'js> Object<'js> {
     pub fn set(&self, key: &str, value: impl IntoJs<'js>) -> Result<()> {
         let ctx = self.ctx();
         let value = value.into_js(ctx)?;
-        let key = c_string(key);
-        // SAFETY: `JS_SetPropertyStr` takes the reference of the value.
-        let status = unsafe { qjs::JS_SetPropertyStr(ctx.as_ptr(), self.as_raw(), key.as_ptr(), value.into_raw()) };
+        let key = Atom::new(ctx, key)?;
+        // SAFETY: `JS_SetProperty` takes the reference of the value.
+        let status = unsafe { qjs::JS_SetProperty(ctx.as_ptr(), self.as_raw(), key.raw, value.into_raw()) };
         succeeded(status)
     }
 
-    /// Define the property `key` as `value`: writable and configurable, and enumerable when `enumerable` is true.
+    /// Define the property `key` as `value`: writable, enumerable, and configurable, past any setter.
     ///
     /// # Errors
     ///
     /// Returns [`Thrown`] when the object refuses the property.
-    pub fn define(&self, key: &str, value: impl IntoJs<'js>, enumerable: bool) -> Result<()> {
+    pub fn define(&self, key: &str, value: impl IntoJs<'js>) -> Result<()> {
         let ctx = self.ctx();
         let value = value.into_js(ctx)?;
-        let key = c_string(key);
-        let mut flags = qjs::JS_PROP_WRITABLE | qjs::JS_PROP_CONFIGURABLE;
-        if enumerable {
-            flags |= qjs::JS_PROP_ENUMERABLE;
-        }
-        // SAFETY: `JS_DefinePropertyValueStr` takes the reference of the value.
+        let key = Atom::new(ctx, key)?;
+        // SAFETY: `JS_DefinePropertyValue` takes the reference of the value.
         let status = unsafe {
-            qjs::JS_DefinePropertyValueStr(
+            qjs::JS_DefinePropertyValue(
                 ctx.as_ptr(),
                 self.as_raw(),
-                key.as_ptr(),
+                key.raw,
                 value.into_raw(),
-                flags.cast_signed(),
+                qjs::JS_PROP_C_W_E.cast_signed(),
             )
         };
         succeeded(status)
@@ -137,17 +158,17 @@ impl<'js> Array<'js> {
         (value.type_of() == Type::Array).then_some(Self(Object(value)))
     }
 
-    /// The length of the array.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Thrown`] when the length getter throws.
-    pub fn length(&self) -> Result<u32> {
+    /// The length of the array. The `length` of an array is its own data property, so reading it runs no script.
+    pub fn len(&self) -> u32 {
         let mut length = 0;
-        // SAFETY: QuickJS writes the length.
-        let status = unsafe { qjs::JS_GetLength(self.ctx().as_ptr(), self.as_raw(), &raw mut length) };
-        succeeded(status)?;
-        Ok(u32::try_from(length).unwrap_or(u32::MAX))
+        // SAFETY: QuickJS writes the length of the array, which fits a `u32`.
+        unsafe { qjs::JS_GetLength(self.ctx().as_ptr(), self.as_raw(), &raw mut length) };
+        u32::try_from(length).unwrap_or(u32::MAX)
+    }
+
+    /// Whether the array has no element.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// The element at `index`, as `T`.

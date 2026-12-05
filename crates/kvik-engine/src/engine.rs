@@ -8,11 +8,9 @@ use std::rc::Rc;
 
 use kvik_engine_sys as qjs;
 
-use crate::class::CLOSURE_CLASS;
 use crate::ctx::Ctx;
 use crate::event_loop::EventLoop;
-use crate::function;
-use crate::hooks::{InterruptFn, PromiseHookFn, track_rejection};
+use crate::hooks::{InterruptFn, track_rejection};
 use crate::module::Loader;
 
 /// The engine did not start: QuickJS could not allocate its runtime or its context.
@@ -41,8 +39,6 @@ pub(crate) struct Shared {
     pub(crate) main_requested: Cell<bool>,
     /// The interrupt handler.
     pub(crate) interrupt: RefCell<Option<Rc<InterruptFn>>>,
-    /// The hook of promises.
-    pub(crate) promise_hook: RefCell<Option<Rc<PromiseHookFn>>>,
     /// The queues and the hooks of the event loop.
     pub(crate) event_loop: EventLoop,
 }
@@ -78,19 +74,7 @@ impl Engine {
             qjs::JS_SetRuntimeOpaque(runtime.as_ptr(), shared.cast());
             qjs::JS_SetMaxStackSize(runtime.as_ptr(), stack as u64);
             qjs::JS_SetHostPromiseRejectionTracker(runtime.as_ptr(), Some(track_rejection), std::ptr::null_mut());
-            let definition = qjs::JSClassDef {
-                class_name: c"NativeClosure".as_ptr(),
-                finalizer: Some(function::finalize_closure),
-                gc_mark: None,
-                call: None,
-                exotic: std::ptr::null_mut(),
-            };
-            let context = if qjs::JS_NewClass(runtime.as_ptr(), CLOSURE_CLASS, &raw const definition) == 0 {
-                NonNull::new(qjs::JS_NewContext(runtime.as_ptr()))
-            } else {
-                None
-            };
-            let Some(context) = context else {
+            let Some(context) = NonNull::new(qjs::JS_NewContext(runtime.as_ptr())) else {
                 qjs::JS_FreeRuntime(runtime.as_ptr());
                 drop(Box::from_raw(shared));
                 return Err(EngineError);
@@ -124,11 +108,14 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         // SAFETY: no value outlives the borrow of the engine, so the context and the runtime hold only their own
-        // references. The event loop drops its persistents first, while the runtime is alive. The finalizers run
+        // references. The event loop, the loader, and the interrupt handler drop what they keep first, while the runtime is
+        // alive. The finalizers run
         // inside `JS_FreeRuntime` and read the shared state, which drops after it.
         unsafe {
             let shared = qjs::JS_GetRuntimeOpaque(self.runtime.as_ptr()).cast::<Shared>();
             (*shared).event_loop.clear();
+            drop((*shared).loader.take());
+            drop((*shared).interrupt.take());
             qjs::JS_FreeContext(self.context.as_ptr());
             qjs::JS_FreeRuntime(self.runtime.as_ptr());
             (*shared).alive.set(false);

@@ -1,4 +1,4 @@
-//! The hooks of the host in the engine: the interrupt handler, the promise hook, and the jobs.
+//! The hooks of the host in the engine: the interrupt handler and the jobs.
 //!
 //! Each callback is a `'static` closure. A panic of a callback aborts the process, as a panic of any `extern "C"`
 //! function does.
@@ -18,24 +18,8 @@ use crate::value::Value;
 /// The interrupt handler of the host.
 pub(crate) type InterruptFn = dyn Fn() -> bool;
 
-/// The promise hook of the host.
-pub(crate) type PromiseHookFn = dyn for<'v> Fn(Ctx<'v>, PromiseEvent, &Value<'v>, &Value<'v>);
-
-/// What a [`Engine::set_promise_hook`] callback reports.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PromiseEvent {
-    /// A new promise exists. The parent is the promise that `then` was called on, or `undefined`.
-    Init,
-    /// The `then` of a thenable that resolves the promise is about to run. QuickJS-NG emits this and [`After`](Self::After)
-    /// only for that job, and not around the reactions of a promise.
-    Before,
-    /// The `then` of the thenable has run.
-    After,
-    /// The promise resolved. A rejected promise does not emit it.
-    Resolve,
-}
-
 /// The result of [`Engine::run_job`].
+#[must_use]
 #[derive(Debug)]
 pub enum JobResult<'js> {
     /// No job was pending.
@@ -61,16 +45,6 @@ impl Engine {
         *self.ctx().shared().interrupt.borrow_mut() = Some(Rc::new(f));
         // SAFETY: the runtime is alive, and the trampoline reads the callback that is stored before it.
         unsafe { qjs::JS_SetInterruptHandler(self.runtime_ptr(), Some(interrupt), ptr::null_mut()) };
-    }
-
-    /// Call `f` for each event of each promise, with the promise and its parent. A later call replaces `f`.
-    pub fn set_promise_hook<F>(&self, f: F)
-    where
-        F: for<'v> Fn(Ctx<'v>, PromiseEvent, &Value<'v>, &Value<'v>) + 'static,
-    {
-        *self.ctx().shared().promise_hook.borrow_mut() = Some(Rc::new(f));
-        // SAFETY: the runtime is alive, and the trampoline reads the callback that is stored before it.
-        unsafe { qjs::JS_SetPromiseHook(self.runtime_ptr(), Some(hook_promise), ptr::null_mut()) };
     }
 }
 
@@ -128,34 +102,5 @@ pub(crate) unsafe extern "C" fn track_rejection(
         ctx.shared()
             .event_loop
             .track_rejection(&Value::borrowed(ctx, promise), &Value::borrowed(ctx, reason), handled);
-    }
-}
-
-/// The promise hook of QuickJS.
-unsafe extern "C" fn hook_promise(
-    ctx: *mut qjs::JSContext,
-    kind: qjs::JSPromiseHookType,
-    promise: qjs::JSValue,
-    parent: qjs::JSValue,
-    _opaque: *mut c_void,
-) {
-    // SAFETY: QuickJS gives a live context and two values that stay alive during the call.
-    unsafe {
-        let ctx = Ctx::from_callback(ctx);
-        let Some(callback) = ctx.shared().promise_hook.borrow().clone() else {
-            return;
-        };
-        let event = match kind {
-            qjs::JSPromiseHookType_JS_PROMISE_HOOK_INIT => PromiseEvent::Init,
-            qjs::JSPromiseHookType_JS_PROMISE_HOOK_BEFORE => PromiseEvent::Before,
-            qjs::JSPromiseHookType_JS_PROMISE_HOOK_AFTER => PromiseEvent::After,
-            _ => PromiseEvent::Resolve,
-        };
-        callback(
-            ctx,
-            event,
-            &Value::borrowed(ctx, promise),
-            &Value::borrowed(ctx, parent),
-        );
     }
 }

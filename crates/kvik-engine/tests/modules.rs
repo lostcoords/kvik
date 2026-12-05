@@ -12,9 +12,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use kvik_engine::{
-    Ctx, Engine, FromJs, Function, IntoJs, JobResult, Loader, Object, PromiseEvent, Result, Source, Thrown, Value,
-};
+use kvik_engine::{Ctx, Engine, FromJs, Function, IntoJs, JobResult, Loader, Object, Result, Source, Thrown, Value};
 
 const STACK: usize = 1 << 20;
 
@@ -501,41 +499,74 @@ fn the_interrupt_handler_stops_an_infinite_loop_past_a_catch() {
     assert_eq!(ctx.eval("1 + 1", "after.js").unwrap().as_number(), Some(2.0));
 }
 
+/// A loader whose native module `fails` throws from a getter of its exports, and whose other names are the given texts.
+struct Failing(HashMap<&'static str, &'static str>);
+
+impl Loader for Failing {
+    fn resolve(&self, _ctx: Ctx<'_>, _base: &str, name: &str) -> Result<String> {
+        Ok(name.to_owned())
+    }
+
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+        if name == "fails" {
+            let exports = Object::from_value(ctx.eval("({ get broken() { throw new Error('getter') } })", "e.js")?);
+            return Ok(Source::native(exports.unwrap()));
+        }
+        Ok(Source::text(self.0[name]))
+    }
+}
+
 #[test]
-fn the_promise_hook_reports_each_promise_and_the_resolution_by_a_thenable() {
+fn a_native_module_that_fails_to_load_leaves_nothing_behind_and_fails_again() {
+    let engine = engine_with(Failing(HashMap::new()));
+    for _ in 0..2 {
+        let reason = import(&engine, "fails").unwrap_err();
+        assert_eq!(field(&reason, "message"), "getter");
+    }
+}
+
+#[test]
+fn an_import_with_attributes_throws_in_place_of_a_second_load() {
+    let engine = engine_with(Failing(HashMap::from([
+        (
+            "/main.js",
+            r#"import a from "/d.js"; import b from "/d.js" with { type: "json" };"#,
+        ),
+        ("/d.js", "export default 1;"),
+    ])));
+    let reason = import(&engine, "/main.js").unwrap_err();
+    assert_eq!(field(&reason, "name"), "SyntaxError");
+    assert_eq!(field(&reason, "message"), "import attributes are not supported");
+}
+
+/// A loader that keeps a persistent, as a loader that caches a module value does.
+struct Keeping {
+    _kept: kvik_engine::Persistent,
+}
+
+impl Loader for Keeping {
+    fn resolve(&self, _ctx: Ctx<'_>, _base: &str, name: &str) -> Result<String> {
+        Ok(name.to_owned())
+    }
+
+    fn load<'js>(&self, _ctx: Ctx<'js>, _name: &str) -> Result<Source<'js>> {
+        Ok(Source::text("export {};"))
+    }
+}
+
+#[test]
+fn the_loader_and_the_interrupt_handler_drop_what_they_keep_before_the_runtime() {
     let engine = Engine::new(STACK).unwrap();
     let ctx = engine.ctx();
-    let events = Rc::new(RefCell::new(Vec::new()));
-    let log = Rc::clone(&events);
-    engine.set_promise_hook(move |_ctx, event, _promise, parent| {
-        log.borrow_mut().push((event, parent.is_undefined()));
+    let object = Object::new(ctx).unwrap();
+    engine.set_loader(Keeping {
+        _kept: kvik_engine::Persistent::save(&object),
     });
-
-    ctx.eval(
-        "globalThis.root = Promise.resolve(1); globalThis.child = root.then(() => {});",
-        "hook.js",
-    )
-    .unwrap();
-    assert!(
-        events.borrow().contains(&(PromiseEvent::Init, false)),
-        "a promise made by then has a parent"
-    );
-    assert!(
-        events.borrow().contains(&(PromiseEvent::Init, true)),
-        "a root promise has none"
-    );
-    assert!(events.borrow().contains(&(PromiseEvent::Resolve, true)));
-    assert!(!events.borrow().iter().any(|(event, _)| *event == PromiseEvent::Before));
-
-    ctx.eval(
-        "new Promise((resolve) => resolve({ then(done) { done(1); } }));",
-        "thenable.js",
-    )
-    .unwrap();
-    drain(&engine);
-
-    let kinds: Vec<PromiseEvent> = events.borrow().iter().map(|(event, _)| *event).collect();
-    let before = kinds.iter().position(|event| *event == PromiseEvent::Before).unwrap();
-    let after = kinds.iter().position(|event| *event == PromiseEvent::After).unwrap();
-    assert!(before < after);
+    let kept = kvik_engine::Persistent::save(&object);
+    engine.set_interrupt(move || {
+        let _kept = &kept;
+        false
+    });
+    drop(object);
+    drop(engine);
 }

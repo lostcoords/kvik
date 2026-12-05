@@ -38,9 +38,7 @@ impl<'js> Promise<'js> {
         // SAFETY: QuickJS gives a new promise or the exception marker, and writes the two functions on success.
         let promise = unsafe { ctx.check(qjs::JS_NewPromiseCapability(ctx.as_ptr(), functions.as_mut_ptr()))? };
         // SAFETY: each function is a new value that the caller owns.
-        let [resolve, reject] = functions.map(|raw| unsafe { ctx.value(raw) });
-        let functions = Function::from_value(resolve).zip(Function::from_value(reject));
-        let (resolve, reject) = functions.ok_or_else(|| ctx.throw_error("a promise has no resolving function"))?;
+        let [resolve, reject] = functions.map(|raw| Function::from_value_unchecked(unsafe { ctx.value(raw) }));
         Ok((
             Self(Object::from_value_unchecked(promise)),
             Resolvers { resolve, reject },

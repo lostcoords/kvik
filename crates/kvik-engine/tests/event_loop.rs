@@ -121,7 +121,7 @@ impl Wake {
 }
 
 /// Add the native `name` to `natives`, which gives `undefined`.
-fn native<'js, F>(ctx: Ctx<'js>, natives: &Object<'js>, name: &str, length: u32, f: F)
+fn native<'js, F>(ctx: Ctx<'js>, natives: &Object<'js>, name: &str, length: u16, f: F)
 where
     F: for<'a, 'v> Fn(Ctx<'v>, &Args<'a, 'v>) -> Result<()> + 'static,
 {
@@ -132,7 +132,7 @@ where
 }
 
 /// Add the native `name` to `natives`, which gives the number `f` returns.
-fn native_id<'js, F>(ctx: Ctx<'js>, natives: &Object<'js>, name: &str, length: u32, f: F)
+fn native_id<'js, F>(ctx: Ctx<'js>, natives: &Object<'js>, name: &str, length: u16, f: F)
 where
     F: for<'a, 'v> Fn(Ctx<'v>, &Args<'a, 'v>) -> Result<u64> + 'static,
 {
@@ -146,7 +146,7 @@ fn describe(value: &Value<'_>) -> String {
         .and_then(|object| object.get::<String>("message").ok())
         .or_else(|| {
             let is_string = value.type_of() == Type::String;
-            is_string.then(|| Str::of(value).unwrap().to_str().into_owned())
+            is_string.then(|| Str::of(value).unwrap().to_string_lossy().into_owned())
         })
         .unwrap_or_else(|| "?".to_owned())
 }
@@ -389,7 +389,7 @@ fn a_refreshed_timer_starts_its_delay_again() {
 #[test]
 fn an_unreferenced_timer_does_not_keep_the_loop_alive_and_a_referenced_one_does() {
     let alone = Rig::new();
-    alone.run_script(r#"setTimeout(() => emit("never"), 5).unref();"#);
+    alone.run_script(r#"setTimeout(() => emit("never"), 5000).unref();"#);
     assert_eq!(
         alone.engine.turn(),
         Turn::Done,
@@ -798,4 +798,39 @@ fn an_engine_dropped_with_work_pending_frees_every_value_that_the_work_keeps() {
     let outside = Object::new(ctx).unwrap();
     ctx.eval("Promise.reject(new Error('outside'))", "outside.js").unwrap();
     drop(outside);
+}
+
+#[test]
+fn unhandled_rejections_are_reported_in_the_order_of_node_when_an_earlier_one_is_handled() {
+    let rig = Rig::new();
+    rig.run_script(r#"const a = Promise.reject("a"); Promise.reject("b"); Promise.reject("c"); a.catch(() => {});"#);
+    assert_eq!(rig.events(), ["unhandled:b", "unhandled:c"]);
+}
+
+#[test]
+fn a_panic_caught_inside_a_macrotask_leaves_the_next_checkpoint_working() {
+    let rig = Rig::new();
+    let ctx = rig.engine.ctx();
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ctx.macrotask(|| panic!("a broken native"));
+    }));
+    assert!(caught.is_err());
+    rig.run_script(r#"Promise.resolve().then(() => emit("job"));"#);
+    assert_eq!(rig.events(), ["job"]);
+}
+
+#[test]
+fn a_post_from_a_worker_that_then_drops_its_hold_still_runs() {
+    let rig = Rig::new();
+    let ctx = rig.engine.ctx();
+    let hold = ctx.hold();
+    let poster = ctx.poster();
+    thread::spawn(move || {
+        assert!(poster.post(|ctx| ctx.eval(r#"emit("posted")"#, "post.js").map(drop)));
+        drop(hold);
+    })
+    .join()
+    .unwrap();
+    assert_eq!(rig.engine.turn(), Turn::Done);
+    assert_eq!(rig.events(), ["posted"]);
 }

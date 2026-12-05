@@ -29,12 +29,11 @@ use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::ctx::Ctx;
-use crate::engine::{Engine, shared};
+use crate::engine::Engine;
 use crate::error::Result;
 use crate::function::Function;
 use crate::hooks::JobResult;
@@ -58,6 +57,7 @@ type PostedTask = Box<dyn for<'v> FnOnce(Ctx<'v>) -> Result<()> + Send>;
 type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// What a [`Engine::turn`] leaves to the host.
+#[must_use]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Turn {
     /// Nothing keeps the loop alive: no referenced timer, no hold, and no queued work. The host ends the loop.
@@ -71,12 +71,12 @@ pub enum Turn {
     Wait(Option<Instant>),
 }
 
-/// What other threads share with the loop: the posted tasks, the waker, and the count of the holds.
+/// What other threads share with the loop: the posted tasks, the waker, and the count of the holds. One lock guards
+/// them all, so the loop reads the queue and the holds at one time: a worker that posts and then drops its hold cannot
+/// fall between the two reads.
 #[derive(Default)]
 struct Inbox {
     queue: Mutex<Queue>,
-    /// How many holds are referenced.
-    holds: AtomicUsize,
 }
 
 /// The state of the inbox that its lock guards.
@@ -84,6 +84,8 @@ struct Inbox {
 struct Queue {
     tasks: Vec<PostedTask>,
     waker: Option<Waker>,
+    /// How many holds are referenced.
+    holds: usize,
     /// The engine is gone: a post is refused.
     closed: bool,
 }
@@ -111,12 +113,20 @@ impl Inbox {
         true
     }
 
+    /// Count one more referenced hold.
+    fn acquire(&self) {
+        self.lock().holds += 1;
+    }
+
+    /// Count one less referenced hold, and wake the host after the last one: the loop can end.
     fn release(&self) {
-        if self.holds.fetch_sub(1, Ordering::AcqRel) == 1 {
-            let waker = self.lock().waker.clone();
-            if let Some(waker) = waker {
-                waker();
-            }
+        let waker = {
+            let mut queue = self.lock();
+            queue.holds -= 1;
+            if queue.holds == 0 { queue.waker.clone() } else { None }
+        };
+        if let Some(waker) = waker {
+            waker();
         }
     }
 
@@ -124,11 +134,12 @@ impl Inbox {
         std::mem::take(&mut self.lock().tasks)
     }
 
-    /// Refuse each later post, and give back the tasks that wait.
-    fn close(&self) -> Vec<PostedTask> {
+    /// Refuse each later post, and give back the tasks that wait and the waker, which drop after the lock: a waker
+    /// that a handle holds would keep its own inbox alive.
+    fn close(&self) -> (Vec<PostedTask>, Option<Waker>) {
         let mut queue = self.lock();
         queue.closed = true;
-        std::mem::take(&mut queue.tasks)
+        (std::mem::take(&mut queue.tasks), queue.waker.take())
     }
 }
 
@@ -158,6 +169,7 @@ impl fmt::Debug for Poster {
 
 /// A handle that keeps the loop alive until it drops: for a socket, a child process, or a server that the host owns.
 /// It is `Send`: a worker thread can carry it and drop it at the end of its work.
+#[must_use = "a hold that drops at once keeps nothing alive"]
 pub struct Hold {
     inbox: Arc<Inbox>,
     refed: bool,
@@ -165,7 +177,7 @@ pub struct Hold {
 
 impl Hold {
     fn new(inbox: Arc<Inbox>) -> Self {
-        inbox.holds.fetch_add(1, Ordering::AcqRel);
+        inbox.acquire();
         Self { inbox, refed: true }
     }
 
@@ -176,7 +188,7 @@ impl Hold {
         }
         self.refed = refed;
         if refed {
-            self.inbox.holds.fetch_add(1, Ordering::AcqRel);
+            self.inbox.acquire();
         } else {
             self.inbox.release();
         }
@@ -207,10 +219,11 @@ struct Armed {
 }
 
 /// The way back of a worker: a closure of the engine thread waits for a value of type `T`, and the loop stays alive
-/// until the value comes. It is `Send` when `T` is.
+/// until the value comes. It is `Send`: `T` crosses the thread only in [`complete`](Self::complete).
 ///
 /// [`Ctx::completion`] makes it on the engine thread, with the closure that settles a promise. A worker thread calls
 /// [`Completion::complete`]. A completion that drops without it cancels the closure.
+#[must_use = "a completion that drops cancels its closure"]
 pub struct Completion<T> {
     armed: Option<Armed>,
     _value: PhantomData<fn(T)>,
@@ -414,15 +427,15 @@ pub(crate) struct EventLoop {
 impl EventLoop {
     /// Keep the rejection of `promise` until the checkpoint reports it, and forget it when a handler comes first.
     pub(crate) fn track_rejection(&self, promise: &Value<'_>, reason: &Value<'_>, handled: bool) {
-        let mut rejections = self.rejections.borrow_mut();
         if handled {
-            if let Some(position) = rejections.iter().position(|kept| kept.promise.is(promise)) {
-                let forgotten = rejections.swap_remove(position);
-                drop(rejections);
-                drop(forgotten);
-            }
+            let forgotten = {
+                let mut rejections = self.rejections.borrow_mut();
+                let position = rejections.iter().position(|kept| kept.promise.is(promise));
+                position.map(|position| rejections.remove(position))
+            };
+            drop(forgotten);
         } else {
-            rejections.push(Rejection {
+            self.rejections.borrow_mut().push(Rejection {
                 promise: Persistent::save(promise),
                 reason: Persistent::save(reason),
             });
@@ -450,15 +463,19 @@ impl EventLoop {
         if self.stopped.get() {
             return Turn::Done;
         }
-        let queued = !self.immediates.borrow().queue.is_empty()
+        let (posted, held) = {
+            let queue = self.inbox.lock();
+            (!queue.tasks.is_empty(), queue.holds > 0)
+        };
+        let queued = posted
+            || !self.immediates.borrow().queue.is_empty()
             || !self.tasks.borrow().is_empty()
-            || !self.closers.borrow().is_empty()
-            || !self.inbox.lock().tasks.is_empty();
+            || !self.closers.borrow().is_empty();
         if queued {
             return Turn::Ready;
         }
         let timers = self.timers.borrow();
-        if timers.refed == 0 && self.inbox.holds.load(Ordering::Acquire) == 0 {
+        if timers.refed == 0 && !held {
             return Turn::Done;
         }
         Turn::Wait(timers.next_deadline())
@@ -467,15 +484,14 @@ impl EventLoop {
 
 /// The event loop of the engine of `ctx`.
 fn state(ctx: Ctx<'_>) -> &EventLoop {
-    // SAFETY: the shared state lives as long as the engine, which `'js` borrows.
-    unsafe { &shared(ctx.as_ptr()).event_loop }
+    &ctx.shared().event_loop
 }
 
 /// Run the ticks and the jobs until none is left, and then report the unhandled rejections, and run what the report
 /// started. A stopped loop runs nothing.
 fn checkpoint(ctx: Ctx<'_>) {
     let state = state(ctx);
-    state.depth.set(1);
+    let _entry = Entry::open(&state.depth);
     while !state.stopped.get() {
         if state.ticks_requested.replace(false) {
             run_tick_hook(ctx);
@@ -488,7 +504,23 @@ fn checkpoint(ctx: Ctx<'_>) {
             break;
         }
     }
-    state.depth.set(0);
+}
+
+/// One open entry into JavaScript. Its drop closes it, also when a panic unwinds, so a caught panic does not leave
+/// every later macrotask nested.
+struct Entry<'a>(&'a Cell<u32>);
+
+impl<'a> Entry<'a> {
+    fn open(depth: &'a Cell<u32>) -> Self {
+        depth.set(depth.get() + 1);
+        Self(depth)
+    }
+}
+
+impl Drop for Entry<'_> {
+    fn drop(&mut self) {
+        self.0.set(self.0.get() - 1);
+    }
 }
 
 fn run_tick_hook(ctx: Ctx<'_>) {
@@ -688,13 +720,14 @@ impl<'js> Ctx<'js> {
     /// calls does not use it: it calls the function.
     pub fn macrotask(self, f: impl FnOnce() -> Result<()>) {
         let state = state(self);
-        state.depth.set(state.depth.get() + 1);
-        if f().is_err() {
-            report_thrown(self);
-        }
-        let depth = state.depth.get() - 1;
-        state.depth.set(depth);
-        if depth == 0 {
+        let outermost = {
+            let _entry = Entry::open(&state.depth);
+            if f().is_err() {
+                report_thrown(self);
+            }
+            state.depth.get() == 1
+        };
+        if outermost {
             checkpoint(self);
         }
     }

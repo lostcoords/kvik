@@ -48,10 +48,8 @@ impl Persistent {
     ///
     /// Panics when the persistent belongs to another engine.
     pub fn restore<'js>(&self, ctx: Ctx<'js>) -> Value<'js> {
-        // SAFETY: a context has a runtime.
-        let runtime = unsafe { qjs::JS_GetRuntime(ctx.as_ptr()) };
         assert!(
-            self.alive.get() && runtime == self.runtime.as_ptr(),
+            Rc::ptr_eq(&self.alive, &ctx.shared().alive),
             "a persistent belongs to another engine"
         );
         // SAFETY: the persistent owns a reference of a value of this runtime, and the new reference goes to the value.
@@ -69,8 +67,17 @@ impl Persistent {
 
     /// Mark the value for the cycle collector, from the [`trace`](crate::Class::trace) of a class that holds the
     /// persistent.
-    pub fn trace(&self, tracer: &mut Tracer) {
-        tracer.mark(self.runtime.as_ptr(), self.raw);
+    ///
+    /// # Safety
+    ///
+    /// The data that traces owns `self`, and marks it once in each trace: the collector takes each mark as one
+    /// reference of the data, and a mark too many frees an object that is still in use.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the persistent belongs to another engine than the class.
+    pub unsafe fn trace(&self, tracer: &mut Tracer) {
+        tracer.mark(&self.alive, self.raw);
     }
 }
 

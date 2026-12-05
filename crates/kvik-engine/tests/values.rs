@@ -68,7 +68,7 @@ fn engine() -> Engine {
 
 /// The text of the string `value`.
 fn text(value: &Value<'_>) -> String {
-    Str::of(value).unwrap().to_string_lossy()
+    Str::of(value).unwrap().to_string_lossy().into_owned()
 }
 
 /// The message of the exception that waits in `ctx`.
@@ -334,7 +334,11 @@ impl Class for Holder {
             && let Ok(target) = self.target.try_borrow()
             && let Some(target) = target.as_ref()
         {
-            target.trace(tracer);
+            #[expect(unsafe_code, reason = "a class marks the persistent that it owns")]
+            // SAFETY: the holder owns its target, and marks it once.
+            unsafe {
+                target.trace(tracer);
+            }
         }
     }
 }
@@ -464,7 +468,7 @@ fn a_native_takes_an_instance_and_refuses_another_class() {
         .unwrap();
     assert_eq!(
         text(&refused),
-        "expected a Counter, got Object|expected a Counter, got Object|expected a Counter, got Number"
+        "expected a Counter, got object|expected a Counter, got object|expected a Counter, got number"
     );
 }
 
@@ -486,4 +490,14 @@ fn each_engine_registers_the_class_it_uses() {
     })
     .join()
     .unwrap();
+}
+
+#[test]
+fn an_instance_has_the_methods_of_an_object() {
+    let engine = engine();
+    let ctx = engine.ctx();
+    let instance = Instance::new(ctx, Counter(Cell::new(0))).unwrap();
+    ctx.globals().set("instance", instance).unwrap();
+    let text = ctx.eval("String(instance)", "test.js").unwrap();
+    assert_eq!(Str::of(&text).unwrap().to_string_lossy(), "[object Object]");
 }

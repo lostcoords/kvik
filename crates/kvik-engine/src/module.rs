@@ -99,7 +99,15 @@ impl Engine {
     pub fn set_loader(&self, loader: impl Loader) {
         *self.ctx().shared().loader.borrow_mut() = Some(Rc::new(loader));
         // SAFETY: the runtime is alive, and the trampolines read the loader that is stored before them.
-        unsafe { qjs::JS_SetModuleLoaderFunc2(self.runtime_ptr(), Some(normalize), Some(load), None, ptr::null_mut()) };
+        unsafe {
+            qjs::JS_SetModuleLoaderFunc2(
+                self.runtime_ptr(),
+                Some(normalize),
+                Some(load),
+                Some(refuse_attributes),
+                ptr::null_mut(),
+            );
+        }
     }
 }
 
@@ -241,8 +249,8 @@ unsafe extern "C" fn normalize(
         let Some(loader) = shared.loader.borrow().clone() else {
             return ptr::null_mut();
         };
-        let base = CStr::from_ptr(base).to_string_lossy();
-        let name = CStr::from_ptr(name).to_string_lossy();
+        let base = CStr::from_ptr(base).to_string_lossy().into_owned();
+        let name = CStr::from_ptr(name).to_string_lossy().into_owned();
         let main_requested = base.is_empty() && shared.main_requested.replace(false);
         let Ok(resolved) = crate::function::guarded(ctx, "the module resolver", || loader.resolve(ctx, &base, &name))
         else {
@@ -269,7 +277,7 @@ unsafe extern "C" fn load(
         let Some(loader) = ctx.shared().loader.borrow().clone() else {
             return ptr::null_mut();
         };
-        let name = CStr::from_ptr(name).to_string_lossy();
+        let name = CStr::from_ptr(name).to_string_lossy().into_owned();
         let module = crate::function::guarded(ctx, "the module loader", || {
             define(ctx, &name, loader.load(ctx, &name)?)
         });
@@ -320,8 +328,14 @@ fn define<'js>(ctx: Ctx<'js>, name: &str, source: Source<'js>) -> Result<NonNull
 
 /// The definition of the native module `name`, with one export for each own enumerable property of `exports`.
 fn native_module<'js>(ctx: Ctx<'js>, name: &str, exports: &Object<'js>) -> Result<NonNull<qjs::JSModuleDef>> {
+    let snapshot = Object::new(ctx)?;
+    let names = own_names(ctx, exports)?;
+    for key in &names {
+        snapshot.define(key, exports.get::<Value<'js>>(key)?)?;
+    }
     let c_name = c_string(name);
-    // SAFETY: QuickJS gives a new module definition, which the context keeps.
+    // SAFETY: QuickJS gives a new module definition, which the context keeps. Each step that can throw ran before it,
+    // so no half-built module stays in the context.
     let module = unsafe {
         NonNull::new(qjs::JS_NewCModule(
             ctx.as_ptr(),
@@ -330,10 +344,8 @@ fn native_module<'js>(ctx: Ctx<'js>, name: &str, exports: &Object<'js>) -> Resul
         ))
     };
     let module = module.ok_or(Thrown)?;
-    let snapshot = Object::new(ctx)?;
-    for key in own_names(ctx, exports)? {
-        snapshot.define(&key, exports.get::<Value<'js>>(&key)?, true)?;
-        let c_key = c_string(&key);
+    for key in &names {
+        let c_key = c_string(key);
         // SAFETY: the module is not instantiated yet.
         if unsafe { qjs::JS_AddModuleExport(ctx.as_ptr(), module.as_ptr(), c_key.as_ptr()) } < 0 {
             return Err(Thrown);
@@ -350,7 +362,9 @@ unsafe extern "C" fn initialize_native(ctx: *mut qjs::JSContext, module: *mut qj
     // SAFETY: QuickJS gives a live context and the module that `native_module` made, with its snapshot.
     unsafe {
         let ctx = Ctx::from_callback(ctx);
-        let snapshot = Object::from_value_unchecked(ctx.value(qjs::JS_GetModulePrivateValue(ctx.as_ptr(), module)));
+        let Some(snapshot) = Object::from_value(ctx.value(qjs::JS_GetModulePrivateValue(ctx.as_ptr(), module))) else {
+            return -1;
+        };
         let Ok(keys) = own_names(ctx, &snapshot) else {
             return -1;
         };
@@ -365,4 +379,17 @@ unsafe extern "C" fn initialize_native(ctx: *mut qjs::JSContext, module: *mut qj
         }
         0
     }
+}
+
+/// The check of import attributes: kvik supports none yet, so `with { .. }` throws in place of a second load of the
+/// same name.
+unsafe extern "C" fn refuse_attributes(
+    ctx: *mut qjs::JSContext,
+    _opaque: *mut c_void,
+    _attributes: qjs::JSValue,
+) -> c_int {
+    // SAFETY: QuickJS gives a live context.
+    let ctx = unsafe { Ctx::from_callback(ctx) };
+    ctx.throw_syntax_error("import attributes are not supported");
+    -1
 }

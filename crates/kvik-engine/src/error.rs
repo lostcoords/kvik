@@ -4,6 +4,7 @@ use std::fmt;
 
 /// A call threw: its exception waits in the context until [`Ctx::catch`](crate::Ctx::catch) takes it, or until a
 /// native function returns it to JavaScript.
+#[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Thrown;
 
@@ -16,4 +17,4 @@ impl fmt::Display for Thrown {
 impl std::error::Error for Thrown {}
 
 /// The result of a call of the engine.
-pub type Result<T> = std::result::Result<T, Thrown>;
+pub type Result<T, E = Thrown> = std::result::Result<T, E>;

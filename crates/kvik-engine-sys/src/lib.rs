@@ -12,6 +12,9 @@
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!("kvik-engine-sys supports only 64-bit targets");
 
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+compile_error!("kvik-engine-sys has bindings only for macOS and Linux");
+
 #[cfg(target_os = "macos")]
 include!("bindings/macos.rs");
 
