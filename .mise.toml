@@ -45,6 +45,13 @@ run = [
   "KVIK=$PWD/target/release/kvik mise exec node@26.10.0 bun@1.4.4 deno@2.9.8 -- target/release/kvik run benchmarks/runtimes/run.ts",
 ]
 
+[tasks.bench-engine]
+description = "Time the hot paths of the engine inside scripts (calls, strings, files, jobs, pure JavaScript) on kvik and Node; KVIK_BEFORE adds a kvik to compare with"
+run = [
+  "cargo build --release -p kvik-cli",
+  "KVIK=${KVIK:-$PWD/target/release/kvik} mise exec node@26.10.0 -- node benchmarks/engine/run.mjs",
+]
+
 [tasks.conformance]
 description = "Run the Node conformance suite: each case on Node and on kvik, compared. Arguments: --filter text, --expect, --update-baseline, --check-node"
 run = [

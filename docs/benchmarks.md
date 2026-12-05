@@ -237,6 +237,47 @@ code and the output.
 | `console.log("hello")` | 4.3 | 4.0–4.6 |
 | imports `kvik:tui` and `kvik:fs` | 5.6 | 5.0–6.9 |
 
+## The hot paths of the engine
+
+`benchmarks/engine/` times the paths that a change of the engine moves, inside each script, with `performance.now()`:
+the cost of a native call (`calls`), strings that cross into Rust and back (`strings`), sync and async files
+(`fs-sync`, `fs-async`), promise jobs and timers (`jobs`), and pure JavaScript with no native call (`compute`). Each
+script prints `<case> <ms>` lines, and Node runs the same scripts as the reference. The runner runs each script 5
+times on each binary, alternating, and prints the median and the range.
+
+```sh
+mise run bench-engine
+KVIK=target/release/kvik KVIK_BEFORE=/path/to/old/kvik mise exec node@26.10.0 -- node benchmarks/engine/run.mjs --runs 5
+mise exec node@26.10.0 -- node benchmarks/engine/run.mjs --filter strings
+```
+
+### Baseline on rquickjs (8e255e75, 2026-12-05)
+
+The last kvik on rquickjs, before the switch to kvik-engine (KVIK-32). Apple arm64, 8 cores, load average 8 to 14
+(other builds ran). Release profile, Node 26.10.0, 5 runs of each script, alternating. Median (range).
+
+| case | kvik ms | node ms |
+| --- | --- | --- |
+| calls/encode-empty x3M | 816 (793–849) | 394 (377–418) |
+| calls/performance-now x3M | 286 (271–314) | 73 (69–74) |
+| compute/json-regex-map | 652 (647–715) | 224 (209–251) |
+| fs-async/stat-sequential x50k | 768 (731–856) | 582 (556–624) |
+| fs-async/stat-parallel 10x5000 | 609 (502–669) | 160 (142–178) |
+| fs-sync/statSync x200k | 560 (547–569) | 226 (199–232) |
+| fs-sync/existsSync-missing x200k | 329 (325–343) | 104 (95–118) |
+| fs-sync/readFileSync-utf8 x50k | 743 (729–783) | 582 (555–608) |
+| jobs/await x1M | 302 (288–309) | 25 (23–27) |
+| jobs/then-chain x300k | 200 (190–209) | 37 (35–38) |
+| jobs/timers-at-once x10k | 16 (15–16) | 6 (5–7) |
+| strings/encode-decode-1.2MB x200 | 903 (849–942) | 155 (145–162) |
+| strings/encode-short x300k | 111 (102–119) | 58 (56–60) |
+| strings/buffer-1.2MB x200 | 882 (877–952) | 149 (140–162) |
+
+What profiling found behind the gaps (macOS `sample`, KVIK-32): a second UTF-8 check of each string in rquickjs is 43%
+of `strings`; rquickjs frames are 15% of a native call; `fs-async` waits on the thread hand-off of tokio
+`spawn_blocking`; `existsSync` of a missing file builds a full `Error` with its stack; `compute` is the same in kvik
+and in the plain QuickJS-NG command line, so its gap is the interpreter.
+
 ## kvik, Node, Bun, and Deno
 
 `mise run bench-runtimes` compares the four runtimes on the work of a CLI. It builds a release kvik, pins Node,
