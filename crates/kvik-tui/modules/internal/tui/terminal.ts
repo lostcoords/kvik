@@ -1,15 +1,38 @@
 /**
  * The `Terminal` of `kvik:tui`: the terminal of a program that draws itself. It opens the terminal, gives each event to
  * its callback, with the key events that Rust makes in the shape of the web, and calls `onDraw` with a canvas of the
- * whole screen at each frame.
+ * whole screen at each frame. An event batch draws at once; `requestFrame` asks for a later frame.
  */
 
-import { type TermEvent, term } from "kvik:internal/term";
-import { createCanvas, type Screen } from "kvik:internal/tui/canvas";
+import { createCanvas } from "kvik:internal/tui/canvas";
 import { ImageBitmap, LiveImage } from "kvik:internal/tui/image";
-import { termCreateImage, termCreateLiveImage, termImage, termImages, termOpen } from "kvik:internal/tui/native";
+import {
+  termBackground,
+  termCopy,
+  termCreateImage,
+  termCreateLiveImage,
+  termCursor,
+  termImages,
+  termOpen,
+  termQuit,
+  termRequestFrame,
+  termRun,
+  termSize,
+  termSuspend,
+  termTitle,
+  termTruecolor,
+} from "kvik:internal/tui/native";
 import { Styles } from "kvik:internal/tui/styles";
-import type { Cursor, Size, TerminalOptions } from "kvik:tui";
+import type { Cursor, KeyEvent, MouseEvent, PasteEvent, Size, TerminalOptions } from "kvik:tui";
+
+/** An event of the frame loop. */
+export type TermEvent =
+  | KeyEvent
+  | MouseEvent
+  | PasteEvent
+  | { readonly type: "resize"; readonly w: number; readonly h: number }
+  | { readonly type: "focus"; readonly focused: boolean }
+  | { readonly type: "background"; readonly background: "dark" | "light" };
 
 /** Only `Terminal.open` makes a `Terminal`. */
 const OPENING = Symbol("opening");
@@ -31,29 +54,30 @@ export class Terminal implements Disposable {
   static async open(options: TerminalOptions = {}): Promise<Terminal> {
     await termOpen();
     const terminal = new Terminal(OPENING, options);
-    term.run({
-      event: (event) => terminal.#event(event),
-      draw: () => terminal.#draw(),
-    });
+    termRun(
+      (event) => terminal.#event(event as TermEvent),
+      () => terminal.#draw(),
+    );
     return terminal;
   }
 
   private constructor(key: typeof OPENING, options: TerminalOptions) {
     if (key !== OPENING) throw new TypeError("Illegal constructor: use Terminal.open");
     this.#options = options;
-    this.#styles = new Styles(term.truecolor);
+    this.#styles = new Styles(termTruecolor());
   }
 
   get size(): Size {
-    return { width: term.width, height: term.height };
+    const size = termSize();
+    return { width: size[0], height: size[1] };
   }
 
   get background(): "dark" | "light" {
-    return term.background;
+    return termBackground();
   }
 
   get truecolor(): boolean {
-    return term.truecolor;
+    return termTruecolor();
   }
 
   get images(): boolean {
@@ -66,15 +90,15 @@ export class Terminal implements Disposable {
 
   set title(title: string) {
     this.#title = title;
-    term.title(title === "" ? undefined : title);
+    termTitle(title === "" ? undefined : title.toWellFormed());
   }
 
-  requestFrame(delay?: number): void {
-    term.requestFrame(delay);
+  requestFrame(delay = 0): void {
+    termRequestFrame(delay);
   }
 
   copy(text: string): void {
-    term.copy(text);
+    termCopy(text.toWellFormed());
   }
 
   async createImageBitmap(bytes: Uint8Array): Promise<ImageBitmap> {
@@ -87,13 +111,13 @@ export class Terminal implements Disposable {
   }
 
   suspend(): void {
-    term.suspend();
+    termSuspend();
   }
 
   close(text?: string): void {
     if (this.#closed) return;
     this.#closed = true;
-    term.quit(text);
+    termQuit(text);
   }
 
   [Symbol.dispose](): void {
@@ -128,14 +152,9 @@ export class Terminal implements Disposable {
   }
 
   #draw(): void {
-    const area = { column: 0, row: 0, width: term.width, height: term.height };
-    const screen: Screen = {
-      text: (column, row, text, style, left, right) => term.text(column, row, text, style, left, right),
-      fill: (column, row, width, height, style) => term.fill(column, row, width, height, style),
-      image: termImage,
-      resolve: (style) => this.#styles.cell(style),
-    };
-    term.cursor(this.cursor ?? undefined);
-    this.#options.onDraw?.(createCanvas(screen, area, area));
+    const size = termSize();
+    const area = { column: 0, row: 0, width: size[0], height: size[1] };
+    termCursor(this.cursor ?? undefined);
+    this.#options.onDraw?.(createCanvas(this.#styles, area, area));
   }
 }

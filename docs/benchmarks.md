@@ -200,6 +200,9 @@ frames each, no errors. `widgets` and `list-1k` did not change, and they stay th
   faster than `ScrollList` laid out each item in JavaScript.
 - `markdown` and `editor` draw less: no view tree, no scene, and no widget registry between the key and the draw. The
   bytes differ because the screens differ (one `Markdown` instead of one for each block; no label row in the editor).
+- Then the canvas called the natives itself, with no wrapper module and no closures between a draw and the grid:
+  `canvas` draw p50 1.859 → 1.616 ms, `markdown` 0.445 → 0.380 ms (9 runs, alternating, load average 17), and the
+  rest the same within the noise.
 
 ## The start of `kvik run`
 

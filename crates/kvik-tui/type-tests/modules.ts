@@ -1,4 +1,4 @@
-import type { TermEvent } from "kvik:internal/term";
+import type { TermEvent } from "kvik:internal/tui/terminal";
 import type { KeyEvent, Style } from "kvik:tui";
 import type { Conforms } from "../../kvik-core/type-tests/conforms.ts";
 import { check, type Equal } from "../../kvik-core/type-tests/equal.ts";

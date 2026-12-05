@@ -46,7 +46,7 @@ changes. The numbers come from `docs/benchmarks.md`.
 | Layer | What it holds | State |
 | --- | --- | --- |
 | `kvik-term` (Rust) | Raw mode, the input parser, the cell grid that diffs frames, kitty images. No JavaScript. | Exists. |
-| `Terminal` of `kvik:tui` | The terminal of a program: open, events, the frame loop, a canvas, close. | Exists, on `kvik:internal/term`. |
+| `Terminal` of `kvik:tui` | The terminal of a program: open, events, the frame loop, a canvas, close. | Exists, on the natives of `kvik:internal/tui/native`. |
 | Helpers of `kvik:tui` | Elements and their state objects, text helpers, `Markdown`, `fuzzyMatch`, `spinner`. | Exists. More elements come (KVIK-7 to KVIK-10). |
 | `yuke:tui` (yuke) | The view tree, focus, owners of plugins, the widget registry, commands, keymaps, themes, the view widgets. | Moves to yuke (KVIK-14), from the history of kvik before KVIK-13. |
 

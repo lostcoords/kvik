@@ -1,5 +1,5 @@
 //! The terminal interface of kvik: the display, the terminal natives of `kvik:internal/tui/native`, and the modules
-//! `kvik:tui`, `kvik:internal/term`, and `kvik:internal/tui/*`. A host adds them to a runtime with [`install`].
+//! `kvik:tui` and `kvik:internal/tui/*`. A host adds them to a runtime with [`install`].
 //!
 //! The terminal interface draws on a [`Display`] that the host owns, so a display outlives a reload: each new runtime
 //! draws on the same display. A runtime draws nothing and takes no input until [`Tui::show`].

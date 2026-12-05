@@ -1,4 +1,4 @@
-//! The terminal module `kvik:internal/term`: the frame loop on a test display.
+//! The terminal interface on a test display: the natives of the frame loop, and `Terminal` of `kvik:tui`.
 #![expect(clippy::unwrap_used, clippy::expect_used, reason = "a test fails by panicking")]
 
 use std::io::Write;
@@ -11,7 +11,7 @@ use base64::Engine;
 use kvik_term::{
     Button, Capabilities, Code, Direction, Event, Key, Modifiers, Mouse, MouseKind, Pixels, Rgb, Size, WindowSize,
 };
-use rquickjs::{Ctx, FromJs, Module, Object, Promise, Value};
+use rquickjs::{Ctx, FromJs, Module, Object, Promise};
 use tokio::sync::mpsc;
 
 /// The size of a terminal of `columns` × `rows` cells that reports no pixels.
@@ -166,18 +166,35 @@ impl Output {
     }
 }
 
-/// Put the `term` of `kvik:internal/term` on the global object. Only the host imports an internal module.
+/// Put the native module on the global object as `native`, and its frame loop as `term`, whose `run` takes an event and
+/// a draw handler. Only the host imports an internal module.
 async fn global_term(runtime: &Runtime) {
     runtime
         .handle()
         .with(async move |ctx: Ctx<'_>| {
-            let promise = caught(&ctx, Module::import(&ctx, "kvik:internal/term"))?;
-            let namespace = caught(&ctx, promise.into_future::<Object<'_>>().await)?;
-            let term = caught(&ctx, namespace.get::<_, Value<'_>>("term"))?;
-            caught(&ctx, ctx.globals().set("term", term))
+            let promise = caught(&ctx, Module::import(&ctx, "kvik:internal/tui/native"))?;
+            let native = caught(&ctx, promise.into_future::<Object<'_>>().await)?;
+            caught(&ctx, ctx.globals().set("native", native))
         })
         .await
         .unwrap();
+    evaluate::<()>(
+        runtime,
+        "globalThis.term = {
+           run: (handler) => native.termRun((event) => handler.event(event), () => handler.draw()),
+           requestFrame: (delay = 0) => native.termRequestFrame(delay),
+           text: native.termText,
+           cursor: native.termCursor,
+           copy: native.termCopy,
+           quit: (text) => native.termQuit(text),
+           suspend: native.termSuspend,
+           get width() { return native.termSize()[0]; },
+           get height() { return native.termSize()[1]; },
+           get background() { return native.termBackground(); },
+         };",
+    )
+    .await
+    .unwrap();
 }
 
 /// Run `body` in a new runtime with no display and the global `term`, as the body of an async function.
@@ -715,16 +732,12 @@ async fn styles_take_indices_hex_colors_and_reset() {
                () => term.text(0, 0, 'a', {{ bold: 1 }}, 0, 9),
                () => term.text(0, 0, 'a', {{ fg: 3, bg: '#102030', ul: 9, bold: true }}, 0, 9),
                () => term.text(0, 0, 'a', {{ bg: 'reset' }}, 0, 9), () => term.text(0, 0, 'a', null, 0, 9),
-               () => term.text(0, 0, '\\ud800', undefined, 0, 9),
              ]);"
         ),
     )
     .await
     .unwrap();
-    assert_eq!(
-        names,
-        "TypeError TypeError TypeError TypeError none none none none none"
-    );
+    assert_eq!(names, "TypeError TypeError TypeError TypeError none none none none");
 }
 
 /// A PNG of 4 × 2 pixels.
@@ -732,7 +745,7 @@ const PNG: &str = "137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82,
     202, 234, 52, 0, 0, 0, 17, 73, 68, 65, 84, 120, 156, 99, 248, 207, 192, 0, 71, 12, 72, 236, 255, 0, 103, 178, 7, 249, \
     38, 56, 227, 143, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130";
 
-/// A runtime on a display of 20 × 3 cells with `capabilities`, the native module on the global `native`, and the
+/// A runtime on a display of 20 × 3 cells with `capabilities`, the globals of [`global_term`], and the
 /// output of the display. Its folder is named `name`.
 async fn image_runtime(name: &str, capabilities: Capabilities) -> (Runtime, Tui, Arc<Display>, Output) {
     let folder = folder(name);
@@ -742,15 +755,6 @@ async fn image_runtime(name: &str, capabilities: Capabilities) -> (Runtime, Tui,
     let (sender, _reports) = mpsc::unbounded_channel();
     let (runtime, tui) = on_display(&folder, Arc::clone(&display), sender).await;
     global_term(&runtime).await;
-    runtime
-        .handle()
-        .with(async move |ctx: Ctx<'_>| {
-            let promise = caught(&ctx, Module::import(&ctx, "kvik:internal/tui/native"))?;
-            let native = caught(&ctx, promise.into_future::<Object<'_>>().await)?;
-            caught(&ctx, ctx.globals().set("native", native))
-        })
-        .await
-        .unwrap();
     (runtime, tui, display, output)
 }
 
@@ -1601,7 +1605,7 @@ async fn a_render_of_an_unknown_element_throws_a_type_error() {
 }
 
 #[tokio::test(flavor = "local")]
-async fn a_terminal_shows_the_title_and_the_cursor_of_the_program() {
+async fn a_terminal_shows_the_title_the_cursor_and_lone_surrogates_of_the_program() {
     let folder = folder("a_terminal_shows_the_title_and_the_cursor_of_the_program");
     let output = Output::default();
     let (display, _requests) =
@@ -1612,9 +1616,9 @@ async fn a_terminal_shows_the_title_and_the_cursor_of_the_program() {
         &runtime,
         "const { Terminal, box, spacer } = await import('kvik:tui');
          globalThis.terminal = await Terminal.open({
-           onDraw: (screen) => screen.render(box(spacer(), { title: 'Empty' })),
+           onDraw: (screen) => { screen.render(box(spacer(), { title: 'Empty' })); screen.text(1, 2, 'x\\ud800'); },
          });
-         terminal.title = 'Kvik';
+         terminal.title = 'Kvik\\ud800';
          terminal.cursor = { column: 2, row: 1, shape: 'bar' };",
     )
     .await
@@ -1624,7 +1628,12 @@ async fn a_terminal_shows_the_title_and_the_cursor_of_the_program() {
 
     let written = output.text(&display);
     assert!(reports.try_recv().is_err(), "the render reported a fault");
-    for part in ["\x1b]2;Kvik\x1b\\", "┌Empty", "\x1b[2;3H\x1b[6 q\x1b[?25h"] {
+    for part in [
+        "\x1b]2;Kvik\u{fffd}\x1b\\",
+        "┌Empty",
+        "x\u{fffd}",
+        "\x1b[2;3H\x1b[6 q\x1b[?25h",
+    ] {
         assert!(written.contains(part), "no {part:?} in {written:?}");
     }
 }
