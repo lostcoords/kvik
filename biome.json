@@ -1,7 +1,13 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.5.15/schema.json",
   "files": {
-    "includes": ["crates/*/modules/**/*.ts", "crates/*/types/**/*.ts", "crates/*/type-tests/**/*.ts"]
+    "includes": [
+      "crates/*/modules/**/*.ts",
+      "crates/*/types/**/*.ts",
+      "crates/*/type-tests/**/*.ts",
+      "conformance/**/*.js",
+      "!conformance/packages/node_modules"
+    ]
   },
   "plugins": [
     {
@@ -15,6 +21,25 @@
     {
       "path": "./lints/add-returns-remover.grit",
       "includes": ["**/types/**/*.d.ts"]
+    }
+  ],
+  "overrides": [
+    {
+      "includes": ["conformance/**/*.js"],
+      "linter": {
+        "rules": {
+          "correctness": { "noUnusedFunctionParameters": "off" },
+          "style": { "useNodejsImportProtocol": "off" },
+          "suspicious": {
+            "noSelfCompare": "off",
+            "noSparseArray": "off",
+            "noTemplateCurlyInString": "off",
+            "noThenProperty": "off",
+            "useIterableCallbackReturn": "off"
+          },
+          "nursery": { "noFloatingPromises": "off", "noMisusedPromises": "off" }
+        }
+      }
     }
   ],
   "formatter": {
