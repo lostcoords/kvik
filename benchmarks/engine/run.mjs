@@ -10,11 +10,12 @@
 import { execFileSync } from "node:child_process";
 import { readdirSync } from "node:fs";
 import path from "node:path";
+import { parseArgs } from "node:util";
 
 const folder = import.meta.dirname;
-const runs = Number(process.argv[process.argv.indexOf("--runs") + 1] || 5);
-const filter = process.argv.includes("--filter") ? process.argv[process.argv.indexOf("--filter") + 1] : "";
-const scripts = readdirSync(folder).filter((name) => name.endsWith(".js") && name.includes(filter));
+const options = parseArgs({ options: { runs: { type: "string", default: "5" }, filter: { type: "string", default: "" } } });
+const runs = Number(options.values.runs);
+const scripts = readdirSync(folder).filter((name) => name.endsWith(".js") && name.includes(options.values.filter));
 
 /** The binaries to compare, in the column order of the table. */
 const binaries = [];
