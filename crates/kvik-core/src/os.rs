@@ -27,14 +27,6 @@ impl OsError {
             message: error.to_string(),
         }
     }
-
-    /// The record of `error` with `context` after its text, as Deno names the operation and its path:
-    /// `No such file or directory (os error 2): readfile 'a.txt'`.
-    pub fn with_context(error: &io::Error, context: &str) -> Self {
-        let mut record = Self::new(error);
-        record.message = format!("{}: {context}", record.message);
-        record
-    }
 }
 
 impl<'js> IntoJs<'js> for OsError {
@@ -43,25 +35,6 @@ impl<'js> IntoJs<'js> for OsError {
         record.set("name", self.name)?;
         record.set("code", self.code)?;
         record.set("message", self.message)?;
-        Ok(record.into_value())
-    }
-}
-
-/// The error of Node that wraps a failure of the system, such as `ERR_FS_EISDIR` of `rm`: a `SystemError` of Node with
-/// `info`, and the message `Path is a directory: rm returned EISDIR (is a directory) a`.
-#[derive(Debug)]
-pub struct Wrapper {
-    /// The code of the error of Node, such as `ERR_FS_EISDIR`.
-    pub code: &'static str,
-    /// The start of its message, such as `Path is a directory`.
-    pub text: &'static str,
-}
-
-impl<'js> IntoJs<'js> for Wrapper {
-    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
-        let record = Object::new(ctx)?;
-        record.set("code", self.code)?;
-        record.set("text", self.text)?;
         Ok(record.into_value())
     }
 }
@@ -83,8 +56,6 @@ pub struct SystemError {
     pub path: Option<String>,
     /// The second path of the call, such as the destination of a rename.
     pub dest: Option<String>,
-    /// The error of Node that wraps this failure, when there is one.
-    pub wrapper: Option<Box<Wrapper>>,
 }
 
 impl<'js> IntoJs<'js> for SystemError {
@@ -96,7 +67,6 @@ impl<'js> IntoJs<'js> for SystemError {
         record.set("syscall", self.syscall)?;
         record.set("path", self.path)?;
         record.set("dest", self.dest)?;
-        record.set("wrapper", self.wrapper.map(|wrapper| *wrapper))?;
         Ok(record.into_value())
     }
 }
@@ -131,7 +101,6 @@ impl SystemError {
             syscall,
             path: None,
             dest: None,
-            wrapper: None,
         }
     }
 
@@ -146,13 +115,6 @@ impl SystemError {
     #[must_use]
     pub fn dest(mut self, dest: impl Into<String>) -> Self {
         self.dest = Some(dest.into());
-        self
-    }
-
-    /// The record that the error of Node `code` wraps, with a message that starts with `text`.
-    #[must_use]
-    pub fn wrapped(mut self, code: &'static str, text: &'static str) -> Self {
-        self.wrapper = Some(Box::new(Wrapper { code, text }));
         self
     }
 }
@@ -299,14 +261,10 @@ mod tests {
 
     #[test]
     fn an_error_number_gives_the_class_the_code_and_the_text_of_deno() {
-        let missing = OsError::with_context(&Errno::NOENT.into(), "readfile 'a.txt'");
+        let missing = OsError::new(&Errno::NOENT.into());
         assert_eq!(missing.name, "NotFound");
         assert_eq!(missing.code, Some("ENOENT"));
-        assert!(
-            missing.message.ends_with("(os error 2): readfile 'a.txt'"),
-            "{}",
-            missing.message
-        );
+        assert!(missing.message.ends_with("(os error 2)"), "{}", missing.message);
 
         let full = OsError::new(&Errno::NOTEMPTY.into());
         assert_eq!((full.name, full.code), ("Error", Some("ENOTEMPTY")));

@@ -2,24 +2,18 @@
 //! messages of `node:url`.
 
 use kvik_core::engine::{Ctx, Function, IntoJs, Object, Thrown};
-use kvik_core::error::{ErrorClass, throw};
 
 /// Add `cwd` and `platform` to `object`, the export object of the native module.
 pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     object.set(
         "cwd",
         Function::new(ctx, "cwd", 0, |ctx, _args| {
-            let folder = std::env::current_dir().map_err(|error| {
-                throw(
-                    ctx,
-                    ErrorClass::Error,
-                    &format!("cannot read the current folder: {error}"),
-                )
-            })?;
+            let folder = std::env::current_dir()
+                .map_err(|error| ctx.throw_error(&format!("cannot read the current folder: {error}")))?;
             folder
                 .to_str()
                 .map(str::to_owned)
-                .ok_or_else(|| throw(ctx, ErrorClass::Error, "the current folder is not valid UTF-8"))?
+                .ok_or_else(|| ctx.throw_error("the current folder is not valid UTF-8"))?
                 .into_js(ctx)
         })?,
     )?;

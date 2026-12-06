@@ -201,6 +201,27 @@ impl<'js, T: IntoJs<'js>> IntoJs<'js> for Option<T> {
     }
 }
 
+impl<'js, T: FromJs<'js>> FromJs<'js> for Vec<T> {
+    fn from_js(value: &Value<'js>) -> Result<Self> {
+        let array = Array::from_js(value)?;
+        (0..array.len()).map(|index| array.get(index)).collect()
+    }
+}
+
+impl<'js> FromJs<'js> for Vec<u8> {
+    /// A copy of the bytes of a `Uint8Array`.
+    fn from_js(value: &Value<'js>) -> Result<Self> {
+        crate::Uint8Array::from_js(value)?.to_vec()
+    }
+}
+
+impl<'js> IntoJs<'js> for Vec<u8> {
+    /// A `Uint8Array` that owns the bytes, with no copy.
+    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>> {
+        crate::Uint8Array::from_vec(ctx, self).map(crate::Uint8Array::into_value)
+    }
+}
+
 impl<'js, T: IntoJs<'js>> IntoJs<'js> for Vec<T> {
     fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>> {
         let array = Array::new(ctx)?;

@@ -4,8 +4,6 @@
 use kvik_core::engine::{Array, Ctx, Function, IntoJs, Object, Thrown, Value};
 use url::{Url, form_urlencoded, quirks};
 
-use kvik_core::error::{ErrorClass, throw};
-
 /// Add `parseUrl`, `updateUrl`, `parseQuery`, and `serializeQuery` to `object`, the export object of the native module.
 pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     object.set(
@@ -21,16 +19,12 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
         "updateUrl",
         Function::new(ctx, "updateUrl", 3, |ctx, args| {
             let Ok(mut url) = Url::parse(&args.get::<String>(0)?) else {
-                return Err(throw(ctx, ErrorClass::TypeError, "the href is not a valid URL"));
+                return Err(ctx.throw_type_error("the href is not a valid URL"));
             };
             let component = args.get::<String>(1)?;
             match update(&mut url, &component, &args.get::<String>(2)?) {
                 Some(changed) => changed.then(|| Parts::of(&url)).into_js(ctx),
-                None => Err(throw(
-                    ctx,
-                    ErrorClass::TypeError,
-                    &format!("the URL has no component '{component}'"),
-                )),
+                None => Err(ctx.throw_type_error(&format!("the URL has no component '{component}'"))),
             }
         })?,
     )?;

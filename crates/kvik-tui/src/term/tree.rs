@@ -11,7 +11,6 @@ use kvik_term::{Cursor, CursorShape, Screen, Style, graphemes};
 use super::Frames;
 use super::style::Patch;
 use crate::display::Display;
-use kvik_core::error::{ErrorClass, throw};
 
 /// A size on one axis: cells, or a percent of the length of the parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,8 +361,7 @@ impl<'js> Reader<'js> {
             let (text, own) = if let Some(text) = text_of(&item) {
                 (text, none.clone())
             } else {
-                let object = Object::from_value(item)
-                    .ok_or_else(|| throw(self.ctx, ErrorClass::TypeError, "expected an object"))?;
+                let object = Object::from_value(item).ok_or_else(|| self.ctx.throw_type_error("expected an object"))?;
                 (object.get("text")?, object.get("style")?)
             };
             let base = if own.is_undefined() { style.clone() } else { own };
@@ -523,7 +521,7 @@ impl<'js> Reader<'js> {
     #[expect(clippy::too_many_lines, reason = "the element variants are read together")]
     fn node(&mut self, value: Value<'js>) -> kvik_core::engine::Result<Node> {
         let object: Object<'js> =
-            Object::from_value(value).ok_or_else(|| throw(self.ctx, ErrorClass::TypeError, "expected an object"))?;
+            Object::from_value(value).ok_or_else(|| self.ctx.throw_type_error("expected an object"))?;
         let sizing = Sizing {
             width: dimension(object.get("width")?),
             height: dimension(object.get("height")?),
@@ -621,11 +619,7 @@ impl<'js> Reader<'js> {
                 }
             }
             _ => {
-                return Err(throw(
-                    self.ctx,
-                    ErrorClass::TypeError,
-                    &format!("unknown element kind {kind:?}"),
-                ));
+                return Err(self.ctx.throw_type_error(&format!("unknown element kind {kind:?}")));
             }
         })
     }

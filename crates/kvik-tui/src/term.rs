@@ -17,7 +17,7 @@ use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
 use crate::display::{Display, DisplayInput, DisplayRequest, FrameTiming, Scheme, scheme_of};
-use kvik_core::error::{ErrorClass, Reporter, caught, throw};
+use kvik_core::error::{Reporter, caught};
 
 /// The shortest time between two asked frames: at most 60 frames each second. A frame after input does not wait.
 const FRAME_INTERVAL: Duration = Duration::from_micros(16_667);
@@ -77,7 +77,7 @@ impl Frames {
         self.display
             .borrow()
             .clone()
-            .ok_or_else(|| throw(ctx, ErrorClass::Error, "the runtime has no terminal display"))
+            .ok_or_else(|| ctx.throw_error("the runtime has no terminal display"))
     }
 
     pub(crate) fn set_display(&self, display: Arc<Display>) {
@@ -195,14 +195,10 @@ fn add_open<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kv
                 );
             }
             if held.closed.get() {
-                return Err(throw(
-                    ctx,
-                    ErrorClass::Error,
-                    "the terminal is closed: a program opens it once",
-                ));
+                return Err(ctx.throw_error("the terminal is closed: a program opens it once"));
             }
             if held.display.borrow().is_some() || held.opening.replace(true) {
-                return Err(throw(ctx, ErrorClass::Error, "the terminal is open already"));
+                return Err(ctx.throw_error("the terminal is open already"));
             }
             let frames = Rc::clone(&held);
             Ok(kvik_core::native::spawn_promise(
@@ -215,9 +211,8 @@ fn add_open<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kv
                 },
                 move |ctx, result| {
                     frames.opening.set(false);
-                    let opened = result.map_err(|error| {
-                        throw(ctx, ErrorClass::Error, &format!("the terminal did not open: {error}"))
-                    })?;
+                    let opened =
+                        result.map_err(|error| ctx.throw_error(&format!("the terminal did not open: {error}")))?;
                     crate::auto::start(ctx, &frames, opened);
                     Ok(ctx.undefined())
                 },
@@ -235,7 +230,7 @@ fn add_loop<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kv
             let handler = kvik_core::native::state::<Handler>(ctx)?;
             held.display(ctx)?;
             if handler.is_set() {
-                return Err(throw(ctx, ErrorClass::Error, "the terminal is open already"));
+                return Err(ctx.throw_error("the terminal is open already"));
             }
             *handler.0.borrow_mut() = Some(Functions {
                 event: Persistent::save(&args.get::<Function<'_>>(0)?),

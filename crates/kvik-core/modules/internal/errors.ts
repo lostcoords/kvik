@@ -51,6 +51,9 @@ export interface ErrnoError extends Error {
   info?: { message: string; path?: string; syscall: string; errno: number; code: string };
 }
 
+/** The wrapper of an `EISDIR` of `rm`, as Node gives it. */
+const RM_DIRECTORY = { code: "ERR_FS_EISDIR", text: "Path is a directory" };
+
 /** The class of an error of Node that wraps a failure of the system. */
 class SystemError extends Error {}
 Object.defineProperty(SystemError.prototype, "name", { value: "SystemError", writable: true, configurable: true });
@@ -58,7 +61,7 @@ Object.defineProperty(SystemError.prototype, "name", { value: "SystemError", wri
 /**
  * The error of Node for what a native of a module of Node threw: an error stays, and a record becomes an `Error` with
  * the message `ENOENT: no such file or directory, open 'a.txt'` and the fields `errno`, `code`, `syscall`, `path`, and
- * `dest`, in the order of Node. A record with a `wrapper` becomes the `SystemError` of Node with that code, its `info`,
+ * `dest`, in the order of Node. A record with a `wrapper`, and an `EISDIR` of `rm`, becomes the `SystemError` of Node with that code, its `info`,
  * and the message `Path is a directory: rm returned EISDIR (is a directory) a`, with the positive `errno`.
  *
  * @param failure The throw of a native.
@@ -68,7 +71,8 @@ export function systemError(failure: unknown): unknown {
   if (failure instanceof Error) return failure;
   const record = failure as SystemErrorRecord;
   let error: ErrnoError;
-  if (record.wrapper === undefined) {
+  const wrapper = record.wrapper ?? (record.syscall === "rm" && record.code === "EISDIR" ? RM_DIRECTORY : undefined);
+  if (wrapper === undefined) {
     let message = `${record.code}: ${record.description}, ${record.syscall}`;
     if (record.path !== undefined) message += ` '${record.path}'`;
     if (record.dest !== undefined) message += ` -> '${record.dest}'`;
@@ -76,13 +80,13 @@ export function systemError(failure: unknown): unknown {
     error.errno = record.errno;
     error.code = record.code;
   } else {
-    const { text, code } = record.wrapper;
+    const description = wrapper === RM_DIRECTORY ? "is a directory" : record.description;
     error = new SystemError(
-      `${text}: ${record.syscall} returned ${record.code} (${record.description}) ${record.path}`,
+      `${wrapper.text}: ${record.syscall} returned ${record.code} (${description}) ${record.path}`,
     ) as ErrnoError;
-    error.code = code;
+    error.code = wrapper.code;
     error.info = {
-      message: record.description,
+      message: description,
       path: record.path,
       syscall: record.syscall,
       errno: -record.errno,

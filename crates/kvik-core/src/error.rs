@@ -259,26 +259,3 @@ pub(crate) fn install_report_error(ctx: Ctx<'_>, reporter: Reporter) -> Result<(
     })?;
     ctx.globals().set("reportError", report)
 }
-
-/// The class of an error that a native throws.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ErrorClass {
-    /// `Error`.
-    Error,
-    /// `TypeError`.
-    TypeError,
-    /// `SyntaxError`.
-    SyntaxError,
-    /// `RangeError`.
-    RangeError,
-}
-
-/// Throw a new error of `class` with `message`, which it keeps whole.
-pub fn throw(ctx: Ctx<'_>, class: ErrorClass, message: &str) -> Thrown {
-    match class {
-        ErrorClass::Error => ctx.throw_error(message),
-        ErrorClass::TypeError => ctx.throw_type_error(message),
-        ErrorClass::SyntaxError => ctx.throw_syntax_error(message),
-        ErrorClass::RangeError => ctx.throw_range_error(message),
-    }
-}

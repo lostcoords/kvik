@@ -9,8 +9,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use kvik_core::engine::{Class, Ctx, FromJs, Function, Instance, IntoJs, Object, Uint8Array};
-use kvik_core::error::{ErrorClass, throw};
+use kvik_core::engine::{Class, Ctx, Function, Instance, IntoJs, Object, Uint8Array};
 use kvik_core::native::{reject, spawn_promise, state};
 use rustix::process::Pid;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -51,38 +50,6 @@ impl Child {
                 status: spawned.status,
                 stop: spawned.stop,
             })),
-        }
-    }
-}
-
-/// An output stream of a program. The name in JavaScript is `stdout` or `stderr`.
-#[derive(Clone, Copy)]
-enum Stream {
-    /// The index of its pipe is 0.
-    Stdout = 0,
-    /// The index of its pipe is 1.
-    Stderr = 1,
-}
-
-impl Stream {
-    fn name(self) -> &'static str {
-        match self {
-            Self::Stdout => "stdout",
-            Self::Stderr => "stderr",
-        }
-    }
-}
-
-impl<'js> FromJs<'js> for Stream {
-    fn from_js(value: &kvik_core::engine::Value<'js>) -> Result<Self, kvik_core::engine::Thrown> {
-        match String::from_js(value)?.as_str() {
-            "stdout" => Ok(Self::Stdout),
-            "stderr" => Ok(Self::Stderr),
-            other => Err(throw(
-                value.ctx(),
-                ErrorClass::TypeError,
-                &format!("Invalid stream: {other}"),
-            )),
         }
     }
 }
@@ -179,7 +146,7 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
                         .unwrap_or_else(|| Err("the wait of the program ended".to_owned()))
                 },
                 |ctx, result| {
-                    let status = result.map_err(|message| throw(ctx, ErrorClass::Error, &message))?;
+                    let status = result.map_err(|message| ctx.throw_error(&message))?;
                     let answer = Object::new(ctx)?;
                     answer.set("code", status.code)?;
                     match status.signal {
@@ -199,16 +166,12 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
             let name = args.get::<String>(1)?;
             let state = child.data().state.borrow();
             let Some(signal) = signal_of(&name) else {
-                return Err(throw(ctx, ErrorClass::TypeError, &format!("Invalid signal: {name}")));
+                return Err(ctx.throw_type_error(&format!("Invalid signal: {name}")));
             };
             if state.status.borrow().is_some() {
-                return Err(throw(
-                    ctx,
-                    ErrorClass::TypeError,
-                    "Child process has already terminated",
-                ));
+                return Err(ctx.throw_type_error("Child process has already terminated"));
             }
-            signal_group(state.group, signal).map_err(|error| throw(ctx, ErrorClass::Error, &error.to_string()))?;
+            signal_group(state.group, signal).map_err(|error| ctx.throw_error(&error.to_string()))?;
             Ok(ctx.undefined())
         })?,
     )?;
@@ -232,11 +195,11 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
 fn add_pipes<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::engine::Thrown> {
     object.set("processRead", Function::new(ctx, "processRead", 2, |ctx, args| {
         let child = args.get::<Instance<'_, Child>>(0)?;
-        let stream = args.get::<Stream>(1)?;
+        let stderr = args.get::<bool>(1)?;
         let state = Rc::clone(&child.data().state);
         let (reader, closed) = {
             let mut state = state.borrow_mut();
-            let pipe = &mut state.pipes[stream as usize];
+            let pipe = &mut state.pipes[usize::from(stderr)];
             (pipe.reader.take(), pipe.closed.clone())
         };
         spawn_promise(
@@ -245,18 +208,18 @@ fn add_pipes<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::
                 let Some(mut reader) = reader else { return Ok::<_, String>(None); };
                 let mut buffer = vec![0; CHUNK];
                 let count = tokio::select! {
-                    read = reader.read(&mut buffer) => read.map_err(|error| format!("could not read the {}: {error}", stream.name()))?,
+                    read = reader.read(&mut buffer) => read.map_err(|error| format!("could not read the {}: {error}", if stderr { "stderr" } else { "stdout" }))?,
                     () = closed.cancelled() => return Ok(None),
                 };
                 if count == 0 || closed.is_cancelled() {
                     return Ok(None);
                 }
-                state.borrow_mut().pipes[stream as usize].reader = Some(reader);
+                state.borrow_mut().pipes[usize::from(stderr)].reader = Some(reader);
                 Ok(Some(buffer[..count].to_vec()))
             },
             |ctx, result| match result {
                 Ok(bytes) => bytes.map_or_else(|| Ok(ctx.undefined()), |bytes| Uint8Array::from_vec(ctx, bytes).and_then(|value| value.into_js(ctx))),
-                Err(message) => Err(throw(ctx, ErrorClass::Error, &message)),
+                Err(message) => Err(ctx.throw_error(&message)),
             },
         ).and_then(|value| value.into_js(ctx))
     })?)?;
@@ -264,9 +227,9 @@ fn add_pipes<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::
         "processClose",
         Function::new(ctx, "processClose", 2, |ctx, args| {
             let child = args.get::<Instance<'_, Child>>(0)?;
-            let stream = args.get::<Stream>(1)?;
+            let stderr = args.get::<bool>(1)?;
             let mut state = child.data().state.borrow_mut();
-            let pipe = &mut state.pipes[stream as usize];
+            let pipe = &mut state.pipes[usize::from(stderr)];
             pipe.reader = None;
             pipe.closed.cancel();
             Ok(ctx.undefined())

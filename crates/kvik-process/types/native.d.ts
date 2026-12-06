@@ -34,13 +34,10 @@ declare module "kvik:internal/process/native" {
   export function processStatus(child: ProcessChild): Promise<ProcessStatus>;
 
   /** The next chunk of the stream, or `undefined` at its end, after a close, or without a pipe. */
-  export function processRead(
-    child: ProcessChild,
-    stream: "stdout" | "stderr",
-  ): Promise<Uint8Array<ArrayBuffer> | undefined>;
+  export function processRead(child: ProcessChild, stderr: boolean): Promise<Uint8Array<ArrayBuffer> | undefined>;
 
   /** Close the pipe of the stream. A pending read of it gives `undefined`. */
-  export function processClose(child: ProcessChild, stream: "stdout" | "stderr"): void;
+  export function processClose(child: ProcessChild, stderr: boolean): void;
 
   /** Send the signal `name` to the group. An unknown name, or a call after the exit of the leader, throws a `TypeError`. */
   export function processKill(child: ProcessChild, name: string): void;

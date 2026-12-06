@@ -11,9 +11,7 @@ use std::os::fd::{BorrowedFd, IntoRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
-use kvik_core::bytes::Bytes;
-use kvik_core::engine::{Ctx, FromJs, Function, IntoJs, Object, Promise, Thrown, Uint8Array, Value};
-use kvik_core::error::{ErrorClass, throw};
+use kvik_core::engine::{Ctx, Function, IntoJs, Object, Promise, Thrown, Value};
 use kvik_core::native::{reject, spawn_promise};
 use kvik_core::os::SystemError;
 use rustix::fs::{AtFlags, Mode, OFlags, Stat, Timespec, Timestamps};
@@ -21,16 +19,6 @@ use rustix::io::Errno;
 
 /// The result of the work of an operation.
 type Done<T> = Result<T, SystemError>;
-
-/// Bytes that JavaScript gives as a `Uint8Array`, copied out of the engine.
-struct Data(Vec<u8>);
-
-impl<'js> FromJs<'js> for Data {
-    fn from_js(value: &Value<'js>) -> Result<Self, Thrown> {
-        let array = Uint8Array::from_js(value)?;
-        Ok(Self(array.to_vec()?))
-    }
-}
 
 /// Turn the result of `work` into a JavaScript value, or throw its system error.
 fn finish<'js, T: IntoJs<'js>>(ctx: Ctx<'js>, done: Done<T>) -> Result<Value<'js>, Thrown> {
@@ -51,7 +39,7 @@ fn blocking<'js, T: Send + 'static + for<'a> IntoJs<'a>>(
         },
         |ctx, result| match result {
             Ok(done) => finish(ctx, done),
-            Err(error) => Err(throw(ctx, ErrorClass::Error, &error)),
+            Err(error) => Err(ctx.throw_error(&error)),
         },
     )
 }
@@ -85,14 +73,14 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
         ("access", 2) => |0 => path: String, 1 => mode: u32| access(&path, mode);
         ("stat", 2) => |0 => path: String, 1 => follow: bool| stat(&path, follow);
         ("fstat", 1) => |0 => fd: RawFd| {
-            rustix::fs::fstat(borrow(fd)).map(|stat| Facts::new(&stat)).map_err(|errno| SystemError::from_errno(errno, "fstat"))
+            on_fd(fd, "fstat", |fd| rustix::fs::fstat(fd)).map(|stat| Facts::new(&stat))
         };
         ("readFile", 2) => |0 => path: String, 1 => flags: i32| read_file(&path, flags);
         ("readFd", 3) => |0 => fd: RawFd, 1 => length: Option<usize>, 2 => position: Option<u64>| read_fd(fd, length, position);
-        ("writeFile", 5) => |0 => path: String, 1 => data: Data, 2 => flags: i32, 3 => mode: u32, 4 => flush: bool| {
-            write_file(&path, &data.0, flags, mode, flush)
+        ("writeFile", 5) => |0 => path: String, 1 => data: Vec<u8>, 2 => flags: i32, 3 => mode: u32, 4 => flush: bool| {
+            write_file(&path, &data, flags, mode, flush)
         };
-        ("writeFd", 3) => |0 => fd: RawFd, 1 => data: Data, 2 => position: Option<u64>| write_fd(fd, &data.0, position);
+        ("writeFd", 3) => |0 => fd: RawFd, 1 => data: Vec<u8>, 2 => position: Option<u64>| write_fd(fd, &data, position);
         ("open", 3) => |0 => path: String, 1 => flags: i32, 2 => mode: u32| open_file(&path, flags, mode).map(IntoRawFd::into_raw_fd);
         ("close", 1) => |0 => fd: RawFd| close(fd);
         ("fsync", 1) => |0 => fd: RawFd| on_fd(fd, "fsync", |fd| rustix::fs::fsync(fd));
@@ -154,18 +142,21 @@ fn permissions(mode: u32) -> Mode {
 }
 
 /// The file descriptor `fd` that the script gives, as Node takes it.
-fn borrow(fd: RawFd) -> BorrowedFd<'static> {
+fn borrow(fd: RawFd) -> rustix::io::Result<BorrowedFd<'static>> {
+    if fd < 0 {
+        return Err(Errno::BADF);
+    }
     #[expect(unsafe_code, reason = "a script names a file descriptor by its number, as in Node")]
     // SAFETY: the script owns its descriptors, as in Node. A number that names no open descriptor makes each call fail
     // with EBADF, and the borrow never closes the descriptor.
-    unsafe {
-        BorrowedFd::borrow_raw(fd)
-    }
+    Ok(unsafe { BorrowedFd::borrow_raw(fd) })
 }
 
 /// Run `call` on `fd`. A failure is a record of `syscall` without a path.
 fn on_fd<T>(fd: RawFd, syscall: &'static str, call: impl FnOnce(BorrowedFd<'_>) -> rustix::io::Result<T>) -> Done<T> {
-    call(borrow(fd)).map_err(|errno| SystemError::from_errno(errno, syscall))
+    borrow(fd)
+        .and_then(call)
+        .map_err(|errno| SystemError::from_errno(errno, syscall))
 }
 
 /// `access(path, mode)`: check that the process can reach `path` with the bits of `mode`, such as `R_OK`.
@@ -290,23 +281,23 @@ fn close(fd: RawFd) -> Done<()> {
 }
 
 /// `readFile(path, flags)`: the bytes of the file at `path`, from its position to its end.
-fn read_file(path: &str, flags: i32) -> Done<Bytes> {
+fn read_file(path: &str, flags: i32) -> Done<Vec<u8>> {
     let mut bytes = Vec::new();
     io::Read::read_to_end(&mut &open_file(path, flags, 0o666)?, &mut bytes)
         .map_err(|error| SystemError::new(&error, "read"))?;
-    Ok(Bytes(bytes))
+    Ok(bytes)
 }
 
 /// `readFd(fd, length, position)`: at most `length` bytes of `fd` from `position`, or from its position. Without
 /// `length`, every byte to the end.
-fn read_fd(fd: RawFd, length: Option<usize>, position: Option<u64>) -> Done<Bytes> {
-    let fd = borrow(fd);
+fn read_fd(fd: RawFd, length: Option<usize>, position: Option<u64>) -> Done<Vec<u8>> {
     let fail = |errno| SystemError::from_errno(errno, "read");
+    let fd = borrow(fd).map_err(fail)?;
     let Some(length) = length else {
         let (mut bytes, mut chunk) = (Vec::new(), vec![0; 65_536]);
         loop {
             match rustix::io::read(fd, &mut chunk) {
-                Ok(0) => return Ok(Bytes(bytes)),
+                Ok(0) => return Ok(bytes),
                 Ok(count) => bytes.extend_from_slice(&chunk[..count]),
                 Err(Errno::INTR) => {}
                 Err(errno) => return Err(fail(errno)),
@@ -320,7 +311,7 @@ fn read_fd(fd: RawFd, length: Option<usize>, position: Option<u64>) -> Done<Byte
     }
     .map_err(fail)?;
     bytes.truncate(read);
-    Ok(Bytes(bytes))
+    Ok(bytes)
 }
 
 /// `writeFile(path, data, flags, mode, flush)`: write each byte of `data` to the file at `path`, and with `flush` force
@@ -455,9 +446,7 @@ fn remove(path: &str, recursive: bool, force: bool) -> Done<()> {
         Err(error) => return Err(failure(&error, "lstat", path)),
     };
     if metadata.is_dir() && !recursive {
-        let mut error = path_failure(Errno::ISDIR, "rm", path).wrapped("ERR_FS_EISDIR", "Path is a directory");
-        error.description = "is a directory";
-        return Err(error);
+        return Err(path_failure(Errno::ISDIR, "rm", path));
     }
     if metadata.is_dir() {
         fs::remove_dir_all(path)

@@ -30,16 +30,15 @@ struct BodyState {
 
 /// Add `httpSend`, `httpRead`, and `httpClose` to `object`, the export object of the native module.
 pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::engine::Thrown> {
-    let client: Arc<kvik_http::Client> = kvik_core::native::state(ctx)?;
     object.set(
         "httpSend",
-        Function::new(ctx, "httpSend", 4, move |ctx, args| {
+        Function::new(ctx, "httpSend", 4, |ctx, args| {
             let method = args.get::<String>(0)?;
             let url = args.get::<String>(1)?;
             let headers = args.get::<Array<'_>>(2)?;
             let body = args.get::<Uint8Array<'_>>(3)?.to_vec()?;
             let request = request(&method, url, &headers, &body);
-            let client = Arc::clone(&client);
+            let client: Arc<kvik_http::Client> = kvik_core::native::state(ctx)?;
             let state = Rc::new(BodyState {
                 body: RefCell::new(None),
                 closed: Cell::new(false),

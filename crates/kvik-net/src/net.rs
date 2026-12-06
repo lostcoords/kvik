@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::task::{Poll, ready};
 
 use kvik_core::engine::{Class, Ctx, Function, Instance, IntoJs, Object, Uint8Array};
-use kvik_core::native::{reject, spawn_promise};
+use kvik_core::native::{reject, spawn_result};
 use kvik_core::os::OsError;
 use rustix::io::Errno;
 use rustix::net::{Shutdown, shutdown};
@@ -29,6 +29,12 @@ pub(crate) struct Connection {
     stream: Rc<RefCell<Option<UnixStream>>>,
     /// A close cancels it, so each pending read and write ends.
     stop: CancellationToken,
+}
+
+impl<'js> IntoJs<'js> for Connection {
+    fn into_js(self, ctx: Ctx<'js>) -> kvik_core::engine::Result<kvik_core::engine::Value<'js>> {
+        Instance::new(ctx, self).map(Instance::into_value)
+    }
 }
 
 impl Class for Connection {
@@ -85,15 +91,12 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
         "netConnect",
         Function::new(ctx, "netConnect", 1, |ctx, args| {
             let path = args.get::<String>(0)?;
-            spawn_promise(
-                ctx,
-                async move { UnixStream::connect(path).await.map_err(|error| OsError::new(&error)) },
-                |ctx, result| match result {
-                    Ok(stream) => Instance::new(ctx, Connection::of(stream)).and_then(|value| value.into_js(ctx)),
-                    Err(error) => Err(reject(ctx, error)),
-                },
-            )
-            .and_then(|value| value.into_js(ctx))
+            spawn_result(ctx, async move {
+                UnixStream::connect(path)
+                    .await
+                    .map(Connection::of)
+                    .map_err(|error| OsError::new(&error))
+            })
         })?,
     )?;
     object.set(
@@ -102,9 +105,10 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
             let connection = args.get::<Instance<'_, Connection>>(0)?;
             let stream = Rc::clone(&connection.data().stream);
             let stop = connection.data().stop.clone();
-            spawn_promise(
+            spawn_result(
                 ctx,
                 async move {
+                    let done: io::Result<_> = async {
                     let mut buffer = vec![0; CHUNK];
                     let read = tokio::select! {
                         read = poll_fn(|task| {
@@ -126,12 +130,11 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
                         0 => None,
                         count => Some(buffer[..count].to_vec()),
                     })
+                    }
+                    .await;
+                    done.map_err(|error| OsError::new(&error))
                 },
-                |ctx, result| match result {
-                    Ok(bytes) => bytes.map_or_else(|| Ok(ctx.undefined()), |bytes| Uint8Array::from_vec(ctx, bytes).and_then(|value| value.into_js(ctx))),
-                    Err(error) => Err(reject(ctx, OsError::new(&error))),
-                },
-            ).and_then(|value| value.into_js(ctx))
+            )
         })?,
     )?;
     object.set(
@@ -141,9 +144,10 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
             let bytes = args.get::<Uint8Array<'_>>(1)?.to_vec()?;
             let stream = Rc::clone(&connection.data().stream);
             let stop = connection.data().stop.clone();
-            spawn_promise(
+            spawn_result(
                 ctx,
                 async move {
+                    let done: io::Result<_> = async {
                     let mut written = 0;
                     tokio::select! {
                         written = poll_fn(|task| {
@@ -164,9 +168,11 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
                         }) => written,
                         () = stop.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "operation canceled")),
                     }
+                    }
+                    .await;
+                    done.map_err(|error| OsError::new(&error))
                 },
-                |ctx, result| result.map_or_else(|error| Err(reject(ctx, OsError::new(&error))), |()| Ok(ctx.undefined())),
-            ).and_then(|value| value.into_js(ctx))
+            )
         })?,
     )?;
     object.set(
@@ -216,20 +222,16 @@ fn add_listeners<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_co
             let socket = state.socket.borrow().clone();
             let stop = state.stop.clone();
             let Some(socket) = socket else { return Err(listener_closed(ctx)); };
-            spawn_promise(
+            spawn_result(
                 ctx,
                 async move {
                     let (stream, _) = tokio::select! {
                         accepted = socket.accept() => accepted.map_err(|error| OsError::new(&error)),
                         () = stop.cancelled() => return Err(OsError { name: "BadResource", code: None, message: "Listener has been closed".to_owned() }),
                     }?;
-                    Ok(stream)
+                    Ok(Connection::of(stream))
                 },
-                |ctx, result| match result {
-                    Ok(stream) => Instance::new(ctx, Connection::of(stream)).and_then(|value| value.into_js(ctx)),
-                    Err(error) => Err(reject(ctx, error)),
-                },
-            ).and_then(|value| value.into_js(ctx))
+            )
         })?,
     )?;
     object.set(

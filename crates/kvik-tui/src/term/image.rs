@@ -18,7 +18,6 @@ use tokio::sync::oneshot;
 
 use super::{Frames, cell, edge, position, whole};
 use crate::display::{Decoded, Display, DisplayInput, HalfBlocks, Image, ImageMode, Live, lock};
-use kvik_core::error::{ErrorClass, throw};
 
 /// The longest side of an image that the terminal gets. When the terminal reports the
 /// pixels of its cells, an image also fits the cells of its first draw, and a live image fits them in place of this.
@@ -59,9 +58,8 @@ pub(super) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>)
                     .and_then(|result| result)
                 },
                 move |ctx, result| {
-                    let (bytes, width, height) = result.map_err(|error| {
-                        throw(ctx, ErrorClass::Error, &format!("the image does not decode: {error}"))
-                    })?;
+                    let (bytes, width, height) =
+                        result.map_err(|error| ctx.throw_error(&format!("the image does not decode: {error}")))?;
                     if let Some(display) = display {
                         lock(&display.images).insert(id, Image::Waiting(bytes));
                     }
@@ -151,8 +149,8 @@ fn add_live<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kv
         "termUpdateLiveImage",
         Function::new(ctx, "termUpdateLiveImage", 2, move |ctx, args| {
             let bytes = args.get::<Uint8Array<'_>>(1)?.to_vec()?;
-            let (width, height) = size(&bytes)
-                .map_err(|error| throw(ctx, ErrorClass::Error, &format!("the image does not decode: {error}")))?;
+            let (width, height) =
+                size(&bytes).map_err(|error| ctx.throw_error(&format!("the image does not decode: {error}")))?;
             let shown = (width, height);
             let Some(display) = held.image_display() else {
                 return Ok(

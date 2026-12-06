@@ -9,7 +9,6 @@ use std::rc::Rc;
 use kvik_engine::{Code, Ctx, Loader, Source, Thrown};
 use url::Url;
 
-use crate::error::{ErrorClass, throw};
 use crate::native;
 use crate::program::{Program, normal};
 use crate::runtime::NativeGroup;
@@ -158,13 +157,9 @@ impl Loader for ModuleLoader {
                 ));
             }
             if private {
-                return Err(throw(
-                    ctx,
-                    ErrorClass::TypeError,
-                    &format!(
-                        "'{base}' cannot import '{name}': only a built-in module imports a {prefix}:internal module"
-                    ),
-                ));
+                return Err(ctx.throw_type_error(&format!(
+                    "'{base}' cannot import '{name}': only a built-in module imports a {prefix}:internal module"
+                )));
             }
             return Ok(name.to_owned());
         }
@@ -175,11 +170,7 @@ impl Loader for ModuleLoader {
             match Path::new(base).parent() {
                 Some(folder) if Path::new(base).is_absolute() => folder.join(name),
                 _ => {
-                    return Err(throw(
-                        ctx,
-                        ErrorClass::TypeError,
-                        &format!("'{base}' cannot import '{name}' by a relative path"),
-                    ));
+                    return Err(ctx.throw_type_error(&format!("'{base}' cannot import '{name}' by a relative path")));
                 }
             }
         } else if let Some(builtin) = modules.node_name(name) {
@@ -226,20 +217,14 @@ impl Loader for ModuleLoader {
             None => {}
         }
         if self.modules.borrow().prefix(name).is_some() {
-            return Err(throw(
-                ctx,
-                ErrorClass::TypeError,
-                &format!("no built-in module has the name '{name}'"),
-            ));
+            return Err(ctx.throw_type_error(&format!("no built-in module has the name '{name}'")));
         }
 
         if let Some(program) = &self.modules.borrow().program {
             let Some(compiled) = program.get(name) else {
-                return Err(throw(
-                    ctx,
-                    ErrorClass::TypeError,
-                    &format!("the compiled program has no module {name}: give it to kvik compile with --include"),
-                ));
+                return Err(ctx.throw_type_error(&format!(
+                    "the compiled program has no module {name}: give it to kvik compile with --include"
+                )));
             };
             // SAFETY: `Program::read` checks the stamp of the program, so a kvik of this version and this engine
             // wrote the bytecode, and `Program::compile` wrote it in this process otherwise.
@@ -249,24 +234,20 @@ impl Loader for ModuleLoader {
         }
 
         let path = Path::new(name);
-        let source = std::fs::read_to_string(path)
-            .map_err(|error| throw(ctx, ErrorClass::Error, &format!("cannot read {name}: {error}")))?;
+        let source =
+            std::fs::read_to_string(path).map_err(|error| ctx.throw_error(&format!("cannot read {name}: {error}")))?;
 
         let code = match path.extension().and_then(|extension| extension.to_str()) {
             Some("ts") => match self.cache.javascript(path, &source) {
                 Ok(code) => code,
                 Err(error @ StripError::Syntax(_)) => {
-                    return Err(throw(ctx, ErrorClass::SyntaxError, &error.to_string()));
+                    return Err(ctx.throw_syntax_error(&error.to_string()));
                 }
-                Err(error @ StripError::Cache(..)) => return Err(throw(ctx, ErrorClass::Error, &error.to_string())),
+                Err(error @ StripError::Cache(..)) => return Err(ctx.throw_error(&error.to_string())),
             },
             Some("js") => source,
             _ => {
-                return Err(throw(
-                    ctx,
-                    ErrorClass::TypeError,
-                    &format!("cannot load {name}: a module is a .ts or .js file"),
-                ));
+                return Err(ctx.throw_type_error(&format!("cannot load {name}: a module is a .ts or .js file")));
             }
         };
         file_meta(ctx, Code::text(ctx, code, name)?, path).map(Source::from)
@@ -275,13 +256,8 @@ impl Loader for ModuleLoader {
 
 /// `code` of the file `path`, with its `file:` URL, its `filename`, and its `dirname` in `import.meta`.
 fn file_meta<'js>(ctx: Ctx<'js>, code: Code<'js>, path: &Path) -> Result<Code<'js>, Thrown> {
-    let url = Url::from_file_path(path).map_err(|()| {
-        throw(
-            ctx,
-            ErrorClass::TypeError,
-            &format!("{} has no file URL", path.display()),
-        )
-    })?;
+    let url =
+        Url::from_file_path(path).map_err(|()| ctx.throw_type_error(&format!("{} has no file URL", path.display())))?;
     code.meta("url", url.as_str())?
         .meta("filename", path.to_str())?
         .meta("dirname", path.parent().and_then(Path::to_str))

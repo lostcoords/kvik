@@ -108,7 +108,7 @@ function outputStream(
   const stream = new ReadableStream<Uint8Array<ArrayBuffer>>(
     {
       pull: async (controller: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>) => {
-        const chunk = await processRead(child, name).catch((error: unknown) => {
+        const chunk = await processRead(child, name === "stderr").catch((error: unknown) => {
           ended.resolve();
           throw error;
         });
@@ -118,7 +118,7 @@ function outputStream(
       },
       cancel: () => {
         ended.resolve();
-        processClose(child, name);
+        processClose(child, name === "stderr");
       },
     },
     { highWaterMark: 0 },

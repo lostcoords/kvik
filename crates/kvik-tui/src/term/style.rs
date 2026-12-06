@@ -6,7 +6,6 @@ use kvik_core::engine::{Ctx, Object, Type, Value};
 use kvik_term::{Attributes, Color, Rgb, Style};
 
 use super::whole;
-use kvik_core::error::{ErrorClass, throw};
 
 const FLAGS: [(&str, Attributes); 5] = [
     ("bold", Attributes::BOLD),
@@ -39,11 +38,7 @@ impl Patch {
             return Ok(());
         }
         let Some(object) = Object::from_value(value.clone()) else {
-            return Err(throw(
-                ctx,
-                ErrorClass::TypeError,
-                "a style is an object or a list of objects",
-            ));
+            return Err(ctx.throw_type_error("a style is an object or a list of objects"));
         };
         color(ctx, &object, "fg", &mut self.fg)?;
         color(ctx, &object, "bg", &mut self.bg)?;
@@ -129,11 +124,7 @@ fn color<'js>(
             return Ok(());
         }
     }
-    Err(throw(
-        ctx,
-        ErrorClass::TypeError,
-        "a color is an index from 0 to 255, #rrggbb, or reset",
-    ))
+    Err(ctx.throw_type_error("a color is an index from 0 to 255, #rrggbb, or reset"))
 }
 
 fn hex(text: &str) -> Option<Rgb> {

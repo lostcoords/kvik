@@ -10,7 +10,6 @@ mod console;
 use kvik_engine::{Ctx, FromJs, Function, IntoJs, Object, Persistent, Promise, Thrown, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{ErrorClass, throw};
 use crate::runtime::NativeGroup;
 
 /// Throw `record`, the value that the promise of a native rejects with.
@@ -52,7 +51,7 @@ pub(crate) struct Stopping(pub(crate) CancellationToken);
 pub fn spawn_promise<'js, T, F, S>(ctx: Ctx<'js>, future: F, settle: S) -> Result<Promise<'js>, Thrown>
 where
     F: Future<Output = T> + 'static,
-    T: Send + 'static,
+    T: 'static,
     S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
 {
     let (promise, resolve, reject) = Promise::new(ctx)?;
@@ -76,6 +75,25 @@ where
         }
     });
     Ok(promise)
+}
+
+/// Run `future` as [`spawn_promise`] does, and give its promise: an `Ok` fulfills it with the value, and an `Err`
+/// rejects it with the record.
+///
+/// # Errors
+///
+/// Returns [`Thrown`] when the engine is out of memory.
+pub fn spawn_result<'js, F, T, E>(ctx: Ctx<'js>, future: F) -> Result<Value<'js>, Thrown>
+where
+    F: Future<Output = Result<T, E>> + 'static,
+    T: for<'v> IntoJs<'v> + 'static,
+    E: for<'v> IntoJs<'v> + 'static,
+{
+    spawn_promise(ctx, future, |ctx, result| match result {
+        Ok(value) => value.into_js(ctx),
+        Err(record) => Err(reject(ctx, record)),
+    })
+    .map(Promise::into_value)
 }
 
 /// A started operation: the promise of its value, and the function that stops it. Rust gives one to JavaScript for a
@@ -152,11 +170,7 @@ pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[console::add];
 pub fn state<T: Clone + 'static>(ctx: Ctx<'_>) -> Result<T, Thrown> {
     match ctx.userdata::<T>() {
         Some(stored) => Ok(T::clone(&stored)),
-        None => Err(throw(
-            ctx,
-            ErrorClass::Error,
-            &format!("the engine has no state {}", std::any::type_name::<T>()),
-        )),
+        None => Err(ctx.throw_error(&format!("the engine has no state {}", std::any::type_name::<T>()))),
     }
 }
 

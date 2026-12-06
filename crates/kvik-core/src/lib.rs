@@ -16,7 +16,6 @@ mod baked {
 }
 
 extern crate self as kvik_core;
-pub mod bytes;
 pub mod error;
 mod extension;
 pub mod json;
@@ -25,6 +24,7 @@ pub mod native;
 pub mod os;
 mod program;
 mod runtime;
+#[cfg(feature = "testing")]
 mod settled;
 mod strip;
 #[cfg(any(test, feature = "testing"))]
@@ -39,4 +39,5 @@ pub use runtime::{Handle, NativeGroup, Options, Runtime, THREAD_STACK};
 
 /// The engine API, for the natives of a host.
 pub use kvik_engine as engine;
+#[cfg(feature = "testing")]
 pub use settled::wait_for_settled;
