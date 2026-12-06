@@ -319,28 +319,25 @@ export class Stats {
   declare ctime: Date;
   declare birthtime: Date;
 
-  /** The fields of `facts`, in the order of the native values. */
+  /** The fields of `facts`, in the order of the native values. The `StatsFields` form gives the type of Node. */
   constructor(facts: StatsFields);
   constructor(facts: native.Facts);
-  constructor(facts: StatsFields | native.Facts) {
-    const names = [
-      "dev",
-      "mode",
-      "nlink",
-      "uid",
-      "gid",
-      "rdev",
-      "blksize",
-      "ino",
-      "size",
-      "blocks",
-      "atimeMs",
-      "mtimeMs",
-      "ctimeMs",
-      "birthtimeMs",
-    ] as const;
-    const values = Array.isArray(facts) ? facts : names.map((name) => (facts as StatsFields)[name]);
-    Object.assign(this, Object.fromEntries(names.map((name, index) => [name, values[index]])));
+  constructor(fields: StatsFields | native.Facts) {
+    const facts = fields as native.Facts;
+    this.dev = facts[0];
+    this.mode = facts[1];
+    this.nlink = facts[2];
+    this.uid = facts[3];
+    this.gid = facts[4];
+    this.rdev = facts[5];
+    this.blksize = facts[6];
+    this.ino = facts[7];
+    this.size = facts[8];
+    this.blocks = facts[9];
+    this.atimeMs = facts[10];
+    this.mtimeMs = facts[11];
+    this.ctimeMs = facts[12];
+    this.birthtimeMs = facts[13];
   }
 
   isFile(): boolean {
