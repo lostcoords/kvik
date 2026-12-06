@@ -3,21 +3,41 @@
  * installs them as globals.
  */
 import {
+  type UrlParts as NativeUrlParts,
   parseQuery,
   parseUrl,
   serializeQuery,
   type UrlComponent,
-  type UrlParts,
   updateUrl,
 } from "kvik:internal/web/native";
 import { pairIterable, pairsOf, usvString, webClass } from "kvik:internal/web/webidl";
 
 type Pair = [name: string, value: string];
 
+interface UrlParts {
+  href: string;
+  origin: string;
+  protocol: string;
+  username: string;
+  password: string;
+  host: string;
+  hostname: string;
+  port: string;
+  pathname: string;
+  search: string;
+  hash: string;
+}
+
 interface UrlState {
   parts: UrlParts;
   /** The object of `searchParams`, made at its first read. */
   query: URLSearchParams | undefined;
+}
+
+/** Unpack the native URL values once. */
+function partsOf(values: NativeUrlParts): UrlParts {
+  const [href, origin, protocol, username, password, host, hostname, port, pathname, search, hash] = values;
+  return { href, origin, protocol, username, password, host, hostname, port, pathname, search, hash };
 }
 
 interface QueryState {
@@ -44,7 +64,8 @@ function queryState(value: unknown): QueryState {
 /** The parts of `url` against `base`, or `undefined` when either one is not valid. */
 function parse(url: string | URL, base?: string | URL): UrlParts | undefined {
   const input = usvString(url);
-  return parseUrl(input, base === undefined ? undefined : usvString(base));
+  const parts = parseUrl(input, base === undefined ? undefined : usvString(base));
+  return parts === undefined ? undefined : partsOf(parts);
 }
 
 /** A new `URL` with `parts`. It skips the constructor. */
@@ -58,7 +79,7 @@ function urlOf(parts: UrlParts): URL {
 function setComponent(url: unknown, component: UrlComponent, value: unknown): UrlState {
   const state = urlState(url);
   const parts = updateUrl(state.parts.href, component, usvString(value));
-  if (parts !== undefined) state.parts = parts;
+  if (parts !== undefined) state.parts = partsOf(parts);
   return state;
 }
 
@@ -71,20 +92,20 @@ function refreshQuery(state: UrlState): void {
 function updateQuery(state: QueryState): void {
   if (state.url === undefined) return;
   const url = urlState(state.url);
-  url.parts = updateUrl(url.parts.href, "search", serializeQuery(state.list));
+  url.parts = partsOf(updateUrl(url.parts.href, "search", serializeQuery(state.list)));
 }
 
 export class URL {
   constructor(url: string | URL, baseValue?: string | URL) {
     const input = usvString(url);
     const base = baseValue === undefined ? undefined : usvString(baseValue);
-    const parts = parseUrl(input, base);
-    if (parts === undefined) {
+    const values = parseUrl(input, base);
+    if (values === undefined) {
       throw new TypeError(
         base === undefined ? `'${input}' is not a valid URL` : `'${input}' with the base '${base}' is not a valid URL`,
       );
     }
-    urls.set(this, { parts, query: undefined });
+    urls.set(this, { parts: partsOf(values), query: undefined });
   }
 
   /** The URL of `url` against `base`, or `null` when either one is not valid. */
@@ -105,9 +126,9 @@ export class URL {
   set href(value: string) {
     const state = urlState(this);
     const input = usvString(value);
-    const parts = parseUrl(input, undefined);
-    if (parts === undefined) throw new TypeError(`'${input}' is not a valid URL`);
-    state.parts = parts;
+    const values = parseUrl(input, undefined);
+    if (values === undefined) throw new TypeError(`'${input}' is not a valid URL`);
+    state.parts = partsOf(values);
     refreshQuery(state);
   }
 

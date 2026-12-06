@@ -8,7 +8,8 @@
 mod console;
 
 use kvik_engine::{Ctx, FromJs, Function, IntoJs, Object, Persistent, Promise, Thrown, Value};
-use tokio_util::sync::CancellationToken;
+/// A cancellation token for native work that can stop at its next await.
+pub use tokio_util::sync::CancellationToken;
 
 use crate::runtime::NativeGroup;
 
@@ -16,18 +17,6 @@ use crate::runtime::NativeGroup;
 pub fn reject<'js>(ctx: Ctx<'js>, record: impl IntoJs<'js>) -> Thrown {
     match record.into_js(ctx) {
         Ok(value) => ctx.throw(value),
-        Err(thrown) => thrown,
-    }
-}
-
-/// Throw the record `{ cancelled: true }`, which the promise of a native rejects with after a call of `cancel`.
-pub fn cancelled(ctx: Ctx<'_>) -> Thrown {
-    let record = Object::new(ctx).and_then(|record| {
-        record.set("cancelled", true)?;
-        Ok(record)
-    });
-    match record {
-        Ok(record) => reject(ctx, record),
         Err(thrown) => thrown,
     }
 }
@@ -94,64 +83,6 @@ where
         Err(record) => Err(reject(ctx, record)),
     })
     .map(Promise::into_value)
-}
-
-/// A started operation: the promise of its value, and the function that stops it. Rust gives one to JavaScript for a
-/// native, and JavaScript gives one to Rust for work that the host starts in JavaScript.
-#[derive(Clone)]
-pub struct Operation<'js> {
-    /// Settles with the value of the operation.
-    pub promise: Promise<'js>,
-    /// Stops the operation.
-    pub cancel: Function<'js>,
-}
-
-impl std::fmt::Debug for Operation<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Operation").finish_non_exhaustive()
-    }
-}
-
-impl<'js> Operation<'js> {
-    /// Start the future that `run` makes with a new token, as [`spawn_promise`] does. A call of `cancel` cancels the
-    /// token, and the future decides how it ends.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Thrown`] when the engine cannot make the promise or the cancel function.
-    pub fn start<T, F, S>(ctx: Ctx<'js>, run: impl FnOnce(CancellationToken) -> F, settle: S) -> Result<Self, Thrown>
-    where
-        F: Future<Output = T> + 'static,
-        T: Send + 'static,
-        S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
-    {
-        let token = CancellationToken::new();
-        let promise = spawn_promise(ctx, run(token.clone()), settle)?;
-        let cancel = Function::new(ctx, "cancel", 0, move |ctx, _args| {
-            token.cancel();
-            Ok(ctx.undefined())
-        })?;
-        Ok(Self { promise, cancel })
-    }
-}
-
-impl<'js> IntoJs<'js> for Operation<'js> {
-    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
-        let object = Object::new(ctx)?;
-        object.set("promise", self.promise)?;
-        object.set("cancel", self.cancel)?;
-        Ok(object.into_value())
-    }
-}
-
-impl<'js> FromJs<'js> for Operation<'js> {
-    fn from_js(value: &Value<'js>) -> Result<Self, Thrown> {
-        let object = Object::from_js(value)?;
-        Ok(Self {
-            promise: object.get("promise")?,
-            cancel: object.get("cancel")?,
-        })
-    }
 }
 
 /// The name of the native module of the general natives.

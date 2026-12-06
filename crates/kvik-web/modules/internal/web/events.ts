@@ -2,7 +2,6 @@
  * The web classes `Event`, `CustomEvent`, `EventTarget`, `AbortSignal`, and `AbortController` for targets without a
  * tree. `kvik:internal/web` installs them as globals.
  */
-import type { Operation } from "kvik:internal/native";
 import { dictionary, domString, webClass } from "kvik:internal/web/webidl";
 
 interface EventState {
@@ -418,21 +417,6 @@ export function addAbortStep(signal: AbortSignal, step: () => void): () => void 
 
 function abortError(): DOMException {
   return new DOMException("the signal is aborted without reason", "AbortError");
-}
-
-/**
- * Await the operation of `start` under `signal`. An aborted signal throws its reason before the start. An abort during
- * the operation calls its `cancel`.
- */
-export async function underSignal<T>(signal: AbortSignal | undefined, start: () => Operation<T>): Promise<T> {
-  signal?.throwIfAborted();
-  const { promise, cancel } = start();
-  const remove = signal === undefined ? undefined : addAbortStep(signal, cancel);
-  try {
-    return await promise;
-  } finally {
-    remove?.();
-  }
 }
 
 /** Make `signal` a dependent of `source`. */

@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use kvik_core::engine::{Array, FromJs, Object, Thrown, Value};
 use kvik_core::os::OsError;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
@@ -59,33 +58,6 @@ pub(crate) struct Program {
     /// Whether the runtime pipes stdout, and stderr. A stream without a pipe goes to the null device.
     pub(crate) stdout: bool,
     pub(crate) stderr: bool,
-}
-
-impl<'js> FromJs<'js> for Program {
-    fn from_js(value: &Value<'js>) -> Result<Self, Thrown> {
-        let object = Object::from_js(value)?;
-        let command = object.get("command")?;
-        let args = strings(&object.get::<Array<'js>>("args")?)?;
-        let cwd = object.get("cwd")?;
-        let env_object = object.get::<Object<'js>>("env")?;
-        let mut env = BTreeMap::new();
-        for key in env_object.keys()? {
-            env.insert(key.clone(), env_object.get(&key)?);
-        }
-        Ok(Self {
-            command,
-            args,
-            cwd,
-            env,
-            clear_env: object.get("clearEnv")?,
-            stdout: object.get("stdout")?,
-            stderr: object.get("stderr")?,
-        })
-    }
-}
-
-fn strings(array: &Array<'_>) -> Result<Vec<String>, Thrown> {
-    (0..array.len()).map(|index| array.get(index)).collect()
 }
 
 /// How a program ended.

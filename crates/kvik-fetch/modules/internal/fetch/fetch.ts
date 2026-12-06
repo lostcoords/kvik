@@ -5,9 +5,9 @@
  */
 
 import { Headers, headerList, headersOf, isHeaders, isToken } from "kvik:internal/fetch/headers";
-import { type HttpBody, type HttpHead, httpClose, httpRead, httpSend } from "kvik:internal/fetch/native";
+import { type HttpBody, httpClose, httpHead, httpRead, httpSend } from "kvik:internal/fetch/native";
 import { TextDecoder, TextEncoder } from "kvik:internal/web/encoding";
-import { AbortController, AbortSignal, addAbortStep, underSignal } from "kvik:internal/web/events";
+import { AbortController, AbortSignal, addAbortStep } from "kvik:internal/web/events";
 import { isDisturbed, isReadableStream, ReadableStream, readAll } from "kvik:internal/web/streams";
 import { queryOf, URL } from "kvik:internal/web/url";
 import { byteString, bytesOf, dictionary, usvString, webClass } from "kvik:internal/web/webidl";
@@ -362,11 +362,10 @@ function withoutFragment(url: string): string {
   return parsed.href;
 }
 
-/** The parts of a fetched body that an abort reaches: the native body, the controller, and the read in flight. */
+/** The parts of a fetched body that an abort reaches: the native body and the controller. */
 interface BodyWork {
   readonly native: HttpBody;
   controller: ReadableStreamDefaultController<Uint8Array> | undefined;
-  stopRead: (() => void) | undefined;
 }
 
 /** Remove the abort step of a body that the collector freed. */
@@ -378,12 +377,11 @@ const freedBodies = new FinalizationRegistry<() => void>((remove) => remove());
  * the body.
  */
 function bodyStream(native: HttpBody, signal: AbortSignal): ReadableStream<Uint8Array> {
-  const work: BodyWork = { native, controller: undefined, stopRead: undefined };
+  const work: BodyWork = { native, controller: undefined };
   const weak = new WeakRef(work);
   const remove = addAbortStep(signal, () => {
     const held = weak.deref();
     if (held === undefined) return;
-    held.stopRead?.();
     httpClose(held.native);
     held.controller?.error(signal.reason);
   });
@@ -400,16 +398,12 @@ function bodyStream(native: HttpBody, signal: AbortSignal): ReadableStream<Uint8
         work.controller = start;
       },
       async pull(pull: ReadableStreamDefaultController<Uint8Array>) {
-        const { promise, cancel } = httpRead(work.native);
-        work.stopRead = cancel;
         let chunk: Uint8Array | undefined;
         try {
-          chunk = await promise;
+          chunk = await httpRead(work.native);
         } catch (error) {
           end();
           throw requestFailure(signal, error);
-        } finally {
-          work.stopRead = undefined;
         }
         if (chunk !== undefined) pull.enqueue(chunk);
         else {
@@ -418,13 +412,29 @@ function bodyStream(native: HttpBody, signal: AbortSignal): ReadableStream<Uint8
         }
       },
       cancel() {
-        work.stopRead?.();
         end();
         httpClose(work.native);
       },
     },
     { highWaterMark: 0 },
   );
+}
+
+/** The response of `head` for the last request of a fetch. */
+interface HttpHead {
+  readonly status: number;
+  readonly statusText: string;
+  readonly headers: [name: string, value: string][];
+  readonly body: HttpBody;
+}
+
+/** Turn the flat native head into the response head used by fetch. */
+function headOf(body: HttpBody, flat: [status: number, statusText: string, ...headers: string[]]): HttpHead {
+  const headers: [string, string][] = [];
+  for (let index = 2; index < flat.length; index += 2) {
+    headers.push([flat[index] as string, flat[index + 1] as string]);
+  }
+  return { status: flat[0], statusText: flat[1], headers, body };
 }
 
 /** The response of `head` for the last request of a fetch. */
@@ -462,8 +472,16 @@ export async function fetch(input: RequestInfo | URL, init?: RequestInit): Promi
   let redirected = false;
   for (let redirects = 0; ; redirects++) {
     let head: HttpHead;
+    let native: HttpBody;
     try {
-      head = await underSignal(signal, () => httpSend(method, url, headers, body));
+      signal.throwIfAborted();
+      native = httpSend(method, url, headers, body);
+      const remove = addAbortStep(signal, () => httpClose(native));
+      try {
+        head = headOf(native, await httpHead(native));
+      } finally {
+        remove();
+      }
     } catch (error) {
       throw requestFailure(signal, error);
     }

@@ -12,20 +12,20 @@ declare module "kvik:internal/web/native" {
     stream: boolean,
   ): { readonly text: string; readonly rest: number };
 
-  /** The values of the getters of a `URL`. */
-  export interface UrlParts {
-    readonly href: string;
-    readonly origin: string;
-    readonly protocol: string;
-    readonly username: string;
-    readonly password: string;
-    readonly host: string;
-    readonly hostname: string;
-    readonly port: string;
-    readonly pathname: string;
-    readonly search: string;
-    readonly hash: string;
-  }
+  /** The values of the getters of a `URL` in their fixed order. */
+  export type UrlParts = readonly [
+    href: string,
+    origin: string,
+    protocol: string,
+    username: string,
+    password: string,
+    host: string,
+    hostname: string,
+    port: string,
+    pathname: string,
+    search: string,
+    hash: string,
+  ];
 
   /** The components of a `URL` that `updateUrl` sets. */
   export type UrlComponent =

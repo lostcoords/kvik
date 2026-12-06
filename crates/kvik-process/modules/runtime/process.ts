@@ -4,7 +4,6 @@ import { osError } from "kvik:internal/errors";
 import { integerOf } from "kvik:internal/numbers";
 import {
   type ProcessChild,
-  type ProcessRequest,
   processArgs,
   processClose,
   processEnv,
@@ -44,8 +43,18 @@ export function exit(code?: number): never {
   throw new Error("The host did not end the process");
 }
 
+interface Request {
+  command: string;
+  args: readonly string[];
+  cwd: string | undefined;
+  env: Readonly<Record<string, string>>;
+  clearEnv: boolean;
+  stdout: boolean;
+  stderr: boolean;
+}
+
 /** Throw a `TypeError` when a field of `request` has a wrong type, as Deno does at the start. */
-function checkRequest(request: ProcessRequest): void {
+function checkRequest(request: Request): void {
   if (typeof request.command !== "string") throw new TypeError("The command must be a string");
   if (!Array.isArray(request.args) || request.args.some((arg) => typeof arg !== "string")) {
     throw new TypeError("The option args must be an array of strings");
@@ -60,7 +69,7 @@ function checkRequest(request: ProcessRequest): void {
 }
 
 export class Command {
-  readonly #request: ProcessRequest;
+  readonly #request: Request;
   readonly #signal: AbortSignal | undefined;
 
   constructor(command: string, options: CommandOptions = {}) {
@@ -85,7 +94,15 @@ export class Command {
     checkRequest(this.#request);
     let spawned: ReturnType<typeof processSpawn>;
     try {
-      spawned = processSpawn(this.#request);
+      spawned = processSpawn(
+        this.#request.command,
+        this.#request.args,
+        this.#request.cwd,
+        Object.entries(this.#request.env).flat(),
+        this.#request.clearEnv,
+        this.#request.stdout,
+        this.#request.stderr,
+      );
     } catch (error) {
       throw osError(error);
     }
@@ -133,10 +150,12 @@ class Child implements ChildProcess {
   readonly #stdout: ReadableStream<Uint8Array<ArrayBuffer>> | undefined;
   readonly #stderr: ReadableStream<Uint8Array<ArrayBuffer>> | undefined;
 
-  constructor(native: ProcessChild, pid: number, request: ProcessRequest, signal: AbortSignal | undefined) {
+  constructor(native: ProcessChild, pid: number, request: Request, signal: AbortSignal | undefined) {
     this.#native = native;
     this.pid = pid;
-    this.status = processStatus(native).then((status) => Object.freeze({ success: status.code === 0, ...status }));
+    this.status = processStatus(native).then((status) =>
+      Object.freeze({ success: status.code === 0, code: status.code, signal: status.signal ?? null }),
+    );
     const stdout = request.stdout ? outputStream(native, "stdout") : undefined;
     const stderr = request.stderr ? outputStream(native, "stderr") : undefined;
     this.#stdout = stdout?.stream;

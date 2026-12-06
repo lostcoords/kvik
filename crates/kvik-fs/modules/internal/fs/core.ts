@@ -8,6 +8,7 @@ import { invalidArgType, invalidArgValue, outOfRange } from "kvik:internal/node/
 import { validateInteger, validateObject } from "kvik:internal/node/validators";
 import type { BufferEncoding } from "node:buffer";
 import { Buffer } from "node:buffer";
+import type { StatsFields } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 /** A path as Node takes it: a string, the bytes of a path, or a `file:` URL. */
@@ -318,9 +319,28 @@ export class Stats {
   declare ctime: Date;
   declare birthtime: Date;
 
-  /** The facts of `facts`, a record of the native. */
-  constructor(facts: native.Facts) {
-    Object.assign(this, facts);
+  /** The fields of `facts`, in the order of the native values. */
+  constructor(facts: StatsFields);
+  constructor(facts: native.Facts);
+  constructor(facts: StatsFields | native.Facts) {
+    const names = [
+      "dev",
+      "mode",
+      "nlink",
+      "uid",
+      "gid",
+      "rdev",
+      "blksize",
+      "ino",
+      "size",
+      "blocks",
+      "atimeMs",
+      "mtimeMs",
+      "ctimeMs",
+      "birthtimeMs",
+    ] as const;
+    const values = Array.isArray(facts) ? facts : names.map((name) => (facts as StatsFields)[name]);
+    Object.assign(this, Object.fromEntries(names.map((name, index) => [name, values[index]])));
   }
 
   isFile(): boolean {
@@ -459,14 +479,20 @@ export function readdirOptionsOf(options: unknown): ReaddirOptions {
  * @param entries The entries of the native, with the directories below when `recursive`.
  * @returns The names, the bytes of the names, or the `Dirent`s.
  */
-export function readdirResult(path: string, settings: ReaddirOptions, entries: native.Entry[]): ReaddirEntry[] {
-  return entries.map((entry) => {
+export function readdirResult(path: string, settings: ReaddirOptions, entries: readonly string[]): ReaddirEntry[] {
+  const result: ReaddirEntry[] = [];
+  for (let index = 0; index < entries.length; index += 3) {
+    const parentPath = entries[index] ?? "";
+    const name = entries[index + 1] ?? "";
+    const type = Number(entries[index + 2] ?? 0);
     if (settings.withFileTypes) {
-      return new Dirent(encoded(entry.name, settings.encoding), entry.kind, entry.parentPath);
+      result.push(new Dirent(encoded(name, settings.encoding), type, parentPath));
+    } else {
+      const below = parentPath.slice(path.length).replace(/^\/+/, "");
+      result.push(encoded(below === "" ? name : `${below}/${name}`, settings.encoding));
     }
-    const below = entry.parentPath.slice(path.length).replace(/^\/+/, "");
-    return encoded(below === "" ? entry.name : `${below}/${entry.name}`, settings.encoding);
-  });
+  }
+  return result;
 }
 
 /** The options of `rm`. */

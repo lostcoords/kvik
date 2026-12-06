@@ -199,7 +199,7 @@ function* checkParents(source: string, from: Stats, destination: string, setting
 /** Give `destination` the times of `source`. */
 function* copyTimes(source: string, destination: string): Plan {
   const facts = yield* call<native.Facts>("stat", source, true);
-  yield ["utimes", destination, facts.atimeMs / 1000, facts.mtimeMs / 1000, true];
+  yield ["utimes", destination, (facts[10] ?? 0) / 1000, (facts[11] ?? 0) / 1000, true];
 }
 
 /** Copy the file at `source` that has the facts `from`. */
@@ -227,8 +227,10 @@ function* copyDirectory(source: string, destination: string, from: Stats, exists
   else if (settings.errorOnExist && !settings.force) {
     throw failure(settings, "exists", destination, `${destination} already exists`);
   }
-  for (const entry of yield* call<native.Entry[]>("readdir", source, false)) {
-    const inner = [join(source, entry.name), join(destination, entry.name)] as const;
+  const entries = yield* call<string[]>("readdir", source, false);
+  for (let index = 0; index < entries.length; index += 3) {
+    const name = entries[index + 1] ?? "";
+    const inner = [join(source, name), join(destination, name)] as const;
     const checked = yield* check(...inner, settings);
     if (checked !== undefined) yield* copyEntry(...inner, checked[0], checked[1] !== undefined, settings);
   }

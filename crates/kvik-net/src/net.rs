@@ -2,15 +2,12 @@
 //! - `netConnect` connects to a path. `netRead` reads one chunk, and gives `undefined` at the end.
 //! - `netWrite` writes each byte. `netClose` shuts down both directions of the socket.
 //! - `netListen` binds a path. `netAccept` gives the next connection. `netUnlisten` closes and removes the socket file.
-//! - A failure rejects with an [`OsError`]. A close rejects each pending read and write with `Interrupted`, and each
-//!   pending accept with `BadResource`, as Deno does.
+//! - A failure rejects with an [`OsError`]. A close rejects each pending read and write with `Interrupted`.
 
 use std::cell::RefCell;
-use std::future::poll_fn;
 use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::task::{Poll, ready};
 
 use kvik_core::engine::{Class, Ctx, Function, Instance, IntoJs, Object, Uint8Array};
 use kvik_core::native::{reject, spawn_result};
@@ -25,8 +22,8 @@ const CHUNK: usize = 64 * 1024;
 
 /// A connection with one socket shared by its reads and writes.
 pub(crate) struct Connection {
-    /// `None` after a close. Operations borrow the socket only during a poll.
-    stream: Rc<RefCell<Option<UnixStream>>>,
+    /// The socket stays open until the last operation drops its share.
+    stream: Rc<UnixStream>,
     /// A close cancels it, so each pending read and write ends.
     stop: CancellationToken,
 }
@@ -42,9 +39,10 @@ impl Class for Connection {
 }
 
 impl Connection {
+    /// Make a connection for `stream`.
     fn of(stream: UnixStream) -> Self {
         Self {
-            stream: Rc::new(RefCell::new(Some(stream))),
+            stream: Rc::new(stream),
             stop: CancellationToken::new(),
         }
     }
@@ -82,10 +80,6 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
 }
 
 /// Add `netConnect`, `netRead`, `netWrite`, and `netClose`.
-#[expect(
-    clippy::too_many_lines,
-    reason = "the native registration keeps the connection operations together"
-)]
 fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::engine::Thrown> {
     object.set(
         "netConnect",
@@ -105,36 +99,29 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
             let connection = args.get::<Instance<'_, Connection>>(0)?;
             let stream = Rc::clone(&connection.data().stream);
             let stop = connection.data().stop.clone();
-            spawn_result(
-                ctx,
-                async move {
-                    let done: io::Result<_> = async {
-                    let mut buffer = vec![0; CHUNK];
-                    let read = tokio::select! {
-                        read = poll_fn(|task| {
-                            let mut stream = stream.borrow_mut();
-                            let Some(stream) = stream.as_mut() else {
-                                return Poll::Ready(Err(io::Error::new(io::ErrorKind::Interrupted, "operation canceled")));
-                            };
-                            loop {
-                                ready!(stream.poll_read_ready(task))?;
-                                match stream.try_read(&mut buffer) {
-                                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {},
-                                    read => return Poll::Ready(read),
-                                }
+            spawn_result(ctx, async move {
+                let mut buffer = vec![0; CHUNK];
+                let read = match tokio::select! {
+                    read = async {
+                        loop {
+                            stream.readable().await?;
+                            match stream.try_read(&mut buffer) {
+                                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                                read => break read,
                             }
-                        }) => read,
-                        () = stop.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "operation canceled")),
-                    }?;
-                    Ok::<_, io::Error>(match read {
-                        0 => None,
-                        count => Some(buffer[..count].to_vec()),
-                    })
-                    }
-                    .await;
-                    done.map_err(|error| OsError::new(&error))
-                },
-            )
+                        }
+                    } => read,
+                    () = stop.cancelled() => Err(cancelled()),
+                } {
+                    Err(_) if stop.is_cancelled() => Err(cancelled()),
+                    read => read,
+                }
+                .map_err(|error| OsError::new(&error))?;
+                Ok::<Option<Vec<u8>>, OsError>(match read {
+                    0 => None,
+                    count => Some(buffer[..count].to_vec()),
+                })
+            })
         })?,
     )?;
     object.set(
@@ -144,51 +131,40 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
             let bytes = args.get::<Uint8Array<'_>>(1)?.to_vec()?;
             let stream = Rc::clone(&connection.data().stream);
             let stop = connection.data().stop.clone();
-            spawn_result(
-                ctx,
-                async move {
-                    let done: io::Result<_> = async {
-                    let mut written = 0;
-                    tokio::select! {
-                        written = poll_fn(|task| {
-                            let mut stream = stream.borrow_mut();
-                            let Some(stream) = stream.as_mut() else {
-                                return Poll::Ready(Err(io::Error::new(io::ErrorKind::Interrupted, "operation canceled")));
-                            };
-                            while written < bytes.len() {
-                                ready!(stream.poll_write_ready(task))?;
-                                match stream.try_write(&bytes[written..]) {
-                                    Ok(0) => return Poll::Ready(Err(io::Error::from(io::ErrorKind::WriteZero))),
-                                    Ok(count) => written += count,
-                                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {},
-                                    Err(error) => return Poll::Ready(Err(error)),
-                                }
+            spawn_result(ctx, async move {
+                let written = match tokio::select! {
+                    written = async {
+                        let mut written = 0;
+                        while written < bytes.len() {
+                            stream.writable().await?;
+                            match stream.try_write(&bytes[written..]) {
+                                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+                                Ok(count) => written += count,
+                                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                                Err(error) => return Err(error),
                             }
-                            Poll::Ready(Ok(()))
-                        }) => written,
-                        () = stop.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "operation canceled")),
-                    }
-                    }
-                    .await;
-                    done.map_err(|error| OsError::new(&error))
-                },
-            )
+                        }
+                        Ok(written)
+                    } => written,
+                    () = stop.cancelled() => Err(cancelled()),
+                } {
+                    Err(_) if stop.is_cancelled() => Err(cancelled()),
+                    written => written,
+                }
+                .map_err(|error| OsError::new(&error))?;
+                Ok::<usize, OsError>(written)
+            })
         })?,
     )?;
     object.set(
         "netClose",
         Function::new(ctx, "netClose", 1, |ctx, args| {
             let connection = args.get::<Instance<'_, Connection>>(0)?;
-            let mut stream = connection.data().stream.borrow_mut();
-            let Some(open) = stream.as_ref() else {
-                return Ok(ctx.undefined());
-            };
             connection.data().stop.cancel();
-            match shutdown(open, Shutdown::Both) {
+            match shutdown(&connection.data().stream, Shutdown::Both) {
                 Ok(()) | Err(Errno::NOTCONN) => {}
                 Err(error) => return Err(failure(ctx, &error.into())),
             }
-            drop(stream.take());
             Ok(ctx.undefined())
         })?,
     )?;
@@ -221,17 +197,17 @@ fn add_listeners<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_co
             let state = listener.data();
             let socket = state.socket.borrow().clone();
             let stop = state.stop.clone();
-            let Some(socket) = socket else { return Err(listener_closed(ctx)); };
-            spawn_result(
-                ctx,
-                async move {
-                    let (stream, _) = tokio::select! {
-                        accepted = socket.accept() => accepted.map_err(|error| OsError::new(&error)),
-                        () = stop.cancelled() => return Err(OsError { name: "BadResource", code: None, message: "Listener has been closed".to_owned() }),
-                    }?;
-                    Ok(Connection::of(stream))
-                },
-            )
+            let Some(socket) = socket else {
+                return Err(ctx.throw_error("listener is closed"));
+            };
+            spawn_result(ctx, async move {
+                let accepted = tokio::select! {
+                    accepted = socket.accept() => accepted,
+                    () = stop.cancelled() => Err(cancelled()),
+                }
+                .map_err(|error| OsError::new(&error))?;
+                Ok::<Connection, OsError>(Connection::of(accepted.0))
+            })
         })?,
     )?;
     object.set(
@@ -252,19 +228,12 @@ fn add_listeners<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_co
     Ok(())
 }
 
+/// Make the interruption returned when a pending socket operation is closed.
+fn cancelled() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "operation canceled")
+}
+
 /// Throw the record of `error`, as Deno gives it: a network error names no operation.
 fn failure(ctx: Ctx<'_>, error: &io::Error) -> kvik_core::engine::Thrown {
     reject(ctx, OsError::new(error))
-}
-
-/// Throw the error of an accept on a closed listener, as Deno gives it.
-fn listener_closed(ctx: Ctx<'_>) -> kvik_core::engine::Thrown {
-    reject(
-        ctx,
-        OsError {
-            name: "BadResource",
-            code: None,
-            message: "Listener has been closed".to_owned(),
-        },
-    )
 }

@@ -64,7 +64,7 @@ pub async fn assert_native_declaration(runtime: &Runtime, module: &'static str, 
         )
         .await
         .unwrap();
-    let declared = kvik_build::declared_names(declarations, module);
+    let declared = declared_names(declarations, module);
     assert_ne!(declared, Vec::<String>::new(), "{module} declares no names");
     assert_eq!(exported, declared, "{module}");
 }
@@ -94,4 +94,26 @@ pub fn global(runtime: &Runtime, name: &str) -> String {
             crate::error::caught(ctx, kvik_engine::FromJs::from_js(&value))
         })
         .unwrap()
+}
+
+/// The names of the functions and the classes that the block `declare module "<module>"` of `declarations` exports,
+/// sorted, each once: an overload declares its name again. Without the block, no names.
+fn declared_names(declarations: &str, module: &str) -> Vec<String> {
+    let opening = format!("declare module \"{module}\" {{");
+    let Some(start) = declarations.find(&opening) else {
+        return Vec::new();
+    };
+    let block = declarations[start..].split("\n}\n").next().unwrap_or_default();
+    let mut names: Vec<String> = block
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            line.strip_prefix("export function ")
+                .or_else(|| line.strip_prefix("export class "))
+        })
+        .map(|line| line.split(['(', '<', ' ']).next().unwrap_or_default().to_owned())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }

@@ -1,7 +1,7 @@
 //! The URL functions of `kvik:internal/web/native` for `URL` and `URLSearchParams`, on the WHATWG parser of the `url`
 //! crate. The text that reaches them is well formed: the classes convert each argument as a `USVString` first.
 
-use kvik_core::engine::{Array, Ctx, Function, IntoJs, Object, Thrown, Value};
+use kvik_core::engine::{Array, Ctx, Function, IntoJs, Object, Thrown};
 use url::{Url, form_urlencoded, quirks};
 
 /// Add `parseUrl`, `updateUrl`, `parseQuery`, and `serializeQuery` to `object`, the export object of the native module.
@@ -11,7 +11,7 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
         Function::new(ctx, "parseUrl", 2, |ctx, args| {
             let base = args.get::<Option<String>>(1)?;
             parse(&args.get::<String>(0)?, base.as_deref())
-                .map(|url| Parts::of(&url))
+                .map(|url| parts(&url))
                 .into_js(ctx)
         })?,
     )?;
@@ -23,7 +23,7 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
             };
             let component = args.get::<String>(1)?;
             match update(&mut url, &component, &args.get::<String>(2)?) {
-                Some(changed) => changed.then(|| Parts::of(&url)).into_js(ctx),
+                Some(changed) => changed.then(|| parts(&url)).into_js(ctx),
                 None => Err(ctx.throw_type_error(&format!("the URL has no component '{component}'"))),
             }
         })?,
@@ -87,57 +87,19 @@ fn update(url: &mut Url, component: &str, value: &str) -> Option<bool> {
     Some(changed)
 }
 
-/// The values of the getters of a `URL`.
-struct Parts {
-    href: String,
-    origin: String,
-    protocol: String,
-    username: String,
-    password: String,
-    host: String,
-    hostname: String,
-    port: String,
-    pathname: String,
-    search: String,
-    hash: String,
-}
-
-impl Parts {
-    fn of(url: &Url) -> Self {
-        Self {
-            href: quirks::href(url).to_owned(),
-            origin: quirks::origin(url),
-            protocol: quirks::protocol(url).to_owned(),
-            username: quirks::username(url).to_owned(),
-            password: quirks::password(url).to_owned(),
-            host: quirks::host(url).to_owned(),
-            hostname: quirks::hostname(url).to_owned(),
-            port: quirks::port(url).to_owned(),
-            pathname: quirks::pathname(url).to_owned(),
-            search: quirks::search(url).to_owned(),
-            hash: quirks::hash(url).to_owned(),
-        }
-    }
-}
-
-impl<'js> IntoJs<'js> for Parts {
-    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
-        let parts = Object::new(ctx)?;
-        for (key, value) in [
-            ("href", self.href),
-            ("origin", self.origin),
-            ("protocol", self.protocol),
-            ("username", self.username),
-            ("password", self.password),
-            ("host", self.host),
-            ("hostname", self.hostname),
-            ("port", self.port),
-            ("pathname", self.pathname),
-            ("search", self.search),
-            ("hash", self.hash),
-        ] {
-            parts.set(key, value)?;
-        }
-        Ok(parts.into_value())
-    }
+/// The values of the getters of `url` in their fixed order.
+fn parts(url: &Url) -> Vec<String> {
+    vec![
+        quirks::href(url).to_owned(),
+        quirks::origin(url),
+        quirks::protocol(url).to_owned(),
+        quirks::username(url).to_owned(),
+        quirks::password(url).to_owned(),
+        quirks::host(url).to_owned(),
+        quirks::hostname(url).to_owned(),
+        quirks::port(url).to_owned(),
+        quirks::pathname(url).to_owned(),
+        quirks::search(url).to_owned(),
+        quirks::hash(url).to_owned(),
+    ]
 }

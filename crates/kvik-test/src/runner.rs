@@ -133,99 +133,18 @@ struct Failure {
     text: String,
 }
 
-/// A value that a test or a hook threw. It can be `undefined`.
-struct Thrown<'js> {
-    error: Value<'js>,
-}
-
-impl<'js> FromJs<'js> for Thrown<'js> {
-    fn from_js(value: &Value<'js>) -> Result<Self, kvik_core::engine::Thrown> {
-        Ok(Self {
-            error: Object::from_js(value)?.get("error")?,
-        })
-    }
-}
-
-/// The text of the error of `thrown`.
-fn text(thrown: Option<Thrown<'_>>) -> Option<String> {
-    thrown.map(|thrown| ScriptError::from_value(thrown.error.ctx(), &thrown.error).to_string())
-}
-
-/// What `run`, `beforeAll`, and `afterAll` of the registry fulfill with.
-struct Settled<'js> {
-    failure: Option<Thrown<'js>>,
-    failed_steps: usize,
-}
-
-impl<'js> FromJs<'js> for Settled<'js> {
-    fn from_js(value: &Value<'js>) -> Result<Self, kvik_core::engine::Thrown> {
-        let object = Object::from_js(value)?;
-        Ok(Self {
-            failure: object.get("failure")?,
-            failed_steps: object.get("failedSteps")?,
-        })
-    }
-}
-
-/// How the call of a function of the registry ended.
-struct Outcome {
-    error: Option<String>,
-    failed_steps: usize,
-}
-
-impl Outcome {
-    /// An outcome with `error`, for a call that the registry did not end.
-    fn error(error: String) -> Self {
-        Self {
-            error: Some(error),
-            failed_steps: 0,
-        }
-    }
-}
-
-/// The tests of a file after the filter and `only`, as `plan` of the registry gives them.
-struct Plan {
-    total: usize,
-    used_only: bool,
-    tests: Vec<Planned>,
-}
-
-impl<'js> FromJs<'js> for Plan {
-    fn from_js(value: &Value<'js>) -> Result<Self, kvik_core::engine::Thrown> {
-        let object = Object::from_js(value)?;
-        let array = object.get::<Array<'js>>("tests")?;
-        let mut tests = Vec::with_capacity(array.len() as usize);
-        for index in 0..array.len() {
-            tests.push(array.get(index)?);
-        }
-        Ok(Self {
-            total: object.get("total")?,
-            used_only: object.get("usedOnly")?,
-            tests,
-        })
-    }
-}
-
 /// A test to run.
 struct Planned {
+    /// The registration index.
     index: usize,
+    /// The test name.
     name: String,
+    /// Whether the test is ignored.
     ignore: Option<bool>,
+    /// The test timeout in milliseconds.
     timeout: Option<u32>,
+    /// The registration location.
     location: String,
-}
-
-impl<'js> FromJs<'js> for Planned {
-    fn from_js(value: &Value<'js>) -> Result<Self, kvik_core::engine::Thrown> {
-        let object = Object::from_js(value)?;
-        Ok(Self {
-            index: object.get("index")?,
-            name: object.get("name")?,
-            ignore: object.get("ignore")?,
-            timeout: object.get("timeout")?,
-            location: object.get("location")?,
-        })
-    }
 }
 
 /// What the run did, as the reporter of Deno names the output. A flag never goes back, also from a file to the next
@@ -334,7 +253,7 @@ impl<W: Write> Run<'_, W> {
             Ok(registry) => registry,
             Err(error) => return self.uncaught(shown, &error.to_string()),
         };
-        let plan = match plan(
+        let (total, used_only, tests) = match plan(
             runtime,
             &registry,
             self.options.filter.clone(),
@@ -344,20 +263,20 @@ impl<W: Write> Run<'_, W> {
             Ok(plan) => plan,
             Err(error) => return self.uncaught(shown, &error.to_string()),
         };
-        self.summary.used_only |= plan.used_only;
-        self.summary.filtered_out += plan.total - plan.tests.len();
+        self.summary.used_only |= used_only;
+        self.summary.filtered_out += total - tests.len();
         self.end_output()?;
-        if self.options.filter.is_none() || !plan.tests.is_empty() {
-            let plural = if plan.tests.len() == 1 { "" } else { "s" };
-            writeln!(self.out, "running {} test{plural} from {shown}", plan.tests.len())?;
+        if self.options.filter.is_none() || !tests.is_empty() {
+            let plural = if tests.len() == 1 { "" } else { "s" };
+            writeln!(self.out, "running {} test{plural} from {shown}", tests.len())?;
         }
 
         let before = call(runtime, &registry, "beforeAll", None, 0).await;
         self.replay()?;
-        match before.error.or_else(|| self.fault()) {
+        match before.or_else(|| self.fault()) {
             Some(error) => self.uncaught(shown, &error)?,
             None => {
-                for test in &plan.tests {
+                for test in &tests {
                     if self.stop {
                         break;
                     }
@@ -370,7 +289,7 @@ impl<W: Write> Run<'_, W> {
         self.end_output()?;
         let after = call(runtime, &registry, "afterAll", None, 0).await;
         self.replay()?;
-        match after.error.or_else(|| self.fault()) {
+        match after.or_else(|| self.fault()) {
             Some(error) => self.uncaught(shown, &error),
             None => Ok(()),
         }
@@ -379,28 +298,27 @@ impl<W: Write> Run<'_, W> {
     /// Run one test, and write its lines.
     async fn test(&mut self, runtime: &Runtime, registry: &Persistent, test: &Planned) -> io::Result<()> {
         let ignored = test.ignore == Some(true);
-        self.progress.started |= !ignored;
-        self.begin(test.name.clone(), test.location.clone())?;
         if ignored {
+            self.begin(test.name.clone(), test.location.clone())?;
             return self.finish(Status::Ignored, Duration::ZERO, 0, None);
         }
+        self.progress.started = true;
         let began = Instant::now();
-        let outcome = call(runtime, registry, "run", Some(test.index), test.timeout.unwrap_or(0)).await;
+        let error = call(runtime, registry, "run", Some(test.index), test.timeout.unwrap_or(0)).await;
         let elapsed = began.elapsed();
         self.replay()?;
-        if self.frames.len() > 1 {
-            self.frames.truncate(1);
-            writeln!(self.out)?;
-            self.in_new_line = true;
+        if let Some(error) = error.or_else(|| self.fault())
+            && !self.frames.is_empty()
+        {
+            if self.frames.len() > 1 {
+                self.frames.truncate(1);
+                writeln!(self.out)?;
+                self.in_new_line = true;
+            }
+            self.stop |= self.options.fail_fast;
+            self.finish(Status::Failed, elapsed, 0, Some(error))?;
         }
-        let error = outcome.error.clone().or_else(|| self.fault());
-        let status = if error.is_some() || outcome.failed_steps > 0 {
-            Status::Failed
-        } else {
-            Status::Ok
-        };
-        self.stop |= matches!(status, Status::Failed) && self.options.fail_fast;
-        self.finish(status, elapsed, outcome.failed_steps, error)
+        Ok(())
     }
 
     /// Write what the runtime reported since the last write.
@@ -414,7 +332,11 @@ impl<W: Write> Run<'_, W> {
                     elapsed,
                     failed_steps,
                     error,
-                } => self.finish(status, elapsed, failed_steps, error)?,
+                } => {
+                    let failed_test = self.frames.len() == 1 && matches!(status, Status::Failed);
+                    self.finish(status, elapsed, failed_steps, error)?;
+                    self.stop |= failed_test && self.options.fail_fast;
+                }
             }
         }
         Ok(())
@@ -652,7 +574,7 @@ fn plan(
     filter: Option<String>,
     origin: String,
     events: Rc<RefCell<Vec<Event>>>,
-) -> Result<Plan, Error> {
+) -> Result<(usize, bool, Vec<Planned>), Error> {
     runtime.with(|ctx| {
         let registry = caught(ctx, namespace(ctx, registry))?;
         let started = {
@@ -681,7 +603,9 @@ fn plan(
                     status,
                     elapsed: Duration::from_millis(args.get::<u32>(1)?.into()),
                     failed_steps: args.get(2)?,
-                    error: text(args.get(3)?),
+                    error: args
+                        .get::<Option<Value>>(3)?
+                        .map(|value| ScriptError::from_value(value.ctx(), &value).to_string()),
                 });
                 Ok(ctx.undefined())
             }),
@@ -696,20 +620,32 @@ fn plan(
         let plan = caught(ctx, registry.get::<Function>("plan"))?;
         let filter = caught(ctx, filter.into_js(ctx))?;
         let value = caught(ctx, plan.call(&[filter]))?;
-        caught(ctx, Plan::from_js(&value))
+        let array = caught(ctx, Array::from_js(&value))?;
+        let total = caught(ctx, array.get(0))?;
+        let used_only = caught(ctx, array.get(1))?;
+        let mut tests = Vec::with_capacity((array.len() as usize - 2) / 5);
+        for index in (2..array.len()).step_by(5) {
+            tests.push(Planned {
+                index: caught(ctx, array.get(index))?,
+                name: caught(ctx, array.get(index + 1))?,
+                ignore: caught(ctx, array.get(index + 2))?,
+                timeout: caught(ctx, array.get(index + 3))?,
+                location: caught(ctx, array.get(index + 4))?,
+            });
+        }
+        Ok((total, used_only, tests))
     })
 }
 
-/// Call the function `name` of the registry with an optional index, and wait for its outcome. A `timeout` in
-/// milliseconds, when it is not `0`, stops a busy loop too. The call ends without an outcome of the registry when it
-/// times out, when the engine becomes idle with its promise pending, and when the engine fails: its outcome has the error.
+/// Call the function `name` of the registry with an optional index, and wait for it. A `timeout` in milliseconds,
+/// when it is not `0`, stops a busy loop too.
 async fn call(
     runtime: &Runtime,
     registry: &Persistent,
     name: &'static str,
     index: Option<usize>,
     timeout: u32,
-) -> Outcome {
+) -> Option<String> {
     let deadline = (timeout > 0).then(|| Instant::now() + Duration::from_millis(timeout.into()));
     runtime.set_deadline(deadline);
     let settled = runtime.settle(
@@ -718,29 +654,21 @@ async fn call(
             let arguments = index.map(|index| index.into_js(ctx)).transpose()?;
             function.call(&arguments.into_iter().collect::<Vec<_>>())
         },
-        |ctx, value| {
-            let settled = caught(ctx, Settled::from_js(&value))?;
-            Ok(Outcome {
-                error: text(settled.failure),
-                failed_steps: settled.failed_steps,
-            })
-        },
+        |_ctx, _value| Ok(()),
     );
-    let outcome = tokio::select! {
+    let result = tokio::select! {
         biased;
-        outcome = settled => match outcome {
-            Ok(outcome) => outcome,
-            Err(Error::Unsettled) => Outcome::error(PENDING.to_owned()),
-            Err(error) => Outcome::error(error.to_string()),
-        },
-        () = sleep_until(deadline) => Outcome::error(PENDING.to_owned()),
+        result = settled => result.err().map(|error| match error {
+            Error::Unsettled => PENDING.to_owned(),
+            error => error.to_string(),
+        }),
+        () = sleep_until(deadline) => Some(PENDING.to_owned()),
     };
     runtime.set_deadline(None);
-    let timed_out = deadline.is_some_and(|deadline| Instant::now() >= deadline);
-    if timed_out {
-        Outcome::error(format!("Test timed out after {timeout}ms."))
+    if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+        Some(format!("Test timed out after {timeout}ms."))
     } else {
-        outcome
+        result
     }
 }
 

@@ -3,6 +3,7 @@
 //! as `deno compile` does. A compiled executable runs its program with each of its arguments. The spec is
 //! `docs/cli.md`.
 
+use std::convert::Infallible;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -119,6 +120,13 @@ fn end(code: i32) -> ! {
     std::process::exit(code);
 }
 
+/// Restore the terminal, write `text` to stderr, and end the process with code 1.
+fn fail(text: &str) -> ! {
+    kvik::tui::restore();
+    warn(text);
+    end(1);
+}
+
 fn main() -> ExitCode {
     let arguments = match std::env::args_os()
         .skip(1)
@@ -173,21 +181,20 @@ fn on_engine_thread(work: impl AsyncFnOnce() -> i32 + Send + 'static) -> ExitCod
     let thread = std::thread::Builder::new()
         .name("kvik".to_owned())
         .stack_size(kvik::THREAD_STACK)
-        .spawn(move || {
+        .spawn(move || -> Infallible {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
                 .build_local(tokio::runtime::LocalOptions::default());
-            let code = match runtime {
+            end(match runtime {
                 Ok(runtime) => runtime.block_on(work()),
                 Err(error) => {
                     warn(&format!("kvik: the event loop did not start: {error}"));
                     1
                 }
-            };
-            end(code)
+            })
         });
     match thread.map(std::thread::JoinHandle::join) {
-        Ok(Ok(code)) => code,
+        Ok(Ok(never)) => match never {},
         Ok(Err(panic)) => std::panic::resume_unwind(panic),
         Err(error) => {
             warn(&format!("kvik: the thread of the engine did not start: {error}"));
@@ -232,24 +239,13 @@ async fn run_main(path: &str, file: &str, args: Vec<String>, options: Options) -
             return 1;
         }
     };
-    runtime.set_fault_function(|fault| {
-        kvik::tui::restore();
-        warn(&fault.to_string());
-        end(1);
-    });
+    runtime.set_fault_function(|fault| fail(&fault.to_string()));
     kvik::process::set_exit_function(&runtime, |code| end(code));
 
     match runtime.import_main(path).await {
         Ok(()) => runtime.wait_for_idle().await,
-        Err(kvik::Error::Unsettled) => {
-            warn(&format!("kvik: the top-level await of {file} never settled"));
-            return 1;
-        }
-        Err(error) => {
-            kvik::tui::restore();
-            warn(&error.to_string());
-            return 1;
-        }
+        Err(kvik::Error::Unsettled) => fail(&format!("kvik: the top-level await of {file} never settled")),
+        Err(error) => fail(&error.to_string()),
     }
     kvik::process::exit_code(&runtime)
 }

@@ -7,13 +7,13 @@ import { inspect } from "kvik:internal/web/inspect";
 import type { TestContext, TestDefinition, TestStepDefinition } from "kvik:test";
 
 /**
- * The failure of a thrown value: an `Error` as it is, and another value as the text of `inspect`, as Deno reports it.
+ * The error of a thrown value: an `Error` as it is, and another value as the text of `inspect`, as Deno reports it.
  *
  * @param error The thrown value.
- * @returns The failure.
+ * @returns The error.
  */
-function failureOfThrown(error: unknown): Failure {
-  return { error: error instanceof Error ? error : inspect(error) };
+function errorOfThrown(error: unknown): unknown {
+  return error instanceof Error ? error : inspect(error);
 }
 
 /** A function of a test or a step. */
@@ -28,27 +28,7 @@ interface Entry extends TestDefinition {
   readonly location: string;
 }
 
-/** The throw of a test, a step, or a hook. `error` is the thrown value, and it can be `undefined`. */
-interface Failure {
-  readonly error: unknown;
-}
-
-/** How the run of a test or a hook ended: its failure, and the count of its failed steps. */
-export interface Outcome {
-  readonly failure: Failure | undefined;
-  readonly failedSteps: number;
-}
-
-/** The tests that the filter and `only` leave. */
-export interface Plan {
-  /** The count of the registered tests. */
-  readonly total: number;
-  /** Whether a test has `only`. */
-  readonly usedOnly: boolean;
-  readonly tests: readonly Entry[];
-}
-
-/** What the runner gave: the origin of the file, and the functions that tell the start and the end of a step. */
+/** What the runner gave: the origin of the file and the functions that report test progress. */
 interface Host {
   readonly origin: string;
   readonly started: (name: string, location: string) => void;
@@ -56,7 +36,7 @@ interface Host {
     result: "ok" | "failed" | "ignored",
     milliseconds: number,
     failedSteps: number,
-    failure: Failure | undefined,
+    error: unknown,
   ) => void;
 }
 
@@ -116,14 +96,14 @@ class Context implements TestContext {
     }
     const context = new Context(definition.name, this);
     const start = Date.now();
-    let failure: Failure | undefined;
+    let error: unknown;
     try {
       await definition.fn(context);
-    } catch (error) {
-      failure = failureOfThrown(error);
+    } catch (failure) {
+      error = errorOfThrown(failure);
     }
-    const failed = failure !== undefined || context.failedSteps > 0;
-    host.finished(failed ? "failed" : "ok", Date.now() - start, context.failedSteps, failure);
+    const failed = error !== undefined || context.failedSteps > 0;
+    host.finished(failed ? "failed" : "ok", Date.now() - start, context.failedSteps, error);
     if (failed) this.failedSteps += 1;
     return !failed;
   }
@@ -181,76 +161,74 @@ function matcher(filter: string | undefined): (name: string) => boolean {
  * The tests to run: the tests that `filter` keeps, and then, when one of them has `only`, the tests with `only`.
  *
  * @param filter The filter of `--filter`, or `undefined` for each test.
- * @returns The plan.
+ * @returns The total, the `only` flag, and five values for each selected test.
  */
-export function plan(filter: string | undefined): Plan {
+export function plan(filter: string | undefined): readonly unknown[] {
   const matches = matcher(filter);
   const selected = entries.filter((entry) => matches(entry.name));
   const usedOnly = selected.some((entry) => entry.only === true);
-  return {
-    total: entries.length,
+  const tests = usedOnly ? selected.filter((entry) => entry.only === true) : selected;
+  return [
+    entries.length,
     usedOnly,
-    tests: usedOnly ? selected.filter((entry) => entry.only === true) : selected,
-  };
+    ...tests.flatMap((entry) => [entry.index, entry.name, entry.ignore, entry.timeout, entry.location]),
+  ];
 }
 
 /**
  * Run the hooks `list` in order, until one throws.
  *
  * @param list The hooks.
- * @returns The failure of the first hook that throws, or `undefined`.
+ * @returns The error of the first hook that throws, or `undefined`.
  */
-async function runHooks(list: readonly Hook[]): Promise<Failure | undefined> {
+async function runHooks(list: readonly Hook[]): Promise<unknown> {
   for (const hook of list) {
     try {
       await hook();
-    } catch (error) {
-      return failureOfThrown(error);
+    } catch (failure) {
+      return errorOfThrown(failure);
     }
   }
   return undefined;
 }
 
-/**
- * Run the `beforeAll` hooks, after the plan.
- *
- * @returns The outcome of the hooks.
- */
-export async function beforeAll(): Promise<Outcome> {
-  return { failure: await runHooks(hooks.beforeAll), failedSteps: 0 };
+/** Run the `beforeAll` hooks, after the plan. */
+export async function beforeAll(): Promise<void> {
+  const error = await runHooks(hooks.beforeAll);
+  if (error !== undefined) throw error;
 }
 
-/**
- * Run the `afterAll` hooks in reverse order, after the last test.
- *
- * @returns The outcome of the hooks.
- */
-export async function afterAll(): Promise<Outcome> {
-  return { failure: await runHooks(hooks.afterAll.toReversed()), failedSteps: 0 };
+/** Run the `afterAll` hooks in reverse order, after the last test. */
+export async function afterAll(): Promise<void> {
+  const error = await runHooks(hooks.afterAll.toReversed());
+  if (error !== undefined) throw error;
 }
 
 /**
  * Run the test at `index`: the `beforeEach` hooks, the test, and the `afterEach` hooks in reverse order. A `beforeEach`
  * hook that throws fails the test, and the `afterEach` hooks run still. An `afterEach` hook that throws fails a test
- * that passed. The promise never rejects for a throw of the test, so a failure is no fault of the runtime.
+ * that passed.
  *
  * @param index The index of the test.
- * @returns The outcome of the test.
  */
-export async function run(index: number): Promise<Outcome> {
+export async function run(index: number): Promise<void> {
   const entry = entries[index];
   if (entry === undefined) throw new RangeError(`no test has the index ${index}`);
+  host.started(entry.name, entry.location);
+  const start = Date.now();
   const context = new Context(entry.name);
   const before = await runHooks(hooks.beforeEach);
-  let failure = before;
-  if (failure === undefined) {
+  let error = before;
+  if (error === undefined) {
     try {
       await entry.fn(context);
-    } catch (error) {
-      failure = failureOfThrown(error);
+    } catch (failure) {
+      error = errorOfThrown(failure);
     }
   }
   const after = await runHooks(hooks.afterEach.toReversed());
-  if (before === undefined && failure === undefined && context.failedSteps === 0) failure = after;
-  return { failure, failedSteps: context.failedSteps };
+  if (before === undefined && error === undefined && context.failedSteps === 0) error = after;
+  const failed = error !== undefined || context.failedSteps > 0;
+  host.finished(failed ? "failed" : "ok", Date.now() - start, context.failedSteps, error);
+  if (error !== undefined) throw error;
 }

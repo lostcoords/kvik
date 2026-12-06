@@ -73,7 +73,7 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
         ("access", 2) => |0 => path: String, 1 => mode: u32| access(&path, mode);
         ("stat", 2) => |0 => path: String, 1 => follow: bool| stat(&path, follow);
         ("fstat", 1) => |0 => fd: RawFd| {
-            on_fd(fd, "fstat", |fd| rustix::fs::fstat(fd)).map(|stat| Facts::new(&stat))
+            on_fd(fd, "fstat", |fd| rustix::fs::fstat(fd)).map(|stat| facts(&stat))
         };
         ("readFile", 2) => |0 => path: String, 1 => flags: i32| read_file(&path, flags);
         ("readFd", 3) => |0 => fd: RawFd, 1 => length: Option<usize>, 2 => position: Option<u64>| read_fd(fd, length, position);
@@ -166,22 +166,7 @@ fn access(path: &str, mode: u32) -> Done<()> {
 }
 
 /// The facts of a path, which `node:fs` makes a `Stats` of. Each time is in milliseconds since the epoch.
-struct Facts {
-    dev: f64,
-    mode: f64,
-    nlink: f64,
-    uid: f64,
-    gid: f64,
-    rdev: f64,
-    blksize: f64,
-    ino: f64,
-    size: f64,
-    blocks: f64,
-    atime_ms: f64,
-    mtime_ms: f64,
-    ctime_ms: f64,
-    birthtime_ms: f64,
-}
+type Facts = Vec<f64>;
 
 /// The milliseconds of `seconds` and `nanoseconds`.
 #[expect(
@@ -192,59 +177,33 @@ fn milliseconds(seconds: i64, nanoseconds: i64) -> f64 {
     seconds as f64 * 1000.0 + nanoseconds as f64 / 1_000_000.0
 }
 
-impl<'js> IntoJs<'js> for Facts {
-    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
-        let facts = Object::new(ctx)?;
-        for (name, value) in [
-            ("dev", self.dev),
-            ("mode", self.mode),
-            ("nlink", self.nlink),
-            ("uid", self.uid),
-            ("gid", self.gid),
-            ("rdev", self.rdev),
-            ("blksize", self.blksize),
-            ("ino", self.ino),
-            ("size", self.size),
-            ("blocks", self.blocks),
-            ("atimeMs", self.atime_ms),
-            ("mtimeMs", self.mtime_ms),
-            ("ctimeMs", self.ctime_ms),
-            ("birthtimeMs", self.birthtime_ms),
-        ] {
-            facts.set(name, value)?;
-        }
-        Ok(facts.into_value())
-    }
-}
-
-impl Facts {
-    #[expect(
-        clippy::cast_precision_loss,
-        clippy::cast_lossless,
-        reason = "each field is a number in JavaScript, as in Node, and its type depends on the system"
-    )]
-    fn new(stat: &Stat) -> Self {
-        #[cfg(target_vendor = "apple")]
-        let birthtime_ms = milliseconds(stat.st_birthtime, stat.st_birthtime_nsec);
-        #[cfg(not(target_vendor = "apple"))]
-        let birthtime_ms = milliseconds(stat.st_ctime, stat.st_ctime_nsec);
-        Self {
-            dev: stat.st_dev as f64,
-            mode: stat.st_mode as f64,
-            nlink: stat.st_nlink as f64,
-            uid: stat.st_uid as f64,
-            gid: stat.st_gid as f64,
-            rdev: stat.st_rdev as f64,
-            blksize: stat.st_blksize as f64,
-            ino: stat.st_ino as f64,
-            size: stat.st_size as f64,
-            blocks: stat.st_blocks as f64,
-            atime_ms: milliseconds(stat.st_atime, stat.st_atime_nsec),
-            mtime_ms: milliseconds(stat.st_mtime, stat.st_mtime_nsec),
-            ctime_ms: milliseconds(stat.st_ctime, stat.st_ctime_nsec),
-            birthtime_ms,
-        }
-    }
+/// Make the facts of `stat` in the order that `node:fs` gives them.
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_lossless,
+    reason = "each field is a number in JavaScript, as in Node, and its type depends on the system: a cast is lossless on one system and not on another"
+)]
+fn facts(stat: &Stat) -> Facts {
+    #[cfg(target_vendor = "apple")]
+    let birthtime_ms = milliseconds(stat.st_birthtime, stat.st_birthtime_nsec);
+    #[cfg(not(target_vendor = "apple"))]
+    let birthtime_ms = milliseconds(stat.st_ctime, stat.st_ctime_nsec);
+    vec![
+        stat.st_dev as f64,
+        stat.st_mode as f64,
+        stat.st_nlink as f64,
+        stat.st_uid as f64,
+        stat.st_gid as f64,
+        stat.st_rdev as f64,
+        stat.st_blksize as f64,
+        stat.st_ino as f64,
+        stat.st_size as f64,
+        stat.st_blocks as f64,
+        milliseconds(stat.st_atime, stat.st_atime_nsec),
+        milliseconds(stat.st_mtime, stat.st_mtime_nsec),
+        milliseconds(stat.st_ctime, stat.st_ctime_nsec),
+        birthtime_ms,
+    ]
 }
 
 /// `stat(path, follow)`: the facts of `path`, of the target of a link when `follow`.
@@ -254,7 +213,7 @@ fn stat(path: &str, follow: bool) -> Done<Facts> {
     } else {
         (rustix::fs::lstat(path), "lstat")
     };
-    stat.map(|stat| Facts::new(&stat))
+    stat.map(|stat| facts(&stat))
         .map_err(|errno| path_failure(errno, syscall, path))
 }
 
@@ -346,23 +305,6 @@ fn truncate(path: &str, length: u64) -> Done<()> {
         .map_err(|error| SystemError::new(&error, "ftruncate"))
 }
 
-/// One entry of a directory: its name, the directory that holds it, and its kind as the `UV_DIRENT_*` number of libuv.
-struct Entry {
-    name: String,
-    parent_path: String,
-    kind: u8,
-}
-
-impl<'js> IntoJs<'js> for Entry {
-    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
-        let entry = Object::new(ctx)?;
-        entry.set("name", self.name)?;
-        entry.set("parentPath", self.parent_path)?;
-        entry.set("kind", u32::from(self.kind))?;
-        Ok(entry.into_value())
-    }
-}
-
 /// The `UV_DIRENT_*` number of `kind`: 1 file, 2 directory, 3 link, 4 FIFO, 5 socket, 6 character device, 7 block
 /// device, 0 unknown.
 fn kind_number(kind: fs::FileType) -> u8 {
@@ -388,7 +330,7 @@ fn kind_number(kind: fs::FileType) -> u8 {
 
 /// `readdir(path, recursive)`: the entries of the directory at `path`, by the bytes of their names, as libuv sorts
 /// them. A recursive call goes on with the directories in breadth-first order, as Node does.
-fn read_dir(path: &str, recursive: bool) -> Done<Vec<Entry>> {
+fn read_dir(path: &str, recursive: bool) -> Done<Vec<String>> {
     let mut entries = Vec::new();
     let mut folders = VecDeque::from([path.to_owned()]);
     while let Some(folder) = folders.pop_front() {
@@ -408,11 +350,7 @@ fn read_dir(path: &str, recursive: bool) -> Done<Vec<Entry>> {
                     format!("{folder}/{name}")
                 });
             }
-            entries.push(Entry {
-                name,
-                parent_path: folder.clone(),
-                kind,
-            });
+            entries.extend([folder.clone(), name, kind.to_string()]);
         }
     }
     Ok(entries)
@@ -643,7 +581,8 @@ mod tests {
         let names: Vec<String> = read_dir(folder.to_str().unwrap(), false)
             .unwrap()
             .into_iter()
-            .map(|entry| entry.name)
+            .skip(1)
+            .step_by(3)
             .collect();
         assert_eq!(names, ["10", "9", "_", "a", "b", "é"]);
     }

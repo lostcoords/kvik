@@ -7,6 +7,7 @@
 //!   and `processSetExitCode` read and set the code of the normal end.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use kvik_core::engine::{Class, Ctx, Function, Instance, IntoJs, Object, Uint8Array};
@@ -117,8 +118,23 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
     )?;
     object.set(
         "processSpawn",
-        Function::new(ctx, "processSpawn", 1, |ctx, args| {
-            let program = args.get::<Program>(0)?;
+        Function::new(ctx, "processSpawn", 7, |ctx, args| {
+            let env_values = args.get::<Vec<String>>(3)?;
+            let env = env_values
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|[name, value]| (name.clone(), value.clone()))
+                .collect::<BTreeMap<_, _>>();
+            let program = Program {
+                command: args.get(0)?,
+                args: args.get(1)?,
+                cwd: args.get(2)?,
+                env,
+                clear_env: args.get(4)?,
+                stdout: args.get(5)?,
+                stderr: args.get(6)?,
+            };
             let spawned = spawn_program(&program).map_err(|failure| reject(ctx, failure))?;
             let pid = spawned.group.as_raw_nonzero().get();
             let child = Instance::new(ctx, Child::new(spawned))?;
@@ -149,9 +165,8 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
                     let status = result.map_err(|message| ctx.throw_error(&message))?;
                     let answer = Object::new(ctx)?;
                     answer.set("code", status.code)?;
-                    match status.signal {
-                        Some(signal) => answer.set("signal", signal)?,
-                        None => answer.set("signal", ctx.null())?,
+                    if let Some(signal) = status.signal {
+                        answer.set("signal", signal)?;
                     }
                     Ok(answer.into_value())
                 },

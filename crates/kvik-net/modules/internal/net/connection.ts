@@ -22,7 +22,7 @@ function badResource(): Error {
 
 export class Connection implements UnixConn {
   readonly readable: ReadableStream<Uint8Array<ArrayBuffer>>;
-  readonly #native: NetConnection;
+  #native: NetConnection | undefined;
   /** The last write in the order of the calls. */
   #writing: Promise<unknown> = Promise.resolve();
   /** The controller of `readable`, which the constructor sets because `start` runs in the `ReadableStream` constructor. */
@@ -37,9 +37,11 @@ export class Connection implements UnixConn {
           this.#controller = controller;
         },
         pull: async (controller: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>>) => {
+          const native = this.#native;
+          if (native === undefined) throw badResource();
           let chunk: Uint8Array<ArrayBuffer> | undefined;
           try {
-            chunk = await netRead(this.#native);
+            chunk = await netRead(native);
           } catch (error) {
             throw osError(error);
           }
@@ -56,8 +58,10 @@ export class Connection implements UnixConn {
   write(bytes: Uint8Array): Promise<number> {
     if (this.#closed) return Promise.reject(badResource());
     const queuedBytes = bytes.slice();
+    const native = this.#native;
+    if (native === undefined) return Promise.reject(badResource());
     const written = this.#writing
-      .then(() => netWrite(this.#native, queuedBytes))
+      .then(() => netWrite(native, queuedBytes))
       .then(
         () => queuedBytes.length,
         (error: unknown) => {
@@ -81,7 +85,9 @@ export class Connection implements UnixConn {
   /** Close the socket. Each pending read and write rejects with `Interrupted`. */
   #release(): void {
     this.#closed = true;
-    netClose(this.#native);
+    const native = this.#native;
+    this.#native = undefined;
+    if (native !== undefined) netClose(native);
   }
 }
 
@@ -100,10 +106,12 @@ export class Listener implements UnixListener {
   }
 
   async accept(): Promise<UnixConn> {
+    if (this.#closed) throw new BadResource("Listener has been closed");
     let native: NetConnection;
     try {
       native = await netAccept(this.#native);
     } catch (error) {
+      if (this.#closed) throw new BadResource("Listener has been closed");
       throw osError(error);
     }
     if (this.#closed) {

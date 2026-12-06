@@ -5,30 +5,23 @@
  */
 
 declare module "kvik:internal/fs/native" {
-  /** The facts of a path. Each time is in milliseconds since the epoch. */
-  export interface Facts {
-    readonly dev: number;
-    readonly mode: number;
-    readonly nlink: number;
-    readonly uid: number;
-    readonly gid: number;
-    readonly rdev: number;
-    readonly blksize: number;
-    readonly ino: number;
-    readonly size: number;
-    readonly blocks: number;
-    readonly atimeMs: number;
-    readonly mtimeMs: number;
-    readonly ctimeMs: number;
-    readonly birthtimeMs: number;
-  }
-
-  /** An entry of a directory: its name, the directory that holds it, and the `UV_DIRENT_*` number of its kind. */
-  export interface Entry {
-    readonly name: string;
-    readonly parentPath: string;
-    readonly kind: number;
-  }
+  /** The facts of a path in the order of `Stats` fields. Each time is in milliseconds since the epoch. */
+  export type Facts = readonly [
+    dev: number,
+    mode: number,
+    nlink: number,
+    uid: number,
+    gid: number,
+    rdev: number,
+    blksize: number,
+    ino: number,
+    size: number,
+    blocks: number,
+    atimeMs: number,
+    mtimeMs: number,
+    ctimeMs: number,
+    birthtimeMs: number,
+  ];
 
   /** The flags of `open(2)` and the bits of `access(2)` on this system, by the names of Node. */
   export function constants(): Record<string, number>;
@@ -78,8 +71,8 @@ declare module "kvik:internal/fs/native" {
    * The entries of the directory at `path`, by the bytes of their names. A recursive call goes on with the directories
    * below, in breadth-first order.
    */
-  export function readdir(path: string, recursive: boolean): Entry[];
-  export function readdirAsync(path: string, recursive: boolean): Promise<Entry[]>;
+  export function readdir(path: string, recursive: boolean): string[];
+  export function readdirAsync(path: string, recursive: boolean): Promise<string[]>;
   /** Create a directory. A recursive call gives the first directory that it created. */
   export function mkdir(path: string, recursive: boolean, mode: number): string | undefined;
   export function mkdirAsync(path: string, recursive: boolean, mode: number): Promise<string | undefined>;
