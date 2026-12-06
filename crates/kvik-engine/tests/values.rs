@@ -12,14 +12,14 @@
 )]
 
 use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kvik_engine::{
-    Args, Class, Ctx, Engine, EngineError, Function, Instance, Int32Array, IntoJs, JobResult, Object, Persistent,
-    Promise, PromiseState, Result, Str, Tracer, Uint8Array, Value,
+    Args, Class, Ctx, Engine, Function, Instance, Int32Array, IntoJs, JobResult, Object, Persistent, Promise,
+    PromiseState, Result, Str, Uint8Array, Value,
 };
 
 /// The size of the vec that the test of the lifetime of a vec gives to JavaScript.
@@ -63,7 +63,7 @@ static ALLOCATOR: Counting = Counting;
 
 /// The engine of a test.
 fn engine() -> Engine {
-    Engine::new(1 << 20).unwrap()
+    Engine::new(1 << 20)
 }
 
 /// The text of the string `value`.
@@ -88,6 +88,11 @@ fn run_jobs(engine: &Engine) {
             JobResult::Threw(_) => panic!("a job threw"),
         }
     }
+}
+
+/// Call the resolving function `function` with `value`.
+fn settle<'js>(function: &Function<'js>, value: impl IntoJs<'js>) {
+    function.call(&[value.into_js(function.ctx()).unwrap()]).unwrap();
 }
 
 /// Whether `kept.restore(ctx)` panics.
@@ -214,15 +219,15 @@ fn numbers_copy_into_an_int32_array() {
 fn a_promise_settles_for_rust() {
     let engine = engine();
 
-    let (fulfilled, resolvers) = Promise::new(engine.ctx()).unwrap();
+    let (fulfilled, resolve, _reject) = Promise::new(engine.ctx()).unwrap();
     assert_eq!(fulfilled.state(), PromiseState::Pending);
     assert!(fulfilled.result().is_undefined());
-    resolvers.resolve("done").unwrap();
+    settle(&resolve, "done");
     assert_eq!(fulfilled.state(), PromiseState::Fulfilled);
     assert_eq!(text(&fulfilled.result()), "done");
 
-    let (rejected, resolvers) = Promise::new(engine.ctx()).unwrap();
-    resolvers.reject("broken").unwrap();
+    let (rejected, _resolve, reject) = Promise::new(engine.ctx()).unwrap();
+    settle(&reject, "broken");
     assert_eq!(rejected.state(), PromiseState::Rejected);
     assert_eq!(text(&rejected.result()), "broken");
 }
@@ -231,7 +236,7 @@ fn a_promise_settles_for_rust() {
 fn the_first_settle_wins_and_the_script_sees_it() {
     let engine = engine();
     let ctx = engine.ctx();
-    let (promise, resolvers) = Promise::new(ctx).unwrap();
+    let (promise, resolve, reject) = Promise::new(ctx).unwrap();
     ctx.globals().set("promise", promise.clone()).unwrap();
     ctx.eval(
         "globalThis.count = 0; promise.then(() => count++, () => count += 100)",
@@ -239,9 +244,9 @@ fn the_first_settle_wins_and_the_script_sees_it() {
     )
     .unwrap();
 
-    resolvers.resolve(1).unwrap();
-    resolvers.resolve(2).unwrap();
-    resolvers.reject("late").unwrap();
+    settle(&resolve, 1);
+    settle(&resolve, 2);
+    settle(&reject, "late");
     run_jobs(&engine);
 
     assert_eq!(promise.state(), PromiseState::Fulfilled);
@@ -253,14 +258,14 @@ fn the_first_settle_wins_and_the_script_sees_it() {
 fn resolving_with_a_promise_follows_it() {
     let engine = engine();
     let ctx = engine.ctx();
-    let (outer, outer_resolvers) = Promise::new(ctx).unwrap();
-    let (inner, inner_resolvers) = Promise::new(ctx).unwrap();
+    let (outer, resolve_outer, _reject_outer) = Promise::new(ctx).unwrap();
+    let (inner, resolve_inner, _reject_inner) = Promise::new(ctx).unwrap();
 
-    outer_resolvers.resolve(inner).unwrap();
+    settle(&resolve_outer, inner);
     run_jobs(&engine);
     assert_eq!(outer.state(), PromiseState::Pending);
 
-    inner_resolvers.resolve("inner").unwrap();
+    settle(&resolve_inner, "inner");
     run_jobs(&engine);
     assert_eq!(outer.state(), PromiseState::Fulfilled);
     assert_eq!(text(&outer.result()), "inner");
@@ -282,8 +287,8 @@ fn a_persistent_keeps_its_object_alive_until_the_last_one_drops() {
     drop(kept.clone());
     engine.run_gc();
     assert_eq!(drops.get(), 0);
-    assert!(kept.restore(ctx).as_value().is_same(cloned.restore(ctx).as_value()));
-    assert!(Instance::<Counted>::from_value(cloned.restore(ctx).into_value()).is_some());
+    assert!(kept.restore(ctx).is_same(&cloned.restore(ctx)));
+    assert!(Instance::<Counted>::from_value(cloned.restore(ctx)).is_some());
 
     drop(kept);
     engine.run_gc();
@@ -295,7 +300,8 @@ fn a_persistent_keeps_its_object_alive_until_the_last_one_drops() {
 #[test]
 fn a_thread_has_one_live_engine_at_a_time() {
     let first = engine();
-    assert_eq!(Engine::new(1 << 20).unwrap_err(), EngineError::ThreadTaken);
+    let second = catch_unwind(|| drop(Engine::new(1 << 20)));
+    assert!(second.is_err(), "a second live engine on the thread panics");
     std::thread::spawn(|| drop(engine())).join().unwrap();
     drop(first);
     drop(engine());
@@ -316,73 +322,6 @@ fn a_persistent_that_outlives_its_engine_frees_nothing() {
     assert!(format!("{copy:?}").contains("alive: false"));
     assert!(restore_panics(&copy, second.ctx()));
     drop((kept, copy));
-}
-
-/// The slot of the persistent that a [`Holder`] keeps.
-type Target = Rc<RefCell<Option<Persistent<Object<'static>>>>>;
-
-/// Holds the persistent of an object, and traces it or not.
-struct Holder {
-    target: Target,
-    traced: bool,
-    _counted: Counted,
-}
-
-impl Class for Holder {
-    const NAME: &'static str = "Holder";
-
-    fn trace(&self, tracer: &mut Tracer) {
-        if self.traced
-            && let Ok(target) = self.target.try_borrow()
-            && let Some(target) = target.as_ref()
-        {
-            #[expect(unsafe_code, reason = "a class marks the persistent that it owns")]
-            // SAFETY: the holder owns its target, and marks it once.
-            unsafe {
-                target.trace(tracer);
-            }
-        }
-    }
-}
-
-/// Make a cycle: an object that holds an instance of `Holder`, which holds the object in a persistent. Forget both
-/// handles, and give the count of the drops of the holder and the persistent that the holder keeps.
-fn forget_a_cycle(engine: &Engine, traced: bool) -> (Rc<Cell<u32>>, Target) {
-    let drops = Rc::new(Cell::new(0));
-    let target = Rc::new(RefCell::new(None));
-    let ctx = engine.ctx();
-    let holder = Instance::new(
-        ctx,
-        Holder {
-            target: Rc::clone(&target),
-            traced,
-            _counted: Counted(Rc::clone(&drops)),
-        },
-    )
-    .unwrap();
-    let object = Object::new(ctx).unwrap();
-    object.set("holder", holder).unwrap();
-    *target.borrow_mut() = Some(Persistent::save(&object));
-    (drops, target)
-}
-
-#[test]
-fn a_cycle_through_a_traced_persistent_is_collected() {
-    let engine = engine();
-    let (drops, target) = forget_a_cycle(&engine, true);
-    drop(target);
-    engine.run_gc();
-    assert_eq!(drops.get(), 1);
-}
-
-#[test]
-fn a_cycle_through_an_untraced_persistent_leaks_until_the_persistent_drops() {
-    let engine = engine();
-    let (drops, target) = forget_a_cycle(&engine, false);
-    engine.run_gc();
-    assert_eq!(drops.get(), 0);
-    drop(target.borrow_mut().take());
-    assert_eq!(drops.get(), 1);
 }
 
 /// Counts its drops.

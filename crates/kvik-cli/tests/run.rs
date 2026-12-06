@@ -158,6 +158,40 @@ fn the_first_uncaught_throw_ends_the_program_with_code_1() {
 }
 
 #[test]
+fn a_main_module_that_throws_ends_the_program_while_a_timer_waits() {
+    let run = kvik(
+        "throw-main",
+        &[(
+            "main.js",
+            r#"setInterval(() => console.log("tick"), 20);
+               throw new Error("boom");"#,
+        )],
+        &["run", "main.js"],
+    );
+
+    assert_eq!(run.stdout, "");
+    assert!(run.stderr.contains("Error: boom"), "{}", run.stderr);
+    assert_eq!(run.code, Some(1));
+}
+
+#[test]
+fn a_child_that_ended_keeps_nothing_alive() {
+    let run = kvik(
+        "child",
+        &[(
+            "main.js",
+            r#"import { Command } from "kvik:process";
+               const child = new Command("true").spawn();
+               console.log((await child.status).success);"#,
+        )],
+        &["run", "main.js"],
+    );
+
+    assert_eq!(run.stdout, "true\n");
+    assert_eq!(run.code, Some(0));
+}
+
+#[test]
 fn an_unhandled_rejection_ends_the_program_with_code_1() {
     let run = kvik(
         "rejection",

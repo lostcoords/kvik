@@ -1,7 +1,7 @@
 //! The natives of `kvik:internal/process/native`, the native module of `kvik:process`: a program that a script starts, without a shell.
 //! - `processSpawn` starts a program and gives its child. `processStatus` gives the status of the leader at its exit.
 //! - `processRead` reads one chunk of stdout or stderr, and gives `undefined` at the end. `processClose` closes a pipe.
-//! - `processKill` sends a signal to the group. `processStop` stops the group, and a free of the child does too.
+//! - `processKill` sends a signal to the group. `processStop` stops the group.
 //! - `processEnv` reads a variable of the environment of the process.
 //! - `processArgs` gives the arguments of the script. `processExit` ends the process. `processExitCode`
 //!   and `processSetExitCode` read and set the code of the normal end.
@@ -23,7 +23,7 @@ use crate::programs::{Program, SpawnedStatus, kill_rest_of_group, signal_group, 
 /// The most bytes of one read.
 const CHUNK: usize = 64 * 1024;
 
-/// A spawned program. A free of the child stops a program that still runs.
+/// A spawned program. The wait of `processStatus` keeps the event loop alive until it ends.
 pub(crate) struct Child {
     state: Rc<RefCell<ChildState>>,
 }
@@ -38,27 +38,18 @@ struct ChildState {
     /// stdout, then stderr.
     pipes: [Pipe; 2],
     status: watch::Receiver<SpawnedStatus>,
-    /// A cancel stops the group of a running program. A free of the child cancels it.
+    /// A cancel stops the group of a running program.
     stop: CancellationToken,
-    /// Keep the runtime alive while the child exists.
-    _hold: kvik_core::engine::Hold,
-}
-
-impl Drop for ChildState {
-    fn drop(&mut self) {
-        self.stop.cancel();
-    }
 }
 
 impl Child {
-    fn new(spawned: crate::programs::Spawned, hold: kvik_core::engine::Hold) -> Self {
+    fn new(spawned: crate::programs::Spawned) -> Self {
         Self {
             state: Rc::new(RefCell::new(ChildState {
                 group: spawned.group,
                 pipes: [Pipe::of(spawned.stdout), Pipe::of(spawned.stderr)],
                 status: spawned.status,
                 stop: spawned.stop,
-                _hold: hold,
             })),
         }
     }
@@ -163,7 +154,7 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
             let program = args.get::<Program>(0)?;
             let spawned = spawn_program(&program).map_err(|failure| reject(ctx, failure))?;
             let pid = spawned.group.as_raw_nonzero().get();
-            let child = Instance::new(ctx, Child::new(spawned, ctx.hold()))?;
+            let child = Instance::new(ctx, Child::new(spawned))?;
             let answer = Object::new(ctx)?;
             answer.set("child", child)?;
             answer.set("pid", pid)?;
@@ -193,7 +184,7 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
                     answer.set("code", status.code)?;
                     match status.signal {
                         Some(signal) => answer.set("signal", signal)?,
-                        None => answer.set("signal", null(ctx)?)?,
+                        None => answer.set("signal", ctx.null())?,
                     }
                     Ok(answer.into_value())
                 },
@@ -282,9 +273,4 @@ fn add_pipes<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::
         })?,
     )?;
     Ok(())
-}
-
-/// Make a JavaScript null value for the nullable process status field.
-fn null(ctx: Ctx<'_>) -> Result<kvik_core::engine::Value<'_>, kvik_core::engine::Thrown> {
-    ctx.eval("null", "kvik:process/null")
 }

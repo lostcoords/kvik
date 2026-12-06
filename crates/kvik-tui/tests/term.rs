@@ -614,6 +614,32 @@ async fn each_event_of_a_batch_comes_alone_with_the_state_of_its_time() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn the_promise_reactions_of_an_event_run_before_the_next_event_and_the_frame() {
+    let folder = folder("the_promise_reactions_of_an_event_run_before_the_next_event_and_the_frame");
+    let (display, _requests) =
+        Display::new(Size { columns: 20, rows: 3 }, Box::new(Output::default()), TRUECOLOR).unwrap();
+    let (sender, _reports) = mpsc::unbounded_channel();
+    let (runtime, mut tui) = on_display(&folder, Arc::clone(&display), sender).await;
+    tui.show();
+    global_term(&runtime).await;
+    display.send(wheel(Direction::Up, 1));
+    display.send(DisplayInput::Event(Event::Resize(window(30, 4))));
+    evaluate::<()>(
+        &runtime,
+        "globalThis.seen = [];
+         term.run({
+           event: (event) => { seen.push(event.type); Promise.resolve().then(() => seen.push(`after ${event.type}`)); },
+           draw() { seen.push('draw'); },
+         });",
+    )
+    .await
+    .unwrap();
+    kvik_core::wait_for_settled().await;
+    let text = evaluate::<String>(&runtime, "return seen.join(', ');").await.unwrap();
+    assert_eq!(text, "wheel, after wheel, resize, after resize, draw");
+}
+
+#[tokio::test(flavor = "local")]
 async fn a_resize_sets_the_size_before_its_event_and_writes_every_cell() {
     let (runtime, _reports, display, output, _requests) = started("a_resize_sets_the_size_before_its_event").await;
     evaluate::<()>(&runtime, "globalThis.widths = []; const keep = seen.push.bind(seen); seen.push = (event) => { widths.push(term.width); return keep(event); };")
@@ -727,7 +753,7 @@ async fn term_run_runs_once_and_draws_need_a_display() {
     .await
     .unwrap();
     assert_eq!(second, "Error");
-    runtime.shutdown().await.unwrap();
+    drop(runtime);
 
     let without = run_without_display(
         "draws_need_a_display",
@@ -1275,17 +1301,7 @@ async fn the_native_module_declares_the_names_that_it_exports() {
     let runtime = runtime(&folder("the_native_module_declares_the_names_that_it_exports"), faults).await;
     kvik_tui::install(&runtime, kvik_tui::Terminal::None).await.unwrap();
 
-    let exported = runtime
-        .with(|ctx| {
-            let mut names = kvik_core::error::caught(ctx, kvik_core::native::names(ctx, NATIVE))?;
-            names.sort_unstable();
-            Ok(names)
-        })
-        .unwrap();
-
-    let declared = kvik_build::declared_names(include_str!("../types/native.d.ts"), NATIVE);
-    assert_ne!(declared, Vec::<String>::new());
-    assert_eq!(exported, declared);
+    kvik_core::testing::assert_native_declaration(&runtime, NATIVE, include_str!("../types/native.d.ts")).await;
 }
 
 /// A runtime on a 20×3 host display, whose `globalThis.terminal` is a `Terminal` that keeps each key and each mouse

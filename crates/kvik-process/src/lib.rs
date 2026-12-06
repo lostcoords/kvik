@@ -19,8 +19,6 @@ pub const NATIVE: &str = "kvik:internal/process/native";
 
 /// The modules of `kvik:process`. They build on the web globals.
 const EXTENSION: Extension = Extension {
-    name: "process",
-    dependencies: &["web"],
     modules: baked::MODULES,
     native: NATIVE,
     groups: &[process::add, process::add_own],

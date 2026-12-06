@@ -17,7 +17,7 @@ use crate::value::Value;
 pub struct Ctx<'js> {
     raw: NonNull<qjs::JSContext>,
     /// Makes `'js` invariant. It ties a value to a borrow of an engine. It cannot tell two engines apart, so
-    /// [`Engine::new`](crate::Engine::new) refuses a second live engine on a thread, and `Ctx` is not `Send`.
+    /// [`Engine::new`](crate::Engine::new) panics on a second live engine on a thread, and `Ctx` is not `Send`.
     _scope: PhantomData<fn(&'js ()) -> &'js ()>,
 }
 
@@ -73,6 +73,12 @@ impl<'js> Ctx<'js> {
     pub fn undefined(self) -> Value<'js> {
         // SAFETY: `undefined` holds no reference.
         unsafe { self.value(qjs::JS_UNDEFINED) }
+    }
+
+    /// `null`.
+    pub fn null(self) -> Value<'js> {
+        // SAFETY: `null` holds no reference.
+        unsafe { self.value(qjs::JS_MKVAL(qjs::JS_TAG_NULL, 0)) }
     }
 
     /// The global object.

@@ -16,8 +16,9 @@ pub enum Error {
     /// The engine task has ended.
     Stopped,
 
-    /// The engine task panicked. The text is the message of the panic.
-    Panicked(String),
+    /// The event loop has nothing left to do, and the promise that the host waits for still waits: a top-level
+    /// `await` that never settles.
+    Unsettled,
 }
 
 /// The level of an entry of `console`: `debug` for `console.log` and `console.debug`, and `info`,
@@ -116,7 +117,7 @@ impl fmt::Display for Error {
         match self {
             Self::Script(error) => error.fmt(f),
             Self::Stopped => f.write_str("the JavaScript runtime has ended"),
-            Self::Panicked(message) => write!(f, "the JavaScript runtime panicked: {message}"),
+            Self::Unsettled => f.write_str("the promise never settled: the event loop has nothing left to do"),
         }
     }
 }
@@ -125,7 +126,7 @@ impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Script(error) => error.source(),
-            Self::Stopped | Self::Panicked(_) => None,
+            Self::Stopped | Self::Unsettled => None,
         }
     }
 }
@@ -195,15 +196,6 @@ impl ScriptError {
                 message: string_form(ctx, value),
                 stack: None,
             },
-        }
-    }
-
-    /// An error of the host that is no JavaScript throw, such as an engine that did not start.
-    pub(crate) fn from_host(message: impl Into<String>) -> Self {
-        Self {
-            name: None,
-            message: message.into(),
-            stack: None,
         }
     }
 }

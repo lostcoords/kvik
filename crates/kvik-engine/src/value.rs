@@ -122,6 +122,11 @@ impl<'js> Value<'js> {
         qjs::JS_IsObject(self.raw)
     }
 
+    /// The object of the value, with a new reference, or `None` when the value is no object.
+    pub fn as_object(&self) -> Option<crate::Object<'js>> {
+        crate::Object::from_value(self.clone())
+    }
+
     /// Whether the value is an `Error`.
     pub fn is_error(&self) -> bool {
         // SAFETY: the check reads only the value.

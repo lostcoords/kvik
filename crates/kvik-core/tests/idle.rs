@@ -30,8 +30,7 @@ fn global(runtime: &Runtime, name: &'static str) -> String {
 async fn wait_for_idle(runtime: &Runtime) {
     tokio::time::timeout(LIMIT, runtime.wait_for_idle())
         .await
-        .expect("the runtime did not become idle")
-        .unwrap();
+        .expect("the runtime did not become idle");
 }
 
 #[tokio::test(flavor = "local")]
@@ -82,14 +81,12 @@ async fn a_timer_after_an_idle_runtime_fires() {
 }
 
 #[tokio::test(flavor = "local")]
-async fn a_top_level_await_that_never_settles_leaves_the_runtime_idle() {
+async fn an_import_whose_top_level_await_never_settles_ends_unsettled() {
     let (runtime, main) = runtime_with_main("idle-never", "await new Promise(() => {});");
 
-    tokio::select! {
-        biased;
-        imported = runtime.import(&main) => panic!("the import settled: {imported:?}"),
-        () = wait_for_idle(&runtime) => {}
-    }
+    let imported = tokio::time::timeout(LIMIT, runtime.import(&main)).await;
+
+    assert!(matches!(imported, Ok(Err(kvik_core::Error::Unsettled))), "{imported:?}");
 }
 
 #[tokio::test(flavor = "local")]
@@ -111,4 +108,19 @@ async fn an_import_gives_the_throw_of_its_top_level_await() {
     let text = runtime.import(&main).await.unwrap_err().to_string();
 
     assert!(text.contains("RangeError: late failure"), "{text}");
+}
+
+#[tokio::test(flavor = "local")]
+async fn a_dropped_runtime_frees_its_engine_at_once() {
+    let first = kvik_core::testing::runtime("idle-drop-first");
+    first
+        .with(|ctx| caught(ctx, ctx.eval("setInterval(() => {}, 1000)", "test.js")).map(drop))
+        .unwrap();
+    drop(first);
+
+    let second = kvik_core::testing::runtime("idle-drop-second");
+    let main = kvik_core::testing::folder("idle-drop-files").join("main.js");
+    std::fs::write(&main, "globalThis.done = true;").unwrap();
+    second.import(main.to_str().unwrap()).await.unwrap();
+    assert_eq!(global(&second, "done"), "true");
 }

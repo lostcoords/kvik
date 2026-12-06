@@ -13,8 +13,6 @@ use kvik_core::{Error, Extension, Runtime};
 /// The modules `kvik:test` and `kvik:assert`. `equal` of `kvik:assert` compares `URL` values, so they need the web
 /// globals.
 const EXTENSION: Extension = Extension {
-    name: "test",
-    dependencies: &["web"],
     modules: baked::MODULES,
     native: "kvik:internal/test/native",
     groups: &[],

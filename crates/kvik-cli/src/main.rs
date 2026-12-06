@@ -239,21 +239,17 @@ async fn run_main(path: &str, file: &str, args: Vec<String>, options: Options) -
     });
     kvik::process::set_exit_function(&runtime, |code| end(code));
 
-    let imported = tokio::select! {
-        biased;
-        imported = runtime.import_main(path) => imported,
-        idle = runtime.wait_for_idle() => match idle {
-            Ok(()) => {
-                warn(&format!("kvik: the top-level await of {file} never settled"));
-                return 1;
-            }
-            Err(error) => Err(error),
-        },
-    };
-    if let Err(error) = imported.and(runtime.wait_for_idle().await) {
-        kvik::tui::restore();
-        warn(&error.to_string());
-        return 1;
+    match runtime.import_main(path).await {
+        Ok(()) => runtime.wait_for_idle().await,
+        Err(kvik::Error::Unsettled) => {
+            warn(&format!("kvik: the top-level await of {file} never settled"));
+            return 1;
+        }
+        Err(error) => {
+            kvik::tui::restore();
+            warn(&error.to_string());
+            return 1;
+        }
     }
     kvik::process::exit_code(&runtime)
 }

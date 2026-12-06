@@ -1,24 +1,24 @@
 //! The JavaScript engine and the local task that turns its event loop.
 //!
 //! The engine keeps the queues of the loop of Node and runs one turn at a time without blocking. The drive task turns
-//! it, and between turns waits for the next timer, for the waker of the posts of other threads and of the local
-//! futures of the natives, or for work of the host. The host enters the engine only between turns, with
-//! [`Runtime::with`]: its call is one macrotask, and the checkpoint runs at its end.
+//! it, and between turns waits for the next timer, for the waker of the local futures of the natives, or for work of
+//! the host. The host enters the engine only between turns, with [`Runtime::with`]: its call is one macrotask, and the
+//! checkpoint runs at its end. The runtime owns the engine: its drop frees the engine at once, and ends the task.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use std::time::Instant;
 
-use kvik_engine::{Ctx, Engine, Function, Object, Thrown, Turn, Value};
-use tokio::sync::{Notify, oneshot};
+use kvik_engine::{Ctx, Engine, Function, Object, Promise, Thrown, Turn, Value};
+use tokio::sync::{Notify, oneshot, watch};
+use tokio_util::sync::CancellationToken;
 
 use crate::error::{Error, Level, Reporter, ScriptError, caught, error_of};
 use crate::extension::Extension;
 use crate::loader::{ModuleLoader, Modules};
-use crate::native::{self, Stopping};
+use crate::native::Stopping;
 use crate::strip::Cache;
 use crate::timers;
 
@@ -60,96 +60,61 @@ fn default_cache() -> PathBuf {
         .join("js")
 }
 
+/// Whether the event loop has work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    /// Work waits, or the host entered the engine since the last turn.
+    Running,
+    /// The last turn left nothing that keeps the loop alive.
+    Idle,
+}
+
 /// The engine of a runtime, and what its drive task and its host share.
 struct Core {
     engine: Engine,
-    /// Wakes the drive task: a post of another thread, a hold that ends, or work of the host.
-    wake: Arc<Notify>,
-    /// The work of [`Handle::defer`] that has not run yet.
-    deferred: RefCell<Vec<Deferred>>,
-    /// The last turn left nothing to do.
-    idle: Cell<bool>,
-    /// The drive task has ended.
-    ended: Cell<bool>,
-    /// Each turn wakes the waits of [`Runtime::wait_for_idle`].
-    turned: Notify,
+    /// Wakes the drive task: a completion, a hold that ends, or work of the host.
+    wake: Rc<Notify>,
+    phase: watch::Sender<Phase>,
     /// The built-in modules, which the loader reads and an install adds to.
     modules: Rc<RefCell<Modules>>,
 }
-
-/// Work that runs on the engine with the context.
-type Deferred = Box<dyn for<'js> FnOnce(Ctx<'js>)>;
 
 impl Core {
     /// Run `f` as a macrotask, and wake the drive task: `f` can add work to the loop.
     fn enter<R>(&self, f: impl FnOnce(Ctx<'_>) -> Result<R, Error>) -> Result<R, Error> {
         let ctx = self.engine.ctx();
-        let mut result = None;
-        ctx.macrotask(|| {
-            result = Some(f(ctx));
-            Ok(())
-        });
-        self.idle.set(false);
+        let result = ctx.macrotask(|| f(ctx));
+        self.phase.send_replace(Phase::Running);
         self.wake.notify_one();
-        result.unwrap_or(Err(Error::Stopped))
-    }
-
-    fn run_deferred(&self) {
-        let deferred = self.deferred.take();
-        if deferred.is_empty() {
-            return;
-        }
-        let ctx = self.engine.ctx();
-        for f in deferred {
-            ctx.macrotask(|| {
-                f(ctx);
-                Ok(())
-            });
-        }
+        result
     }
 }
 
-/// A QuickJS runtime with a local drive task. A drop of the runtime asks the task to stop and does not wait.
-/// [`Runtime::shutdown`] waits.
+/// A QuickJS runtime with a local drive task. It owns the engine: a drop of the runtime frees it, stops the futures of
+/// its natives, and ends the task.
 pub struct Runtime {
-    access: Handle,
+    core: Rc<Core>,
     reporter: Reporter,
-    /// Its drop asks the drive task to stop. Handles can still exist.
-    stop: oneshot::Sender<()>,
-    /// Its drop stops each later stretch of JavaScript, and each future of a native.
-    stopping: StopOnDrop,
+    /// Stops each stretch of JavaScript, each future of a native, and the drive task.
+    stop: CancellationToken,
     /// The engine stops each stretch of JavaScript after this time, also a busy loop.
     deadline: Rc<Cell<Option<Instant>>>,
-    /// The names of the installed extensions, in their order.
-    installed: RefCell<Vec<&'static str>>,
-    task: tokio::task::JoinHandle<()>,
 }
 
 impl fmt::Debug for Runtime {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Runtime")
-            .field("access", &self.access)
-            .finish_non_exhaustive()
+        f.debug_struct("Runtime").finish_non_exhaustive()
     }
 }
 
-/// The flag of the interrupt handler and the token of the futures of the natives. A drop sets both, and the engine
-/// then stops each stretch of JavaScript.
-#[derive(Debug)]
-struct StopOnDrop {
-    stopping: Rc<Cell<bool>>,
-    token: tokio_util::sync::CancellationToken,
-}
-
-impl Drop for StopOnDrop {
+impl Drop for Runtime {
     fn drop(&mut self) {
-        self.stopping.set(true);
-        self.token.cancel();
+        self.stop.cancel();
     }
 }
 
-/// Weak access to the engine of a runtime, for code that can outlive the runtime: [`Handle::with`] runs code with the
-/// context, and [`Handle::defer`] queues code from a place that cannot enter the engine, such as a drop.
+/// Weak access to the engine of a runtime, for code that can outlive the runtime, such as a frame loop:
+/// [`Handle::with`] runs code with the context.
 #[derive(Clone)]
 pub struct Handle {
     core: Weak<Core>,
@@ -168,16 +133,17 @@ impl Runtime {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Script`] when the engine does not start, such as on a thread with a live engine.
+    /// Returns [`Error::Script`] when the globals of the engine do not start.
     ///
     /// # Panics
     ///
-    /// Panics outside a [`tokio::runtime::LocalRuntime`] or a [`tokio::task::LocalSet`].
+    /// Panics outside a [`tokio::runtime::LocalRuntime`] or a [`tokio::task::LocalSet`], and on a thread with a live
+    /// runtime.
     pub fn new(options: Options) -> Result<Self, Error> {
         let reporter = Reporter::new();
-        let engine = Engine::new(STACK).map_err(|error| Error::Script(ScriptError::from_host(error.to_string())))?;
+        let engine = Engine::new(STACK);
         let mut modules = Modules::new(crate::baked::MODULES);
-        if let Some(program) = &options.program {
+        if let Some(program) = options.program {
             modules.insert_program(program);
         }
         let modules = Rc::new(RefCell::new(modules));
@@ -187,10 +153,12 @@ impl Runtime {
             internal_imports: options.internal_imports,
         });
 
-        let stopping = Rc::new(Cell::new(false));
+        let stop = CancellationToken::new();
         let deadline = Rc::new(Cell::new(None));
-        let (flag, until) = (Rc::clone(&stopping), Rc::clone(&deadline));
-        engine.set_interrupt(move || flag.get() || until.get().is_some_and(|deadline| Instant::now() >= deadline));
+        let (stopped, until) = (stop.clone(), Rc::clone(&deadline));
+        engine.set_interrupt(move || {
+            stopped.is_cancelled() || until.get().is_some_and(|deadline| Instant::now() >= deadline)
+        });
 
         let fault = reporter.clone();
         engine.set_uncaught(move |ctx, error| {
@@ -205,41 +173,28 @@ impl Runtime {
             }
             Ok(())
         });
-        let wake = Arc::new(Notify::new());
-        let waker = Arc::clone(&wake);
+        let wake = Rc::new(Notify::new());
+        let waker = Rc::clone(&wake);
         engine.set_waker(move || waker.notify_one());
 
-        let token = tokio_util::sync::CancellationToken::new();
         let ctx = engine.ctx();
         ctx.set_userdata(reporter.clone());
-        ctx.set_userdata(Stopping(token.clone()));
-        let started = timers::install(ctx)
-            .and_then(|()| crate::error::install_report_error(ctx, reporter.clone()))
-            .and_then(|()| native::install(ctx, native::GENERAL, native::GENERAL_GROUPS));
+        ctx.set_userdata(Stopping(stop.clone()));
+        let started = timers::install(ctx).and_then(|()| crate::error::install_report_error(ctx, reporter.clone()));
         caught(ctx, started)?;
 
         let core = Rc::new(Core {
             engine,
             wake,
-            deferred: RefCell::new(Vec::new()),
-            idle: Cell::new(false),
-            ended: Cell::new(false),
-            turned: Notify::new(),
+            phase: watch::Sender::new(Phase::Running),
             modules,
         });
-        let (stop, stopped) = oneshot::channel();
-        let access = Handle {
-            core: Rc::downgrade(&core),
-        };
-        let task = tokio::task::spawn_local(drive(core, stopped));
+        tokio::task::spawn_local(drive(Rc::downgrade(&core), stop.clone()));
         Ok(Self {
-            access,
+            core,
             reporter,
             stop,
-            stopping: StopOnDrop { stopping, token },
             deadline,
-            installed: RefCell::new(Vec::new()),
-            task,
         })
     }
 
@@ -248,23 +203,20 @@ impl Runtime {
     ///
     /// # Errors
     ///
-    /// Returns the error of `f`, and [`Error::Stopped`] when the engine has ended.
+    /// Returns the error of `f`.
     pub fn with<R>(&self, f: impl FnOnce(Ctx<'_>) -> Result<R, Error>) -> Result<R, Error> {
-        self.access.with(f)
+        self.core.enter(f)
     }
 
     /// Store `value` in the app data, which the host and the natives share: a native reads it with its type, with
-    /// [`native::state`]. A later value of the same type replaces it.
+    /// [`crate::native::state`]. A later value of the same type replaces it.
     pub fn set_app_data<T: 'static>(&self, value: T) {
-        if let Some(core) = self.access.core.upgrade() {
-            core.engine.ctx().set_userdata(value);
-        }
+        self.core.engine.ctx().set_userdata(value);
     }
 
     /// A copy of the app data of type `T`, or `None` when the runtime has none.
     pub fn app_data<T: Clone + 'static>(&self) -> Option<T> {
-        let core = self.access.core.upgrade()?;
-        core.engine.ctx().userdata::<T>().map(|data| T::clone(&data))
+        self.core.engine.ctx().userdata::<T>().map(|data| T::clone(&data))
     }
 
     /// Send each entry of `console` to `console`, in place of a line on stdout (`log`, `info`, `debug`) or stderr
@@ -284,31 +236,18 @@ impl Runtime {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Stopped`] when the engine has ended, and [`Error::Script`] when a native group or the globals
-    /// module fails.
+    /// Returns [`Error::Script`] when the globals module fails.
     ///
     /// # Panics
     ///
-    /// Panics when the runtime lacks a dependency of `extension`, and when a module of `extension` has the name of a
-    /// module that the runtime has, as after a second install: each one is a fault of the host.
+    /// Panics when a module of `extension` has the name of a module that the runtime has, as after a second install: a
+    /// fault of the host.
     pub async fn install(&self, extension: &Extension) -> Result<(), Error> {
         {
-            let mut installed = self.installed.borrow_mut();
-            for dependency in extension.dependencies {
-                assert!(
-                    installed.contains(dependency),
-                    "the extension {} needs the extension {dependency}: install it first",
-                    extension.name
-                );
-            }
-            installed.push(extension.name);
+            let mut modules = self.core.modules.borrow_mut();
+            modules.insert_baked(extension.modules);
+            modules.insert_native(extension.native, extension.groups);
         }
-        let core = self.access.core.upgrade().ok_or(Error::Stopped)?;
-        core.modules.borrow_mut().insert_baked(extension.modules);
-        core.modules.borrow_mut().insert_native(extension.native);
-        drop(core);
-        let (native, groups) = (extension.native, extension.groups);
-        self.with(|ctx| caught(ctx, native::install(ctx, native, groups)))?;
         if let Some(globals) = extension.globals {
             self.import(globals).await?;
         }
@@ -320,10 +259,10 @@ impl Runtime {
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Script`] when a module of the import graph fails to resolve, to load, or to evaluate.
-    /// Returns [`Error::Stopped`] when the task has ended or ends during the import.
+    /// Returns [`Error::Script`] when a module of the import graph fails to resolve, to load, or to evaluate, and
+    /// [`Error::Unsettled`] when its top-level `await` never settles.
     pub async fn import(&self, name: &str) -> Result<(), Error> {
-        self.settle(|ctx| ctx.import(name)).await
+        self.settle(|ctx| ctx.import(name), |_ctx, _namespace| Ok(())).await
     }
 
     /// Import the module `name` as [`Runtime::import`] does, as the main module of the program: its `import.meta.main`
@@ -333,43 +272,39 @@ impl Runtime {
     ///
     /// Returns the errors of [`Runtime::import`].
     pub async fn import_main(&self, name: &str) -> Result<(), Error> {
-        self.settle(|ctx| ctx.import_main(name)).await
+        self.settle(|ctx| ctx.import_main(name), |_ctx, _namespace| Ok(()))
+            .await
     }
 
-    /// Wait until the promise that `start` gives settles.
-    async fn settle(&self, start: impl FnOnce(Ctx<'_>) -> Result<Value<'_>, Thrown>) -> Result<(), Error> {
-        let settled = self.with(|ctx| {
-            let promise = caught(ctx, start(ctx))?;
-            caught(ctx, on_settled(ctx, &promise))
-        })?;
-        settled.await.map_err(|_| Error::Stopped)?
-    }
-
-    /// Wait until the event loop is idle: no timer that is referenced, no native operation, no hold, and no queued
-    /// work. A program of `kvik run` ends after this wait.
+    /// Wait for the promise that `start` gives, and give `fulfilled` of its value. A rejection gives the error of its
+    /// reason. A promise that the collector frees while it waits never settles: its reactions drop.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Stopped`] when the engine has ended.
-    pub async fn wait_for_idle(&self) -> Result<(), Error> {
-        let core = self.access.core.upgrade().ok_or(Error::Stopped)?;
-        loop {
-            let turned = core.turned.notified();
-            if core.ended.get() {
-                return Err(Error::Stopped);
-            }
-            if core.idle.get() && core.deferred.borrow().is_empty() {
-                return Ok(());
-            }
-            turned.await;
+    /// Returns the throw of `start` or of `fulfilled`, and the reason of a rejection, as [`Error::Script`];
+    /// [`Error::Unsettled`] when the event loop has nothing left to do and the promise still waits; and
+    /// [`Error::Stopped`] when an interrupt stops the JavaScript.
+    pub async fn settle<T: 'static>(
+        &self,
+        start: impl FnOnce(Ctx<'_>) -> Result<Value<'_>, Thrown>,
+        fulfilled: impl for<'v> FnOnce(Ctx<'v>, Value<'v>) -> Result<T, Error> + 'static,
+    ) -> Result<T, Error> {
+        let settled = self.with(|ctx| {
+            let promise = caught(ctx, start(ctx))?;
+            caught(ctx, on_settled(ctx, &promise, fulfilled))
+        })?;
+        tokio::select! {
+            biased;
+            result = settled => result.unwrap_or(Err(Error::Unsettled)),
+            () = self.wait_for_idle() => Err(Error::Unsettled),
         }
     }
 
-    /// Stop each later stretch of JavaScript, and each future of a native. The task stays until
-    /// [`Runtime::shutdown`].
-    pub fn interrupt(&self) {
-        self.stopping.stopping.set(true);
-        self.stopping.token.cancel();
+    /// Wait until the event loop is idle: no timer, no native operation, no hold, and no queued work. A program of
+    /// `kvik run` ends after this wait.
+    pub async fn wait_for_idle(&self) {
+        let mut phase = self.core.phase.subscribe();
+        _ = phase.wait_for(|phase| *phase == Phase::Idle).await;
     }
 
     /// Stop each stretch of JavaScript after `deadline`, or never with `None`.
@@ -379,57 +314,35 @@ impl Runtime {
 
     /// Weak access to the engine, for code that can outlive this runtime.
     pub fn handle(&self) -> Handle {
-        self.access.clone()
-    }
-
-    /// Stop the JavaScript and wait for the end of the task.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Panicked`] when the task panicked, and [`Error::Stopped`] when the tokio runtime of the caller
-    /// ends during the wait.
-    pub async fn shutdown(self) -> Result<(), Error> {
-        let Self {
-            stop, stopping, task, ..
-        } = self;
-        drop(stopping);
-        drop(stop);
-        task.await.map_err(|error| {
-            if !error.is_panic() {
-                return Error::Stopped;
-            }
-            let panic = error.into_panic();
-            let message = match panic.downcast::<String>() {
-                Ok(text) => *text,
-                Err(panic) => panic
-                    .downcast_ref::<&str>()
-                    .map_or_else(String::new, |text| (*text).to_owned()),
-            };
-            Error::Panicked(message)
-        })
+        Handle {
+            core: Rc::downgrade(&self.core),
+        }
     }
 }
 
-/// A receiver of the settlement of `promise`: `Ok` when it fulfills, and the error of its reason when it rejects.
-fn on_settled<'js>(ctx: Ctx<'js>, promise: &Value<'js>) -> Result<oneshot::Receiver<Result<(), Error>>, Thrown> {
+/// A receiver of the settlement of `promise`: `fulfilled` of its value, or the error of its reason.
+fn on_settled<'js, T: 'static>(
+    ctx: Ctx<'js>,
+    promise: &Value<'js>,
+    fulfilled: impl for<'v> FnOnce(Ctx<'v>, Value<'v>) -> Result<T, Error> + 'static,
+) -> Result<oneshot::Receiver<Result<T, Error>>, Thrown> {
+    let promise = Promise::from_value(promise.clone()).ok_or_else(|| ctx.throw_type_error("expected a promise"))?;
     let (settle, settled) = oneshot::channel();
-    let settle = Rc::new(Cell::new(Some(settle)));
+    let settle = Rc::new(Cell::new(Some((settle, fulfilled))));
     let rejected_settle = Rc::clone(&settle);
-    let fulfilled = Function::new(ctx, "fulfilled", 1, move |ctx, _args| {
-        if let Some(settle) = settle.take() {
-            _ = settle.send(Ok(()));
+    let on_fulfilled = Function::new(ctx, "fulfilled", 1, move |ctx, args| {
+        if let Some((settle, fulfilled)) = settle.take() {
+            _ = settle.send(fulfilled(ctx, args.value(0)));
         }
         Ok(ctx.undefined())
     })?;
-    let rejected = Function::new(ctx, "rejected", 1, move |ctx, args| {
-        if let Some(settle) = rejected_settle.take() {
+    let on_rejected = Function::new(ctx, "rejected", 1, move |ctx, args| {
+        if let Some((settle, _)) = rejected_settle.take() {
             _ = settle.send(Err(error_of(ctx, &args.value(0))));
         }
         Ok(ctx.undefined())
     })?;
-    let object = Object::from_value(promise.clone()).ok_or_else(|| ctx.throw_type_error("expected a promise"))?;
-    let then: Function<'js> = object.get("then")?;
-    then.call_with_this(promise, &[fulfilled.into_value(), rejected.into_value()])?;
+    promise.then(&on_fulfilled, &on_rejected)?;
     Ok(settled)
 }
 
@@ -438,30 +351,27 @@ impl Handle {
     ///
     /// # Errors
     ///
-    /// Returns the error of `f`, and [`Error::Stopped`] when the engine has ended.
+    /// Returns the error of `f`, and [`Error::Stopped`] when the runtime has ended.
     pub fn with<R>(&self, f: impl FnOnce(Ctx<'_>) -> Result<R, Error>) -> Result<R, Error> {
         self.core.upgrade().ok_or(Error::Stopped)?.enter(f)
     }
-
-    /// Run `f` on the engine as a macrotask before the next turn, with no wait. A drop, which cannot enter the engine,
-    /// starts its cleanup this way. Nothing runs when the engine has ended.
-    pub fn defer(&self, f: impl for<'js> FnOnce(Ctx<'js>) + 'static) {
-        let Some(core) = self.core.upgrade() else {
-            return;
-        };
-        core.deferred.borrow_mut().push(Box::new(f));
-        core.wake.notify_one();
-    }
 }
 
-/// Turn the loop of the engine until the runtime stops. Between turns, wait for the deadline of the next timer, for a
-/// wake, or for the stop.
-async fn drive(core: Rc<Core>, mut stopped: oneshot::Receiver<()>) {
+/// Turn the loop of the engine until the runtime drops. Between turns, wait for the deadline of the next timer, for a
+/// wake, or for the stop; the task keeps the engine only during a turn.
+async fn drive(core: Weak<Core>, stop: CancellationToken) {
     loop {
-        core.run_deferred();
-        let turn = core.engine.turn();
-        core.idle.set(turn == Turn::Done);
-        core.turned.notify_waiters();
+        let Some(strong) = core.upgrade() else {
+            return;
+        };
+        let turn = strong.engine.turn();
+        strong.phase.send_replace(if turn == Turn::Done {
+            Phase::Idle
+        } else {
+            Phase::Running
+        });
+        let wake = Rc::clone(&strong.wake);
+        drop(strong);
         let deadline = match turn {
             Turn::Ready => {
                 tokio::task::yield_now().await;
@@ -471,13 +381,11 @@ async fn drive(core: Rc<Core>, mut stopped: oneshot::Receiver<()>) {
             Turn::Done => None,
         };
         tokio::select! {
-            _ = &mut stopped => break,
-            () = core.wake.notified() => {}
+            () = stop.cancelled() => return,
+            () = wake.notified() => {}
             () = sleep_until(deadline) => {}
         }
     }
-    core.ended.set(true);
-    core.turned.notify_waiters();
 }
 
 /// Sleep until `deadline`, or for good without one.

@@ -16,8 +16,6 @@ pub const NATIVE: &str = "kvik:internal/fetch/native";
 
 /// The globals of `fetch`. They build on the web globals.
 const EXTENSION: Extension = Extension {
-    name: "fetch",
-    dependencies: &["web"],
     modules: baked::MODULES,
     native: NATIVE,
     groups: &[http::add],

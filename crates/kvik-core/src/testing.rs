@@ -51,13 +51,18 @@ pub fn runtime(name: &str) -> Runtime {
 /// # Panics
 ///
 /// Panics when the declaration has no names, or when the two lists differ.
-pub fn assert_native_declaration(runtime: &Runtime, module: &'static str, declarations: &str) {
+pub async fn assert_native_declaration(runtime: &Runtime, module: &'static str, declarations: &str) {
     let exported = runtime
-        .with(|ctx| {
-            let mut names = crate::error::caught(ctx, crate::native::names(ctx, module))?;
-            names.sort_unstable();
-            Ok(names)
-        })
+        .settle(
+            |ctx| ctx.import(module),
+            |ctx, namespace| {
+                let namespace = namespace.as_object().ok_or(crate::Error::Stopped)?;
+                let mut names = crate::error::caught(ctx, namespace.keys())?;
+                names.sort_unstable();
+                Ok(names)
+            },
+        )
+        .await
         .unwrap();
     let declared = kvik_build::declared_names(declarations, module);
     assert_ne!(declared, Vec::<String>::new(), "{module} declares no names");

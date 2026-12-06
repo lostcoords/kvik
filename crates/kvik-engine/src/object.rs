@@ -167,11 +167,6 @@ impl<'js> IntoJs<'js> for Object<'js> {
 macro_rules! object_type {
     ($name:ident) => {
         impl<'js> $name<'js> {
-            /// The value of `value`, which has the type.
-            pub(crate) fn from_value_unchecked(value: $crate::Value<'js>) -> Self {
-                Self($crate::Object::from_value_unchecked(value))
-            }
-
             /// The handle of the context of the value.
             pub fn ctx(&self) -> $crate::Ctx<'js> {
                 self.0.ctx()

@@ -2,7 +2,6 @@
 
 use std::ffi::{c_int, c_void};
 use std::fmt;
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 
 use kvik_engine_sys as qjs;
@@ -22,7 +21,7 @@ impl<'js> Function<'js> {
     /// call with the arguments; its `Err` throws the exception that waits in the context.
     ///
     /// A function that captures nothing costs no allocation: QuickJS calls it as a plain C function. A capture lives
-    /// in an object of the function, and drops with it. A panic of `f` throws an `Error`.
+    /// in an object of the function, and drops with it. A panic of `f` aborts the process, at the boundary of C.
     ///
     /// # Errors
     ///
@@ -47,6 +46,11 @@ impl<'js> Function<'js> {
             ))
             .map(Self::from_value_unchecked)
         }
+    }
+
+    /// The function of `value`, which can be called.
+    pub(crate) fn from_value_unchecked(value: Value<'js>) -> Self {
+        Self(Object::from_value_unchecked(value))
     }
 
     /// The function of `value`, or `None` when `value` cannot be called.
@@ -152,18 +156,6 @@ where
             _ => &[],
         };
         let args = Args::new(ctx, values);
-        guarded(ctx, "a native function", || f(ctx, &args)).map_or(qjs::JS_EXCEPTION, Value::into_raw)
+        f(ctx, &args).map_or(qjs::JS_EXCEPTION, Value::into_raw)
     }
-}
-
-/// Run `f`, a callback of the host. A panic of `f` throws an `Error` in place of an unwind through C.
-pub(crate) fn guarded<T>(ctx: Ctx<'_>, what: &str, f: impl FnOnce() -> Result<T>) -> Result<T> {
-    catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|panic| {
-        let message = panic
-            .downcast_ref::<String>()
-            .map(String::as_str)
-            .or_else(|| panic.downcast_ref::<&str>().copied())
-            .unwrap_or("no message");
-        Err(ctx.throw_error(&format!("{what} panicked: {message}")))
-    })
 }

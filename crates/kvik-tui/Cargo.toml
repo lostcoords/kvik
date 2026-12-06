@@ -17,7 +17,7 @@ tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 
 [dev-dependencies]
 base64.workspace = true
-kvik-build.workspace = true
+kvik-core = { workspace = true, features = ["testing"] }
 kvik-web.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "sync", "test-util", "time"] }
 

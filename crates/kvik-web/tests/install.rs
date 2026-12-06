@@ -16,7 +16,8 @@ fn types(runtime: &kvik_core::Runtime) -> String {
 async fn the_native_module_exports_what_it_declares() {
     let runtime = kvik_core::testing::runtime("kvik-web-natives");
     kvik_web::install(&runtime).await.unwrap();
-    kvik_core::testing::assert_native_declaration(&runtime, kvik_web::NATIVE, include_str!("../types/native.d.ts"));
+    kvik_core::testing::assert_native_declaration(&runtime, kvik_web::NATIVE, include_str!("../types/native.d.ts"))
+        .await;
 }
 
 #[tokio::test(flavor = "local")]

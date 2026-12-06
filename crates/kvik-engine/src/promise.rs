@@ -4,7 +4,7 @@ use std::fmt;
 
 use kvik_engine_sys as qjs;
 
-use crate::convert::{FromJs, IntoJs, wrong_type};
+use crate::convert::{FromJs, wrong_type};
 use crate::ctx::Ctx;
 use crate::error::Result;
 use crate::function::Function;
@@ -27,21 +27,19 @@ pub enum PromiseState {
 pub struct Promise<'js>(Object<'js>);
 
 impl<'js> Promise<'js> {
-    /// A new pending promise, and the [`Resolvers`] that settle it.
+    /// A new pending promise, with its functions `resolve` and `reject`. The first settle wins: a later call changes
+    /// nothing, as in JavaScript.
     ///
     /// # Errors
     ///
     /// Returns [`Thrown`](crate::Thrown) when the engine is out of memory.
-    pub fn new(ctx: Ctx<'js>) -> Result<(Self, Resolvers<'js>)> {
+    pub fn new(ctx: Ctx<'js>) -> Result<(Self, Function<'js>, Function<'js>)> {
         let mut functions = [qjs::JS_UNDEFINED; 2];
         // SAFETY: QuickJS gives a new promise or the exception marker, and writes the two functions on success.
         let promise = unsafe { ctx.check(qjs::JS_NewPromiseCapability(ctx.as_ptr(), functions.as_mut_ptr()))? };
         // SAFETY: each function is a new value that the caller owns.
         let [resolve, reject] = functions.map(|raw| Function::from_value_unchecked(unsafe { ctx.value(raw) }));
-        Ok((
-            Self(Object::from_value_unchecked(promise)),
-            Resolvers { resolve, reject },
-        ))
+        Ok((Self(Object::from_value_unchecked(promise)), resolve, reject))
     }
 
     /// The promise of `value`, or `None` when `value` is no promise.
@@ -59,6 +57,21 @@ impl<'js> Promise<'js> {
             qjs::JSPromiseStateEnum_JS_PROMISE_REJECTED => PromiseState::Rejected,
             _ => PromiseState::Pending,
         }
+    }
+
+    /// Call `then` of the promise with the two reactions, as a script does: one of them runs in a later job with the
+    /// value or the reason.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Thrown`](crate::Thrown) when `then` throws.
+    pub fn then(&self, fulfilled: &Function<'js>, rejected: &Function<'js>) -> Result<()> {
+        let then: Function<'js> = self.0.get("then")?;
+        then.call_with_this(
+            self.as_value(),
+            &[fulfilled.as_value().clone(), rejected.as_value().clone()],
+        )
+        .map(drop)
     }
 
     /// The value of a fulfilled promise, the reason of a rejected one, and `undefined` while it is pending.
@@ -80,45 +93,5 @@ impl fmt::Debug for Promise<'_> {
 impl<'js> FromJs<'js> for Promise<'js> {
     fn from_js(value: &Value<'js>) -> Result<Self> {
         Self::from_value(value.clone()).ok_or_else(|| wrong_type(value, "a promise"))
-    }
-}
-
-/// The functions that settle a promise. The first settle wins: a later call changes nothing, as in JavaScript.
-#[derive(Clone)]
-pub struct Resolvers<'js> {
-    resolve: Function<'js>,
-    reject: Function<'js>,
-}
-
-impl<'js> Resolvers<'js> {
-    /// Fulfill the promise with `value`. A promise or a thenable `value` makes the promise follow it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Thrown`](crate::Thrown) when `value` does not convert.
-    pub fn resolve(&self, value: impl IntoJs<'js>) -> Result<()> {
-        let value = value.into_js(self.resolve.ctx())?;
-        self.resolve.call(&[value]).map(drop)
-    }
-
-    /// Reject the promise with `reason`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Thrown`](crate::Thrown) when `reason` does not convert.
-    pub fn reject(&self, reason: impl IntoJs<'js>) -> Result<()> {
-        let reason = reason.into_js(self.reject.ctx())?;
-        self.reject.call(&[reason]).map(drop)
-    }
-
-    /// The functions `resolve` and `reject`, to keep them in [`Persistent`](crate::Persistent)s.
-    pub fn into_functions(self) -> (Function<'js>, Function<'js>) {
-        (self.resolve, self.reject)
-    }
-}
-
-impl fmt::Debug for Resolvers<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Resolvers").finish_non_exhaustive()
     }
 }

@@ -1,16 +1,15 @@
 //! The run of test files, as `deno test`: each file in its own runtime, its tests in the order of their registration,
 //! and the output of the `pretty` reporter of Deno.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use kvik_core::engine::{Array, FromJs, Function, IntoJs, Object, Persistent, Value};
+use kvik_core::engine::{Array, Ctx, FromJs, Function, IntoJs, Object, Persistent, Value};
 use kvik_core::error::caught;
 use kvik_core::{Error, Runtime, ScriptError};
-use tokio::sync::oneshot;
 
 /// The internal module that holds the tests of a file.
 const REGISTRY: &str = "kvik:internal/test/registry";
@@ -312,13 +311,7 @@ impl<W: Write> Run<'_, W> {
         runtime.set_console_function(move |_level, text| events.borrow_mut().push(Event::Output(text)));
         let faults = Rc::clone(&self.faults);
         runtime.set_fault_function(move |fault| faults.borrow_mut().push(fault));
-        let ran = self.tests(&runtime, file, &shown).await;
-        let shutdown = runtime.shutdown().await;
-        ran?;
-        if let Err(error) = shutdown {
-            self.uncaught(&shown, &error.to_string())?;
-        }
-        Ok(())
+        self.tests(&runtime, file, &shown).await
     }
 
     /// Import `file` into `runtime`, and run its tests and its hooks, as `deno test` does.
@@ -327,14 +320,10 @@ impl<W: Write> Run<'_, W> {
             return self.uncaught(shown, &error.to_string());
         }
         let path = file.to_string_lossy();
-        let imported = tokio::select! {
-            biased;
-            imported = runtime.import(&path) => imported.map_err(|error| format!("(in promise) {error}")),
-            idle = runtime.wait_for_idle() => Err(match idle {
-                Ok(()) => format!("the top-level await of {shown} never settled"),
-                Err(error) => error.to_string(),
-            }),
-        };
+        let imported = runtime.import(&path).await.map_err(|error| match error {
+            Error::Unsettled => format!("the top-level await of {shown} never settled"),
+            error => format!("(in promise) {error}"),
+        });
         self.replay()?;
         if let Some(error) = imported.err().or_else(|| self.fault()) {
             return self.uncaught(shown, &error);
@@ -388,12 +377,7 @@ impl<W: Write> Run<'_, W> {
     }
 
     /// Run one test, and write its lines.
-    async fn test(
-        &mut self,
-        runtime: &Runtime,
-        registry: &Persistent<Object<'static>>,
-        test: &Planned,
-    ) -> io::Result<()> {
+    async fn test(&mut self, runtime: &Runtime, registry: &Persistent, test: &Planned) -> io::Result<()> {
         let ignored = test.ignore == Some(true);
         self.progress.started |= !ignored;
         self.begin(test.name.clone(), test.location.clone())?;
@@ -647,53 +631,30 @@ fn coarse(elapsed: Duration) -> String {
 }
 
 /// Import the registry and keep its namespace across calls into the engine.
-async fn registry(runtime: &Runtime) -> Result<Persistent<Object<'static>>, Error> {
-    let (settle, settled) = oneshot::channel();
-    let started = runtime.with(|ctx| {
-        let promise = caught(ctx, ctx.import(REGISTRY))?;
-        let settle = Rc::new(Cell::new(Some(settle)));
-        let rejected_settle = Rc::clone(&settle);
-        let fulfilled = caught(
-            ctx,
-            Function::new(ctx, "fulfilled", 1, move |ctx, args| {
-                if let Some(settle) = settle.take() {
-                    _ = settle
-                        .send(caught(ctx, Object::from_js(&args.value(0))).map(|object| Persistent::save(&object)));
-                }
-                Ok(ctx.undefined())
-            }),
-        )?;
-        let rejected = caught(
-            ctx,
-            Function::new(ctx, "rejected", 1, move |ctx, args| {
-                if let Some(settle) = rejected_settle.take() {
-                    _ = settle.send(Err(Error::Script(ScriptError::from_value(ctx, &args.value(0)))));
-                }
-                Ok(ctx.undefined())
-            }),
-        )?;
-        let promise = caught(ctx, Object::from_js(&promise))?;
-        let then: Function<'_> = caught(ctx, promise.get("then"))?;
-        caught(
-            ctx,
-            then.call_with_this(promise.as_value(), &[fulfilled.into_value(), rejected.into_value()]),
-        )?;
-        Ok(())
-    });
-    started?;
-    settled.await.map_err(|_| Error::Stopped)?
+async fn registry(runtime: &Runtime) -> Result<Persistent, Error> {
+    runtime
+        .settle(
+            |ctx| ctx.import(REGISTRY),
+            |_ctx, namespace| Ok(Persistent::save(&namespace)),
+        )
+        .await
+}
+
+/// The namespace of the registry that `registry` keeps.
+fn namespace<'js>(ctx: Ctx<'js>, registry: &Persistent) -> kvik_core::engine::Result<Object<'js>> {
+    Object::from_js(&registry.restore(ctx))
 }
 
 /// Give the registry the origin of the file and the functions for the steps, and ask it for the tests that run.
 fn plan(
     runtime: &Runtime,
-    registry: &Persistent<Object<'static>>,
+    registry: &Persistent,
     filter: Option<String>,
     origin: String,
     events: Rc<RefCell<Vec<Event>>>,
 ) -> Result<Plan, Error> {
     runtime.with(|ctx| {
-        let registry = registry.restore(ctx);
+        let registry = caught(ctx, namespace(ctx, registry))?;
         let started = {
             let events = Rc::clone(&events);
             caught(
@@ -744,81 +705,43 @@ fn plan(
 /// times out, when the engine becomes idle with its promise pending, and when the engine fails: its outcome has the error.
 async fn call(
     runtime: &Runtime,
-    registry: &Persistent<Object<'static>>,
+    registry: &Persistent,
     name: &'static str,
     index: Option<usize>,
     timeout: u32,
 ) -> Outcome {
-    let (settle, settled) = oneshot::channel();
     let deadline = (timeout > 0).then(|| Instant::now() + Duration::from_millis(timeout.into()));
     runtime.set_deadline(deadline);
-    let timed_out = || {
-        deadline
-            .is_some_and(|deadline| Instant::now() >= deadline)
-            .then(|| Outcome::error(format!("Test timed out after {timeout}ms.")))
-    };
-    let started = runtime.with(|ctx| {
-        let registry = registry.restore(ctx);
-        let function = caught(ctx, registry.get::<Function>(name))?;
-        let argument = index.map(|index| caught(ctx, index.into_js(ctx))).transpose()?;
-        let arguments = argument.into_iter().collect::<Vec<_>>();
-        let value = caught(ctx, function.call(&arguments))?;
-        let promise = caught(ctx, kvik_core::engine::Promise::from_js(&value))?;
-        let settle = Rc::new(Cell::new(Some(settle)));
-        let rejected_settle = Rc::clone(&settle);
-        let fulfilled = caught(
-            ctx,
-            Function::new(ctx, "fulfilled", 1, move |ctx, args| {
-                if let Some(settle) = settle.take() {
-                    let result = caught(ctx, Settled::from_js(&args.value(0)));
-                    _ = settle.send(match result {
-                        Ok(settled) => Ok(Outcome {
-                            error: text(settled.failure),
-                            failed_steps: settled.failed_steps,
-                        }),
-                        Err(error) => Err(error),
-                    });
-                }
-                Ok(ctx.undefined())
-            }),
-        )?;
-        let rejected = caught(
-            ctx,
-            Function::new(ctx, "rejected", 1, move |ctx, args| {
-                if let Some(settle) = rejected_settle.take() {
-                    _ = settle.send(Ok(Outcome::error(
-                        ScriptError::from_value(ctx, &args.value(0)).to_string(),
-                    )));
-                }
-                Ok(ctx.undefined())
-            }),
-        )?;
-        let then: Function<'_> = caught(ctx, promise.as_object().get("then"))?;
-        caught(
-            ctx,
-            then.call_with_this(promise.as_value(), &[fulfilled.into_value(), rejected.into_value()]),
-        )?;
-        Ok(())
-    });
-    let outcome = if let Err(error) = started {
-        Outcome::error(error.to_string())
-    } else {
-        tokio::select! {
-            biased;
-            outcome = settled => match outcome {
-                Ok(Ok(outcome)) => outcome,
-                Ok(Err(error)) => Outcome::error(error.to_string()),
-                Err(_) => Outcome::error(PENDING.to_owned()),
-            },
-            idle = runtime.wait_for_idle() => Outcome::error(match idle {
-                Ok(()) => PENDING.to_owned(),
-                Err(error) => error.to_string(),
-            }),
-            () = sleep_until(deadline) => Outcome::error(PENDING.to_owned()),
-        }
+    let settled = runtime.settle(
+        |ctx| {
+            let function = namespace(ctx, registry)?.get::<Function>(name)?;
+            let arguments = index.map(|index| index.into_js(ctx)).transpose()?;
+            function.call(&arguments.into_iter().collect::<Vec<_>>())
+        },
+        |ctx, value| {
+            let settled = caught(ctx, Settled::from_js(&value))?;
+            Ok(Outcome {
+                error: text(settled.failure),
+                failed_steps: settled.failed_steps,
+            })
+        },
+    );
+    let outcome = tokio::select! {
+        biased;
+        outcome = settled => match outcome {
+            Ok(outcome) => outcome,
+            Err(Error::Unsettled) => Outcome::error(PENDING.to_owned()),
+            Err(error) => Outcome::error(error.to_string()),
+        },
+        () = sleep_until(deadline) => Outcome::error(PENDING.to_owned()),
     };
     runtime.set_deadline(None);
-    timed_out().unwrap_or(outcome)
+    let timed_out = deadline.is_some_and(|deadline| Instant::now() >= deadline);
+    if timed_out {
+        Outcome::error(format!("Test timed out after {timeout}ms."))
+    } else {
+        outcome
+    }
 }
 
 /// The error of a test that the engine left pending.

@@ -8,5 +8,6 @@ async fn the_general_native_module_exports_what_it_declares() {
         &runtime,
         kvik_core::native::GENERAL,
         include_str!("../types/native.d.ts"),
-    );
+    )
+    .await;
 }

@@ -207,12 +207,12 @@ impl Program {
     }
 
     /// Each module: its name, the path that `import.meta` shows for it, and its bytecode.
-    pub(crate) fn modules(&self) -> impl Iterator<Item = (String, PathBuf, &[u8])> {
-        self.modules.iter().map(|module| {
+    pub(crate) fn into_modules(self) -> impl Iterator<Item = (String, PathBuf, Vec<u8>)> {
+        self.modules.into_iter().map(move |module| {
             (
                 virtual_name(&module.path),
                 self.folder.join(&module.path),
-                module.bytecode.as_slice(),
+                module.bytecode,
             )
         })
     }
@@ -550,9 +550,9 @@ mod tests {
 
         let read = Program::read(&file).unwrap().unwrap();
 
-        let paths: Vec<PathBuf> = read.modules().map(|(_, path, _)| path).collect();
-        assert_eq!(paths, [folder.join("bin/lib/x.ts"), folder.join("bin/main.ts")]);
         assert_eq!(read.entry(), program.entry());
+        let paths: Vec<PathBuf> = read.into_modules().map(|(_, path, _)| path).collect();
+        assert_eq!(paths, [folder.join("bin/lib/x.ts"), folder.join("bin/main.ts")]);
         assert!(Program::read(&folder.join("main.ts")).unwrap().is_none());
     }
 }

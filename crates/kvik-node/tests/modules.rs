@@ -23,7 +23,8 @@ async fn the_native_module_exports_what_it_declares() {
         &runtime("kvik-node-natives").await,
         kvik_node::NATIVE,
         include_str!("../types/native.d.ts"),
-    );
+    )
+    .await;
 }
 
 #[tokio::test(flavor = "local")]
@@ -73,7 +74,7 @@ async fn the_install_adds_the_buffer_and_global_globals() {
     )
     .await;
     assert_eq!(before, "undefined undefined");
-    bare.shutdown().await.unwrap();
+    drop(bare);
 
     let after = run(
         "kvik-node-globals",

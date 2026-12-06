@@ -13,8 +13,6 @@ pub const NATIVE: &str = "kvik:internal/net/native";
 
 /// The modules of `kvik:net`. They build on the web globals.
 const EXTENSION: Extension = Extension {
-    name: "net",
-    dependencies: &["web"],
     modules: baked::MODULES,
     native: NATIVE,
     groups: &[net::add],

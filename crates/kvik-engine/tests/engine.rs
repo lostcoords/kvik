@@ -15,7 +15,7 @@ fn caught_message(ctx: Ctx<'_>) -> Option<String> {
 
 #[test]
 fn values_convert_both_ways_and_free_their_references() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     let ctx = engine.ctx();
 
     let object = Object::from_value(
@@ -36,7 +36,7 @@ fn values_convert_both_ways_and_free_their_references() {
 
 #[test]
 fn a_conversion_checks_the_type_and_the_range_without_coercion() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     let ctx = engine.ctx();
     let object = Object::from_value(ctx.eval("({ s: '5', n: -1, f: 1.5 })", "test.js").unwrap()).unwrap();
 
@@ -58,7 +58,7 @@ fn a_conversion_checks_the_type_and_the_range_without_coercion() {
 
 #[test]
 fn a_lone_surrogate_reads_as_the_replacement_character() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     let ctx = engine.ctx();
     let value = ctx.eval("'a\\uD800b'", "test.js").unwrap();
     assert_eq!(Str::of(&value).unwrap().to_string_lossy(), "a\u{FFFD}b");
@@ -80,7 +80,7 @@ fn add<'js>(ctx: Ctx<'js>, args: &Args<'_, 'js>) -> Result<Value<'js>> {
 
 #[test]
 fn a_native_function_takes_its_arguments_and_throws_on_a_bad_one() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     let ctx = engine.ctx();
     ctx.globals()
         .set("add", Function::new(ctx, "add", 2, add).unwrap())
@@ -117,7 +117,7 @@ fn a_closure_keeps_its_capture_until_the_function_is_collected() {
     let drops = Rc::new(Cell::new(0));
 
     {
-        let engine = Engine::new(STACK).unwrap();
+        let engine = Engine::new(STACK);
         let ctx = engine.ctx();
         let counted = Counted(Rc::clone(&drops));
         let calls = Rc::new(Cell::new(0));
@@ -144,22 +144,8 @@ fn a_closure_keeps_its_capture_until_the_function_is_collected() {
 }
 
 #[test]
-fn a_panic_of_a_native_throws_an_error_to_the_script() {
-    let engine = Engine::new(STACK).unwrap();
-    let ctx = engine.ctx();
-    let boom = Function::new(ctx, "boom", 0, |_ctx, _args| panic!("broken invariant")).unwrap();
-    ctx.globals().set("boom", boom).unwrap();
-
-    let message = ctx.eval("try { boom() } catch (e) { e.message }", "test.js").unwrap();
-    assert_eq!(
-        Str::of(&message).unwrap().to_string_lossy(),
-        "a native function panicked: broken invariant"
-    );
-}
-
-#[test]
 fn a_call_of_a_script_function_gives_its_result_or_its_throw() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     let ctx = engine.ctx();
     let twice = Function::from_value(
         ctx.eval(
@@ -178,7 +164,7 @@ fn a_call_of_a_script_function_gives_its_result_or_its_throw() {
 
 #[test]
 fn a_deep_recursion_throws_a_range_error() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     let ctx = engine.ctx();
     let name = ctx
         .eval(
@@ -206,7 +192,7 @@ impl Drop for Guard {
 #[test]
 fn a_capture_with_no_bytes_drops_with_its_function() {
     {
-        let engine = Engine::new(STACK).unwrap();
+        let engine = Engine::new(STACK);
         let ctx = engine.ctx();
         let guard = Guard;
         let function = Function::new(ctx, "guarded", 0, move |ctx, _args| {
@@ -223,13 +209,13 @@ fn a_capture_with_no_bytes_drops_with_its_function() {
 
 #[test]
 fn catch_with_no_exception_gives_undefined() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     assert_eq!(engine.ctx().catch().type_of(), Type::Undefined);
 }
 
 #[test]
 fn a_thrown_message_keeps_all_its_text_and_a_key_keeps_its_zero_byte() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     let ctx = engine.ctx();
     let long = "é".repeat(300);
     ctx.throw_type_error(&long);
@@ -242,7 +228,7 @@ fn a_thrown_message_keeps_all_its_text_and_a_key_keeps_its_zero_byte() {
 
 #[test]
 fn json_crosses_both_ways_and_a_value_without_json_gives_none() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     let ctx = engine.ctx();
 
     let value = ctx.parse_json(r#"{"a":[1,"é"],"b":null}"#).unwrap();
@@ -260,11 +246,11 @@ fn json_crosses_both_ways_and_a_value_without_json_gives_none() {
 }
 
 /// Host data that holds a JavaScript object.
-struct Held(kvik_engine::Persistent<Object<'static>>);
+struct Held(kvik_engine::Persistent);
 
 #[test]
 fn userdata_is_found_by_its_type_and_drops_before_the_runtime() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     let ctx = engine.ctx();
     assert!(ctx.userdata::<u32>().is_none());
 
@@ -273,12 +259,12 @@ fn userdata_is_found_by_its_type_and_drops_before_the_runtime() {
     ctx.set_userdata(Held(kvik_engine::Persistent::save(&Object::new(ctx).unwrap())));
 
     assert_eq!(ctx.userdata::<u32>().as_deref(), Some(&8));
-    assert!(ctx.userdata::<Held>().unwrap().0.restore(ctx).as_value().is_object());
+    assert!(ctx.userdata::<Held>().unwrap().0.restore(ctx).is_object());
 }
 
 #[test]
 fn an_interrupt_throws_an_uncatchable_error() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     engine.set_interrupt(|| true);
     let ctx = engine.ctx();
 

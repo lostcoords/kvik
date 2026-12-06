@@ -13,8 +13,6 @@ pub const NATIVE: &str = "kvik:internal/fs/native";
 
 /// The modules of `node:fs`. They build on the web globals and the modules of Node of `kvik_node`.
 const EXTENSION: Extension = Extension {
-    name: "fs",
-    dependencies: &["web", "node"],
     modules: baked::MODULES,
     native: NATIVE,
     groups: &[fs::add],

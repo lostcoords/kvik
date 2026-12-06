@@ -34,18 +34,18 @@ mod value;
 
 pub use args::Args;
 pub use bytes::{Int32Array, Uint8Array};
-pub use class::{Class, Instance, Tracer};
+pub use class::{Class, Instance};
 pub use convert::{FromJs, IntoJs};
 pub use ctx::Ctx;
-pub use engine::{Engine, EngineError};
+pub use engine::Engine;
 pub use error::{Result, Thrown};
-pub use event_loop::{Completion, Hold, ImmediateId, Poster, TimerId, Turn};
+pub use event_loop::{Completion, Hold, ImmediateId, TimerId, Turn};
 pub use function::Function;
 pub use hooks::JobResult;
-pub use module::{Code, CompileError, Compiler, Loader, Source};
+pub use module::{Code, Loader, Source};
 pub use object::{Array, Object};
-pub use persistent::{Persist, Persistent, Restore};
-pub use promise::{Promise, PromiseState, Resolvers};
+pub use persistent::Persistent;
+pub use promise::{Promise, PromiseState};
 pub use string::Str;
 pub use value::{Type, Value};
 

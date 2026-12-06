@@ -25,8 +25,6 @@ const NATIVE: &str = "kvik:internal/tui/native";
 
 /// The terminal interface. Its modules need no other extension.
 const EXTENSION: Extension = Extension {
-    name: "tui",
-    dependencies: &[],
     modules: baked::MODULES,
     native: NATIVE,
     groups: &[term::add],
@@ -88,6 +86,6 @@ pub async fn install(runtime: &Runtime, terminal: Terminal) -> Result<Tui, Error
         return Ok(Tui { show: None });
     };
     let (show, shown) = oneshot::channel();
-    tokio::task::spawn_local(term::drive(handle, frames, display, shown));
+    tokio::task::spawn_local(term::drive(handle, frames, display, shown, None));
     Ok(Tui { show: Some(show) })
 }

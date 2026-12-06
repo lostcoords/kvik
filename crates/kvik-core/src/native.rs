@@ -7,9 +7,6 @@
 
 mod console;
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-
 use kvik_engine::{Ctx, FromJs, Function, IntoJs, Object, Persistent, Promise, Thrown, Value};
 use tokio_util::sync::CancellationToken;
 
@@ -58,12 +55,14 @@ where
     T: Send + 'static,
     S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
 {
-    let (promise, resolvers) = Promise::new(ctx)?;
-    let (resolve, reject) = resolvers.into_functions();
+    let (promise, resolve, reject) = Promise::new(ctx)?;
     let (resolve, reject) = (Persistent::save(&resolve), Persistent::save(&reject));
-    let completion = ctx.completion(move |ctx, output| match settle(ctx, output) {
-        Ok(value) => resolve.restore(ctx).call(&[value]).map(drop),
-        Err(Thrown { .. }) => reject.restore(ctx).call(&[ctx.catch()]).map(drop),
+    let completion = ctx.completion(move |ctx, output| {
+        let (function, value) = match settle(ctx, output) {
+            Ok(value) => (resolve.restore(ctx), value),
+            Err(Thrown { .. }) => (reject.restore(ctx), ctx.catch()),
+        };
+        Function::from_js(&function)?.call(&[value]).map(drop)
     });
     let stopping = ctx
         .userdata::<Stopping>()
@@ -143,32 +142,6 @@ pub const GENERAL: &str = "kvik:internal/native";
 /// The general native groups.
 pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[console::add];
 
-/// The export object of each native module, by the name of the module.
-#[derive(Debug, Default)]
-pub(crate) struct NativeExports(RefCell<HashMap<String, Persistent<Object<'static>>>>);
-
-/// The export object that [`install`] built for the native module `module`.
-pub(crate) fn exports<'js>(ctx: Ctx<'js>, module: &str) -> Result<Object<'js>, Thrown> {
-    ctx.userdata::<NativeExports>()
-        .and_then(|exports| exports.0.borrow().get(module).map(|object| object.restore(ctx)))
-        .ok_or_else(|| {
-            throw(
-                ctx,
-                ErrorClass::Error,
-                &format!("the native module {module} has no exports"),
-            )
-        })
-}
-
-/// The names of the exports of the native module `module`.
-///
-/// # Errors
-///
-/// Returns [`Thrown`] when no native module has the name `module`.
-pub fn names(ctx: Ctx<'_>, module: &str) -> Result<Vec<String>, Thrown> {
-    exports(ctx, module)?.keys()
-}
-
 /// A copy of the app data of type `T`, which the host stored with [`crate::Runtime::set_app_data`]. A native reads it
 /// at each call and keeps no copy, as a Deno op reads its `OpState`: the engine drops the app data before it frees its
 /// objects, and a copy in a function would live until then.
@@ -187,20 +160,11 @@ pub fn state<T: Clone + 'static>(ctx: Ctx<'_>) -> Result<T, Thrown> {
     }
 }
 
-/// Build the export object of the native module `module` from `groups`.
-pub(crate) fn install(ctx: Ctx<'_>, module: &str, groups: &[NativeGroup]) -> Result<(), Thrown> {
+/// The export object of a native module, which `groups` fill.
+pub(crate) fn exports<'js>(ctx: Ctx<'js>, groups: &[NativeGroup]) -> Result<Object<'js>, Thrown> {
     let object = Object::new(ctx)?;
     for add in groups {
         add(ctx, &object)?;
     }
-    if ctx.userdata::<NativeExports>().is_none() {
-        ctx.set_userdata(NativeExports::default());
-    }
-    if let Some(exports) = ctx.userdata::<NativeExports>() {
-        exports
-            .0
-            .borrow_mut()
-            .insert(module.to_owned(), Persistent::save(&object));
-    }
-    Ok(())
+    Ok(object)
 }

@@ -15,31 +15,11 @@ use crate::event_loop::EventLoop;
 use crate::hooks::{InterruptFn, track_rejection};
 use crate::module::Loader;
 
-/// Why an engine did not start.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EngineError {
-    /// QuickJS could not allocate the runtime or the context.
-    OutOfMemory,
-    /// Another engine is alive on this thread.
-    ThreadTaken,
-}
-
-impl fmt::Display for EngineError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::OutOfMemory => "the JavaScript engine could not start: out of memory",
-            Self::ThreadTaken => "the JavaScript engine could not start: another engine is alive on this thread",
-        })
-    }
-}
-
 thread_local! {
     /// Whether an engine is alive on this thread. The lifetime `'js` keeps a value inside the borrow of its engine,
     /// but cannot tell two engines apart: one engine for each thread keeps their values apart.
     static TAKEN: Cell<bool> = const { Cell::new(false) };
 }
-
-impl std::error::Error for EngineError {}
 
 /// The state that the runtime keeps for kvik, in the opaque pointer of the runtime. It drops after the runtime has
 /// freed its objects, so a finalizer can still read it.
@@ -79,31 +59,19 @@ impl Engine {
     /// Start a runtime with one context that has every standard global, and a stack limit of `stack` bytes for the
     /// JavaScript. A deep recursion past the limit throws a `RangeError`.
     ///
-    /// # Errors
+    /// # Panics
     ///
-    /// Returns [`EngineError::ThreadTaken`] when another engine is alive on this thread, and
-    /// [`EngineError::OutOfMemory`] when QuickJS cannot allocate the runtime or the context.
-    pub fn new(stack: usize) -> Result<Self, EngineError> {
-        if TAKEN.replace(true) {
-            return Err(EngineError::ThreadTaken);
-        }
+    /// Panics when another engine is alive on this thread, and when QuickJS cannot allocate the runtime or the
+    /// context, as an allocation of Rust aborts.
+    #[expect(
+        clippy::expect_used,
+        reason = "an engine with no memory stops the process, as an allocation of Rust does"
+    )]
+    pub fn new(stack: usize) -> Self {
+        assert!(!TAKEN.replace(true), "another engine is alive on this thread");
         // SAFETY: the flag says that no other engine is alive on this thread.
-        let made = unsafe { Self::start(stack) };
-        if made.is_err() {
-            TAKEN.set(false);
-        }
-        made
-    }
-
-    /// Make the runtime and the context.
-    ///
-    /// # Safety
-    ///
-    /// No other engine is alive on this thread.
-    unsafe fn start(stack: usize) -> Result<Self, EngineError> {
-        // SAFETY: each call gets the runtime that the first call made, on this thread.
         unsafe {
-            let runtime = NonNull::new(qjs::JS_NewRuntime()).ok_or(EngineError::OutOfMemory)?;
+            let runtime = NonNull::new(qjs::JS_NewRuntime()).expect("QuickJS is out of memory");
             let shared = Box::into_raw(Box::new(Shared {
                 alive: Rc::new(Cell::new(true)),
                 ..Shared::default()
@@ -111,16 +79,12 @@ impl Engine {
             qjs::JS_SetRuntimeOpaque(runtime.as_ptr(), shared.cast());
             qjs::JS_SetMaxStackSize(runtime.as_ptr(), stack);
             qjs::JS_SetHostPromiseRejectionTracker(runtime.as_ptr(), Some(track_rejection), std::ptr::null_mut());
-            let Some(context) = NonNull::new(qjs::JS_NewContext(runtime.as_ptr())) else {
-                qjs::JS_FreeRuntime(runtime.as_ptr());
-                drop(Box::from_raw(shared));
-                return Err(EngineError::OutOfMemory);
-            };
-            Ok(Self {
+            let context = NonNull::new(qjs::JS_NewContext(runtime.as_ptr())).expect("QuickJS is out of memory");
+            Self {
                 runtime,
                 context,
                 _thread: PhantomData,
-            })
+            }
         }
     }
 

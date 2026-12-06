@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use kvik_engine::{
-    Code, Compiler, Ctx, Engine, FromJs, Function, IntoJs, JobResult, Loader, Object, Result, Source, Thrown, Value,
+    Code, Ctx, Engine, FromJs, Function, IntoJs, JobResult, Loader, Object, Result, Source, Thrown, Value,
 };
 
 const STACK: usize = 1 << 20;
@@ -77,10 +77,32 @@ fn join(base: &str, name: &str) -> String {
     segments.join("/")
 }
 
+/// The loader of a compile: each import keeps its name and is an empty module, as kvik-build compiles.
+struct KeepNames;
+
+impl Loader for KeepNames {
+    fn resolve(&self, _ctx: Ctx<'_>, _base: &str, name: &str) -> Result<String> {
+        Ok(name.to_owned())
+    }
+
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+        Code::text(ctx, "", name).map(Source::from)
+    }
+}
+
+/// The bytecode of each module of `modules`, a source and a name, compiled in order on an engine of its own, or
+/// `None` for a module that does not compile.
+fn compile<const N: usize>(modules: &[(&str, &str); N]) -> [Option<Vec<u8>>; N] {
+    let engine = Engine::new(STACK);
+    engine.set_loader(KeepNames);
+    let ctx = engine.ctx();
+    modules.map(|(source, name)| Code::text(ctx, source, name).and_then(|code| code.to_bytecode()).ok())
+}
+
 /// The module of `bytes`, compiled with the name `name`.
 #[expect(unsafe_code, reason = "bytecode comes with a promise of its origin")]
 fn bytecode_code<'js>(ctx: Ctx<'js>, bytes: &[u8], name: &str) -> Result<Code<'js>> {
-    // SAFETY: the bytes come from a `Compiler` of this build in the same test.
+    // SAFETY: the bytes come from `compile` of this build in the same test.
     unsafe { Code::bytecode(ctx, bytes, name) }
 }
 
@@ -176,7 +198,7 @@ fn settle<'js>(engine: &'js Engine, promise: Value<'js>) -> std::result::Result<
 
 /// An engine with `loader`.
 fn engine_with(loader: impl Loader) -> Engine {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     engine.set_loader(loader);
     engine
 }
@@ -282,28 +304,6 @@ fn a_failed_load_rejects_the_import_with_the_error_of_the_loader() {
 }
 
 #[test]
-fn a_panic_of_the_loader_rejects_the_import_with_an_error() {
-    struct Panics;
-    impl Loader for Panics {
-        fn resolve(&self, _ctx: Ctx<'_>, _base: &str, _name: &str) -> Result<String> {
-            panic!("resolver exploded");
-        }
-
-        fn load<'js>(&self, _ctx: Ctx<'js>, _name: &str) -> Result<Source<'js>> {
-            unreachable!("the resolve panics first")
-        }
-    }
-    let engine = engine_with(Panics);
-
-    let reason = import(&engine, "/anything.js").unwrap_err();
-
-    assert_eq!(
-        field(&reason, "message"),
-        "the module resolver panicked: resolver exploded"
-    );
-}
-
-#[test]
 fn a_native_module_exports_its_properties_by_name() {
     let engine = engine_with(Host::new(&[
         (
@@ -322,18 +322,14 @@ fn a_native_module_exports_its_properties_by_name() {
 
 #[test]
 fn bytecode_compiled_on_one_engine_runs_on_another() {
-    let (lib, base) = {
-        let compiler = Compiler::new().unwrap();
+    let [lib, base] = compile(&[
         (
-            compiler
-                .compile(
-                    "import { base } from './base.js'; export const answer = base + 1;",
-                    "/app/lib.js",
-                )
-                .unwrap(),
-            compiler.compile("export const base = 41;", "/app/base.js").unwrap(),
-        )
-    };
+            "import { base } from './base.js'; export const answer = base + 1;",
+            "/app/lib.js",
+        ),
+        ("export const base = 41;", "/app/base.js"),
+    ])
+    .map(Option::unwrap);
     let mut host = Host::new(&[(
         "/app/main.js",
         "import { answer } from './lib.js'; globalThis.result = answer;",
@@ -350,7 +346,7 @@ fn bytecode_compiled_on_one_engine_runs_on_another() {
 #[test]
 fn compiled_bytecode_has_no_source_text() {
     let source = "export function marker() { return 'visible'; }";
-    let bytes = Compiler::new().unwrap().compile(source, "/app/compiled.js").unwrap();
+    let [bytes] = compile(&[(source, "/app/compiled.js")]).map(Option::unwrap);
     let mut host = Host::new(&[
         ("/app/text.js", source),
         (
@@ -370,10 +366,7 @@ fn compiled_bytecode_has_no_source_text() {
 
 #[test]
 fn bytecode_loaded_under_another_name_is_refused() {
-    let bytes = Compiler::new()
-        .unwrap()
-        .compile("export const value = 1;", "/app/original.js")
-        .unwrap();
+    let [bytes] = compile(&[("export const value = 1;", "/app/original.js")]).map(Option::unwrap);
     let mut host = Host::new(&[]);
     host.bytecode.insert("/app/renamed.js", bytes);
     let engine = engine_with(host);
@@ -388,11 +381,7 @@ fn bytecode_loaded_under_another_name_is_refused() {
 
 #[test]
 fn a_syntax_error_fails_the_compile_and_the_load() {
-    let error = Compiler::new()
-        .unwrap()
-        .compile("export const = ;", "/app/bad.js")
-        .unwrap_err();
-    assert!(error.0.starts_with("SyntaxError: "), "{error}");
+    assert_eq!(compile(&[("export const = ;", "/app/bad.js")]), [None]);
 
     let engine = engine_with(Host::new(&[("/app/bad.js", "export const = ;")]));
     let reason = import(&engine, "/app/bad.js").unwrap_err();
@@ -447,7 +436,7 @@ fn top_level_await_settles_as_the_jobs_run() {
 
 #[test]
 fn a_job_that_throws_gives_its_exception_and_the_queue_goes_on() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     let ctx = engine.ctx();
     let boom = Function::new(ctx, "boom", 0, |ctx, _| Err(ctx.throw_error("boom"))).unwrap();
     let count = Function::new(ctx, "count", 0, |ctx, _| {
@@ -471,7 +460,7 @@ fn a_job_that_throws_gives_its_exception_and_the_queue_goes_on() {
 
 #[test]
 fn the_interrupt_handler_stops_an_infinite_loop_past_a_catch() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     let ctx = engine.ctx();
     let stop = Rc::new(Cell::new(true));
     let flag = Rc::clone(&stop);
@@ -539,7 +528,7 @@ fn an_import_with_attributes_throws_in_place_of_a_second_load() {
 
 /// A loader that keeps a persistent, as a loader that caches a module value does.
 struct Keeping {
-    _kept: kvik_engine::Persistent<Object<'static>>,
+    _kept: kvik_engine::Persistent,
 }
 
 impl Loader for Keeping {
@@ -554,7 +543,7 @@ impl Loader for Keeping {
 
 #[test]
 fn the_loader_and_the_interrupt_handler_drop_what_they_keep_before_the_runtime() {
-    let engine = Engine::new(STACK).unwrap();
+    let engine = Engine::new(STACK);
     let ctx = engine.ctx();
     let object = Object::new(ctx).unwrap();
     engine.set_loader(Keeping {

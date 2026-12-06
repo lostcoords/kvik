@@ -14,8 +14,6 @@ pub const NATIVE: &str = "kvik:internal/node/native";
 
 /// The modules of Node that need no file, network, or process. They build on the web globals.
 const EXTENSION: Extension = Extension {
-    name: "node",
-    dependencies: &["web"],
     modules: baked::MODULES,
     native: NATIVE,
     groups: &[system::add],

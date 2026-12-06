@@ -29,11 +29,10 @@ pub(crate) struct Frames {
     display: RefCell<Option<Arc<Display>>>,
     /// `termOpen` opens the terminal of the process.
     auto: bool,
-    /// The automatic terminal closed, so the frame loop ends.
+    /// The automatic terminal closed, so the frame loop ends, and it opens no more.
     closed: Cell<bool>,
-    /// Keeps the event loop alive while the automatic terminal is open, as Deno keeps a program with an open
-    /// terminal running.
-    hold: RefCell<Option<Hold>>,
+    /// `termRun` ran: the loop draws its frames.
+    running: Cell<bool>,
     /// An open of the automatic terminal runs on a blocking thread.
     opening: Cell<bool>,
     /// The time of the earliest asked frame.
@@ -56,8 +55,8 @@ impl Handler {
 
 #[derive(Debug)]
 struct Functions {
-    event: Persistent<Function<'static>>,
-    draw: Persistent<Function<'static>>,
+    event: Persistent,
+    draw: Persistent,
 }
 
 impl Frames {
@@ -66,7 +65,7 @@ impl Frames {
             display: RefCell::new(display),
             auto,
             closed: Cell::new(false),
-            hold: RefCell::new(None),
+            running: Cell::new(false),
             opening: Cell::new(false),
             deadline: Cell::new(None),
             last: Cell::new(None),
@@ -81,16 +80,13 @@ impl Frames {
             .ok_or_else(|| throw(ctx, ErrorClass::Error, "the runtime has no terminal display"))
     }
 
-    /// Take `display`, and keep the event loop alive with `hold` until the close.
-    pub(crate) fn open(&self, display: Arc<Display>, hold: Hold) {
+    pub(crate) fn set_display(&self, display: Arc<Display>) {
         *self.display.borrow_mut() = Some(display);
-        *self.hold.borrow_mut() = Some(hold);
     }
 
     /// Take the display and end the frame loop.
     pub(crate) fn close(&self) {
         self.display.borrow_mut().take();
-        self.hold.borrow_mut().take();
         self.closed.set(true);
         self.changed.notify_one();
     }
@@ -198,6 +194,13 @@ fn add_open<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kv
                     kvik_core::native::spawn_promise(ctx, async {}, |ctx, ()| Ok(ctx.undefined()))?.into_value(),
                 );
             }
+            if held.closed.get() {
+                return Err(throw(
+                    ctx,
+                    ErrorClass::Error,
+                    "the terminal is closed: a program opens it once",
+                ));
+            }
             if held.display.borrow().is_some() || held.opening.replace(true) {
                 return Err(throw(ctx, ErrorClass::Error, "the terminal is open already"));
             }
@@ -238,6 +241,7 @@ fn add_loop<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kv
                 event: Persistent::save(&args.get::<Function<'_>>(0)?),
                 draw: Persistent::save(&args.get::<Function<'_>>(1)?),
             });
+            held.running.set(true);
             held.changed.notify_one();
             Ok(ctx.undefined())
         })?,
@@ -346,24 +350,25 @@ fn add_text<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> kvik_core::engine::Resu
 }
 
 /// Run the frame loop of `frames` on `display` once `shown` fires: take each waiting input, give its
-/// events to the handler, then draw one frame. An asked frame comes at its deadline, and no sooner than one interval
-/// after the last frame. When the runtime ends before the show, the loop ends at once.
+/// events to the handler, then draw one frame. Each event and each frame is a macrotask of its own, so the promise
+/// reactions of an event run before the next event. An asked frame comes at its deadline, and no sooner than one
+/// interval after the last frame. When the runtime ends before the show, the loop ends at once. `hold` keeps the event
+/// loop alive until the loop ends, on each way out.
 pub(crate) async fn drive(
     handle: kvik_core::Handle,
     frames: Rc<Frames>,
     display: Arc<Display>,
     shown: oneshot::Receiver<()>,
+    hold: Option<Hold>,
 ) {
+    let _hold = hold;
     if shown.await.is_err() {
         return;
     }
     let mut started = false;
     let mut input_time = Duration::ZERO;
     loop {
-        let running = handle
-            .with(|ctx| Ok(kvik_core::native::state::<Handler>(ctx).is_ok_and(|handler| handler.is_set())))
-            .unwrap_or(false);
-        let due = if running { frames.due() } else { None };
+        let due = if frames.running.get() { frames.due() } else { None };
         tokio::select! {
             () = display.arrived.notified() => {}
             () = frames.changed.notified() => {}
@@ -372,40 +377,44 @@ pub(crate) async fn drive(
         if frames.closed.get() {
             return;
         }
+        if !frames.running.get() {
+            continue;
+        }
         let now = Instant::now();
-        let result = handle.with(|ctx| {
-            let Some((event, draw)) = restore(ctx) else {
-                return Ok(());
-            };
-            let mut redraw = !std::mem::replace(&mut started, true);
-            let inputs = display.take_inputs();
-            redraw |= inputs.iter().any(
-                |input| !matches!(input, DisplayInput::Event(Event::Mouse(mouse)) if mouse.kind == MouseKind::Motion),
-            );
-            let handled = std::time::Instant::now();
-            let Some(reporter) = kvik_core::native::state::<Reporter>(ctx).ok() else {
-                return Ok(());
-            };
-            for input in inputs {
-                if let Some(value) = event_object(ctx, &display, input) {
-                    dispatch(ctx, &event, value, &reporter);
+        let mut redraw = !std::mem::replace(&mut started, true);
+        let inputs = display.take_inputs();
+        redraw |= inputs
+            .iter()
+            .any(|input| !matches!(input, DisplayInput::Event(Event::Mouse(mouse)) if mouse.kind == MouseKind::Motion));
+        let handled = std::time::Instant::now();
+        for input in inputs {
+            let dispatched = handle.with(|ctx| {
+                if let Some((event, _)) = restore(ctx)
+                    && let Some(value) = event_object(ctx, &display, input)
+                {
+                    let called = value.and_then(|value| event.call(&[value.into()]).map(drop));
+                    report(ctx, caught(ctx, called));
                 }
+                Ok(())
+            });
+            if dispatched.is_err() {
+                return;
             }
-            input_time += handled.elapsed();
-            redraw |= frames.due().is_some_and(|due| due <= now);
-            if redraw {
-                if frames.deadline.get().is_some_and(|deadline| deadline <= now) {
-                    frames.deadline.set(None);
-                }
-                frames.last.set(Some(now));
-                if paint(ctx, &display, &draw, &reporter, input_time) {
-                    input_time = Duration::ZERO;
-                }
+        }
+        input_time += handled.elapsed();
+        redraw |= frames.due().is_some_and(|due| due <= now);
+        if redraw {
+            if frames.deadline.get().is_some_and(|deadline| deadline <= now) {
+                frames.deadline.set(None);
             }
-            Ok(())
-        });
-        if result.is_err() {
-            return;
+            frames.last.set(Some(now));
+            let painted =
+                handle.with(|ctx| Ok(restore(ctx).is_some_and(|(_, draw)| paint(ctx, &display, &draw, input_time))));
+            match painted {
+                Err(_) => return,
+                Ok(true) => input_time = Duration::ZERO,
+                Ok(false) => {}
+            }
         }
     }
 }
@@ -417,42 +426,35 @@ async fn sleep_until(due: Option<Instant>) {
     }
 }
 
+/// The functions `event` and `draw` of `termRun`.
 fn restore(ctx: Ctx<'_>) -> Option<(Function<'_>, Function<'_>)> {
     let handler = kvik_core::native::state::<Handler>(ctx).ok()?;
     let functions = handler.0.borrow();
     let functions = functions.as_ref()?;
     Some((
-        functions.event.clone().restore(ctx),
-        functions.draw.clone().restore(ctx),
+        Function::from_value(functions.event.restore(ctx))?,
+        Function::from_value(functions.draw.restore(ctx))?,
     ))
 }
 
-/// Call `event` with `value`, then run the promise reactions.
-fn dispatch<'js>(
-    ctx: Ctx<'js>,
-    event: &Function<'js>,
-    value: kvik_core::engine::Result<Object<'js>>,
-    reporter: &Reporter,
-) {
-    let called = value.and_then(|value| event.call(&[value.into()]).map(drop));
-    report(ctx, reporter, caught(ctx, called));
-}
-
-fn report(_ctx: Ctx<'_>, reporter: &Reporter, result: Result<(), kvik_core::Error>) {
-    if let Err(kvik_core::Error::Script(error)) = result {
+/// Send the throw of `result` as a fault.
+fn report(ctx: Ctx<'_>, result: Result<(), kvik_core::Error>) {
+    if let Err(kvik_core::Error::Script(error)) = result
+        && let Ok(reporter) = kvik_core::native::state::<Reporter>(ctx)
+    {
         reporter.fault(error);
     }
 }
 
 /// Clear the grid, call `draw`, and give the changed cells to the writer, unless the writer still writes the frame
 /// before: then the frame waits for the redraw at the end of the write. Gives whether it drew.
-fn paint<'js>(ctx: Ctx<'js>, display: &Display, draw: &Function<'js>, reporter: &Reporter, input: Duration) -> bool {
+fn paint<'js>(ctx: Ctx<'js>, display: &Display, draw: &Function<'js>, input: Duration) -> bool {
     if !display.start_frame() {
         return false;
     }
     let drawn = std::time::Instant::now();
     display.frame().screen.clear();
-    report(ctx, reporter, caught(ctx, draw.call(&[]).map(drop)));
+    report(ctx, caught(ctx, draw.call(&[]).map(drop)));
     let rendered = std::time::Instant::now();
     let bytes = display.render(&mut display.frame());
     display.report_frame(FrameTiming {

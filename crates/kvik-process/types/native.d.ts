@@ -22,7 +22,7 @@ declare module "kvik:internal/process/native" {
     readonly signal: import("kvik:process").Signal | null;
   }
 
-  /** A spawned program. A free of the child stops a program that still runs. */
+  /** A spawned program. */
   export interface ProcessChild {
     readonly __processChild: never;
   }

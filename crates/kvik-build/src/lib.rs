@@ -10,7 +10,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use kvik_engine::Compiler;
+use kvik_engine::{Code, Ctx, Engine, Loader, Source};
 
 pub use imports::imports;
 pub use typescript::strip;
@@ -126,11 +126,13 @@ fn collect(
     Ok(())
 }
 
+/// The stack of the JavaScript of the compile engine: the parser of QuickJS recurses on nested code.
+const COMPILE_STACK: usize = 8 << 20;
+
 /// The QuickJS bytecode of each JavaScript module of `modules`, a name and a source, in order: its debug data stays,
 /// so a stack has its lines, and its source goes. The bytecode keeps each import name as the source wrote it.
 ///
-/// An engine of its own compiles them on a thread of its own, so a caller with a live engine on its thread can compile
-/// too.
+/// An engine compiles them on a thread of its own, with the stack that the parser needs.
 ///
 /// # Errors
 ///
@@ -139,24 +141,49 @@ pub fn compile(modules: &[(String, String)]) -> Result<Vec<Vec<u8>>, Box<dyn Err
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("kvik-compile".to_owned())
-            .stack_size(16 << 20)
+            .stack_size(COMPILE_STACK + (2 << 20))
             .spawn_scoped(scope, || compile_here(modules))?
             .join()
             .map_err(|_| "the compile thread panicked")?
     })
 }
 
-/// Compile `modules` with a new compiler on this thread.
+/// Compile `modules` on a new engine of this thread.
 fn compile_here(modules: &[(String, String)]) -> Result<Vec<Vec<u8>>, Box<dyn Error + Send + Sync>> {
-    let compiler = Compiler::new()?;
+    let engine = Engine::new(COMPILE_STACK);
+    engine.set_loader(KeepNames);
+    let ctx = engine.ctx();
     modules
         .iter()
         .map(|(name, javascript)| {
-            compiler
-                .compile(javascript, name)
-                .map_err(|error| format!("{name}: {error}").into())
+            Code::text(ctx, javascript.as_str(), name)
+                .and_then(|code| code.to_bytecode())
+                .map_err(|_| {
+                    let error = ctx.catch();
+                    let field = |key: &str| error.as_object().and_then(|error| error.get::<String>(key).ok());
+                    let message = format!(
+                        "{name}: {}: {}",
+                        field("name").unwrap_or_else(|| "Error".to_owned()),
+                        field("message").unwrap_or_default()
+                    );
+                    message.into()
+                })
         })
         .collect()
+}
+
+/// The loader of the compile engine. QuickJS loads the imports of a module when it compiles it: each name stays as the
+/// source wrote it, and each import is an empty module.
+struct KeepNames;
+
+impl Loader for KeepNames {
+    fn resolve(&self, _ctx: Ctx<'_>, _base: &str, name: &str) -> kvik_engine::Result<String> {
+        Ok(name.to_owned())
+    }
+
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> kvik_engine::Result<Source<'js>> {
+        Code::text(ctx, "", name).map(Source::from)
+    }
 }
 
 /// Check that each public module has a declaration in `types/`, and each such declaration has its code. A module is

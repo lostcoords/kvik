@@ -1,20 +1,23 @@
 //! The event loop of the engine, against the order that Node 26 gives. A `process.nextTick`, `setTimeout`, and
-//! `setImmediate` shim in JavaScript runs on the API of the loop, and the host of the test turns the loop and waits as
-//! a host does. A debug build of QuickJS asserts at the drop of the engine that no object is left, so each test here
+//! `setImmediate` shim in JavaScript runs on the API of the loop, and the host of the test turns the loop, completes
+//! the fake reads at their time, and sleeps as a host does. A debug build of QuickJS asserts at the drop of the engine that no object is left, so each test here
 //! also fails on a leak or a double free.
 
-#![expect(clippy::unwrap_used, reason = "a test and its helpers fail by panicking")]
+#![expect(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    reason = "a test and its helpers fail by panicking"
+)]
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use kvik_engine::{
-    Args, Code, Ctx, Engine, Function, IntoJs, Loader, Object, Persistent, Result, Source, Str, Turn, Type, Value,
+    Args, Code, Completion, Ctx, Engine, Function, IntoJs, Loader, Object, Persistent, Result, Source, Str, Turn, Type,
+    Value,
 };
 
 const STACK: usize = 1 << 20;
@@ -30,9 +33,6 @@ const SHIM: &str = r"(function (native) {
   const ticks = [];
   class Timeout {
     constructor(id) { this.id = id; }
-    ref() { native.timerRef(this.id, true); return this; }
-    unref() { native.timerRef(this.id, false); return this; }
-    refresh() { native.timerRefresh(this.id); return this; }
   }
   const delay = (ms) => Math.max(1, ms | 0);
   Object.assign(globalThis, {
@@ -82,43 +82,8 @@ const NODE_ESM: &str =
 const NODE_CJS: &str =
     "tick promise promise2 tick-from-promise \ntimeout tick promise \nio tick promise immediate timeout ";
 
-/// The waker of the host: a flag that a post sets, and a count of its calls.
-#[derive(Default)]
-struct Wake {
-    woken: Mutex<bool>,
-    condvar: Condvar,
-    calls: AtomicUsize,
-}
-
-impl Wake {
-    fn fire(&self) {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        *self.woken.lock().unwrap() = true;
-        self.condvar.notify_all();
-    }
-
-    fn calls(&self) -> usize {
-        self.calls.load(Ordering::SeqCst)
-    }
-
-    /// Sleep until `deadline`, or until the waker fired; without a deadline, only the waker ends the wait.
-    fn wait(&self, deadline: Option<Instant>) {
-        let started = Instant::now();
-        let mut woken = self.woken.lock().unwrap();
-        while !*woken {
-            let left = match deadline {
-                Some(deadline) => deadline.saturating_duration_since(Instant::now()),
-                None => LIMIT.saturating_sub(started.elapsed()),
-            };
-            if left.is_zero() {
-                assert!(deadline.is_some(), "the loop waits for a wake that never came");
-                break;
-            }
-            woken = self.condvar.wait_timeout(woken, left).unwrap().0;
-        }
-        *woken = false;
-    }
-}
+/// The fake reads that wait: the time each one completes, and its completion.
+type Reads = Rc<RefCell<Vec<(Instant, Completion<()>)>>>;
 
 /// Add the native `name` to `natives`, which gives `undefined`.
 fn native<'js, F>(ctx: Ctx<'js>, natives: &Object<'js>, name: &str, length: u16, f: F)
@@ -155,28 +120,24 @@ fn describe(value: &Value<'_>) -> String {
 /// An engine with the shim, and a host that turns its loop.
 struct Rig {
     engine: Engine,
-    wake: Arc<Wake>,
+    /// How many times the loop woke the host.
+    wakes: Rc<Cell<usize>>,
     /// What the scripts emitted, and what the hooks reported, in order.
     events: Rc<RefCell<Vec<String>>>,
-    /// The uncaught hook stops the loop.
-    stop_on_uncaught: Rc<Cell<bool>>,
+    reads: Reads,
 }
 
 impl Rig {
     fn new() -> Self {
-        let engine = Engine::new(STACK).unwrap();
-        let wake = Arc::new(Wake::default());
+        let engine = Engine::new(STACK);
+        let wakes = Rc::new(Cell::new(0));
         let events = Rc::new(RefCell::new(Vec::new()));
-        let stop_on_uncaught = Rc::new(Cell::new(false));
-        let waker = Arc::clone(&wake);
-        engine.set_waker(move || waker.fire());
+        let reads: Reads = Rc::new(RefCell::new(Vec::new()));
+        let counted = Rc::clone(&wakes);
+        engine.set_waker(move || counted.set(counted.get() + 1));
         let seen = Rc::clone(&events);
-        let stop = Rc::clone(&stop_on_uncaught);
-        engine.set_uncaught(move |ctx, error| {
+        engine.set_uncaught(move |_ctx, error| {
             seen.borrow_mut().push(format!("uncaught:{}", describe(&error)));
-            if stop.get() {
-                ctx.stop_loop();
-            }
         });
         let seen = Rc::clone(&events);
         engine.set_unhandled(move |_ctx, _promise, reason| {
@@ -212,18 +173,6 @@ impl Rig {
             ctx.clear_timer(args.get(0)?);
             Ok(())
         });
-        native(ctx, &natives, "timerRef", 2, |ctx, args| {
-            if args.get(1)? {
-                ctx.reference_timer(args.get(0)?);
-            } else {
-                ctx.unreference_timer(args.get(0)?);
-            }
-            Ok(())
-        });
-        native(ctx, &natives, "timerRefresh", 1, |ctx, args| {
-            ctx.refresh_timer(args.get(0)?);
-            Ok(())
-        });
         native_id(ctx, &natives, "setImmediate", 1, |ctx, args| {
             Ok(ctx.set_immediate(&args.get(0)?))
         });
@@ -234,19 +183,17 @@ impl Rig {
         native(ctx, &natives, "queueMicrotask", 1, |ctx, args| {
             ctx.enqueue_job(&args.get(0)?)
         });
-        native(ctx, &natives, "readFile", 1, |ctx, args| {
-            let callback: Persistent<Function<'static>> = Persistent::save(&args.get::<Function<'_>>(0)?);
-            let completion = ctx.completion(move |ctx, ()| callback.restore(ctx).call(&[]).map(drop));
-            thread::spawn(move || {
-                thread::sleep(IO);
-                completion.complete(());
-            });
+        let pending = Rc::clone(&reads);
+        native(ctx, &natives, "readFile", 1, move |ctx, args| {
+            let callback = Persistent::save(&args.get::<Function<'_>>(0)?);
+            let completion =
+                ctx.completion(move |ctx, ()| Function::from_value(callback.restore(ctx)).unwrap().call(&[]).map(drop));
+            pending.borrow_mut().push((Instant::now() + IO, completion));
             Ok(())
         });
         native(ctx, &natives, "callNow", 1, |ctx, args| {
             let function: Function<'_> = args.get(0)?;
-            ctx.macrotask(|| function.call(&[]).map(drop));
-            Ok(())
+            ctx.macrotask(|| function.call(&[]).map(drop))
         });
         let install: Function<'_> = Function::from_value(ctx.eval(SHIM, "shim.js").unwrap()).unwrap();
         install.call(&[natives.into_value()]).unwrap();
@@ -254,9 +201,9 @@ impl Rig {
 
         Self {
             engine,
-            wake,
+            wakes,
             events,
-            stop_on_uncaught,
+            reads,
         }
     }
 
@@ -274,7 +221,21 @@ impl Rig {
     /// Run `source` as a script, which is the main of a CJS module: a macrotask.
     fn run_script(&self, source: &str) {
         let ctx = self.engine.ctx();
-        ctx.macrotask(|| ctx.eval(source, "main.cjs").map(drop));
+        ctx.macrotask(|| {
+            if ctx.eval(source, "main.cjs").is_err() {
+                let error = describe(&ctx.catch());
+                self.events.borrow_mut().push(format!("uncaught:{error}"));
+            }
+        });
+    }
+
+    /// Complete each fake read that is due.
+    fn complete_reads(&self) {
+        let now = Instant::now();
+        let due: Vec<_> = self.reads.borrow_mut().extract_if(.., |(at, _)| *at <= now).collect();
+        for (_, completion) in due {
+            completion.complete(());
+        }
     }
 
     /// Run `source` as the main ES module.
@@ -289,10 +250,19 @@ impl Rig {
         let started = Instant::now();
         loop {
             assert!(started.elapsed() < LIMIT, "the loop did not end");
+            self.complete_reads();
             match self.engine.turn() {
                 Turn::Done => return,
                 Turn::Ready => {}
-                Turn::Wait(deadline) => self.wake.wait(deadline),
+                Turn::Wait(deadline) => {
+                    let read = self.reads.borrow().iter().map(|(at, _)| *at).min();
+                    let wake = deadline
+                        .into_iter()
+                        .chain(read)
+                        .min()
+                        .expect("the loop waits for nothing");
+                    thread::sleep(wake.saturating_duration_since(Instant::now()));
+                }
             }
         }
     }
@@ -348,7 +318,7 @@ fn ticks_from_promises_and_promises_from_ticks_nest_as_in_node() {
 }
 
 #[test]
-fn a_timer_that_an_earlier_timer_of_the_same_phase_clears_or_refreshes_does_not_run_then() {
+fn a_timer_that_an_earlier_timer_of_the_same_phase_clears_does_not_run() {
     let rig = Rig::new();
     rig.run_script(
         r#"setTimeout(() => emit("late"), 25);
@@ -356,12 +326,11 @@ fn a_timer_that_an_earlier_timer_of_the_same_phase_clears_or_refreshes_does_not_
            setTimeout(() => emit("second"), 5);
            clearTimeout(setTimeout(() => emit("cleared"), 5));
            const later = setTimeout(() => emit("later"), 15);
-           const refreshed = setTimeout(() => emit("refreshed"), 15);
-           setTimeout(() => { clearTimeout(later); refreshed.refresh(); }, 10);"#,
+           setTimeout(() => clearTimeout(later), 10);"#,
     );
     thread::sleep(Duration::from_millis(40));
     rig.drive();
-    assert_eq!(rig.events(), ["first", "second", "late", "refreshed"]);
+    assert_eq!(rig.events(), ["first", "second", "late"]);
 }
 
 #[test]
@@ -384,41 +353,6 @@ fn a_repeating_timer_runs_until_it_is_cleared() {
 }
 
 #[test]
-fn a_refreshed_timer_starts_its_delay_again() {
-    let rig = Rig::new();
-    rig.run_script(
-        r#"const start = Date.now();
-           const timer = setTimeout(() => emit(Date.now() - start >= 55 ? "restarted" : "early"), 40);
-           setTimeout(() => timer.refresh(), 20);"#,
-    );
-    rig.drive();
-    assert_eq!(rig.events(), ["restarted"]);
-}
-
-#[test]
-fn an_unreferenced_timer_does_not_keep_the_loop_alive_and_a_referenced_one_does() {
-    let alone = Rig::new();
-    alone.run_script(r#"setTimeout(() => emit("never"), 5000).unref();"#);
-    assert_eq!(
-        alone.engine.turn(),
-        Turn::Done,
-        "the unreferenced timer keeps nothing alive"
-    );
-    assert_eq!(alone.events(), Vec::<String>::new());
-
-    drop(alone);
-    let rig = Rig::new();
-    rig.run_script(
-        r#"setTimeout(() => emit("short"), 5).unref();
-           setTimeout(() => emit("main"), 30);
-           setTimeout(() => emit("never"), 300).unref();
-           setTimeout(() => emit("again"), 10).unref().ref();"#,
-    );
-    rig.drive();
-    assert_eq!(rig.events(), ["short", "again", "main"]);
-}
-
-#[test]
 fn an_immediate_that_an_immediate_sets_waits_for_the_next_turn_and_a_cleared_one_never_runs() {
     let rig = Rig::new();
     rig.run_script(
@@ -433,7 +367,7 @@ fn an_immediate_that_an_immediate_sets_waits_for_the_next_turn_and_a_cleared_one
 }
 
 #[test]
-fn the_phases_of_a_turn_run_timers_then_posts_then_tasks_then_immediates_then_closes() {
+fn the_phases_of_a_turn_run_timers_then_completions_then_immediates() {
     let rig = Rig::new();
     let ctx = rig.engine.ctx();
     let emit = |text: &'static str| {
@@ -444,154 +378,44 @@ fn the_phases_of_a_turn_run_timers_then_posts_then_tasks_then_immediates_then_cl
         })
         .unwrap()
     };
-    let events = Rc::clone(&rig.events);
-    ctx.queue_close(move |_ctx| {
-        events.borrow_mut().push("close".to_owned());
-        Ok(())
-    });
     ctx.set_immediate(&emit("immediate"));
     let events = Rc::clone(&rig.events);
-    ctx.queue_task(move |ctx| {
-        events.borrow_mut().push("task".to_owned());
-        let events = Rc::clone(&events);
-        ctx.queue_task(move |_ctx| {
-            events.borrow_mut().push("task of a task".to_owned());
-            Ok(())
-        });
+    ctx.completion(move |_ctx, (): ()| {
+        events.borrow_mut().push("completion".to_owned());
         Ok(())
-    });
-    assert!(ctx.poster().post(|ctx| ctx.eval("emit('post')", "post.js").map(drop)));
+    })
+    .complete(());
     ctx.start_timer(&emit("timer"), Duration::from_millis(1));
     thread::sleep(Duration::from_millis(10));
 
-    assert_eq!(rig.engine.turn(), Turn::Ready);
-    assert_eq!(rig.events(), ["timer", "post", "task", "immediate", "close"]);
     assert_eq!(rig.engine.turn(), Turn::Done);
-    assert_eq!(rig.events().last().map(String::as_str), Some("task of a task"));
+    assert_eq!(rig.events(), ["timer", "completion", "immediate"]);
 }
 
 #[test]
-fn a_post_from_another_thread_wakes_the_host_and_runs_on_the_engine_thread() {
-    let rig = Rig::new();
-    let ctx = rig.engine.ctx();
-    let poster = ctx.poster();
-    let hold = ctx.hold();
-    let engine_thread = thread::current().id();
-    let ran_on = Arc::new(Mutex::new(None));
-    let slot = Arc::clone(&ran_on);
-    let worker = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(30));
-        assert!(poster.post(move |ctx| {
-            drop(hold);
-            *slot.lock().unwrap() = Some(thread::current().id());
-            ctx.eval("emit('posted')", "post.js").map(drop)
-        }));
-    });
-    assert_eq!(
-        rig.engine.turn(),
-        Turn::Wait(None),
-        "only the hold keeps the loop alive"
-    );
-    rig.drive();
-    worker.join().unwrap();
-    assert_eq!(rig.events(), ["posted"]);
-    assert_eq!(*ran_on.lock().unwrap(), Some(engine_thread));
-    assert_eq!(
-        rig.wake.calls(),
-        2,
-        "the post woke the host once, and the release of the hold once"
-    );
-}
-
-#[test]
-fn many_posts_wake_the_host_once_and_one_turn_runs_them_all_with_a_checkpoint_after_each() {
-    let rig = Rig::new();
-    let ctx = rig.engine.ctx();
-    let poster = ctx.poster();
-    let order = Arc::new(Mutex::new(Vec::new()));
-    let sender = {
-        let order = Arc::clone(&order);
-        thread::spawn(move || {
-            for index in 0..1000 {
-                let order = Arc::clone(&order);
-                assert!(poster.post(move |ctx| {
-                    order.lock().unwrap().push(format!("task{index}"));
-                    let done = Function::new(ctx, "done", 0, move |ctx, _args| {
-                        order.lock().unwrap().push(format!("job{index}"));
-                        Ok(ctx.undefined())
-                    })?;
-                    ctx.enqueue_job(&done)
-                }));
-            }
-        })
-    };
-    sender.join().unwrap();
-    assert_eq!(rig.wake.calls(), 1, "only the first post found the queue empty");
-    assert_eq!(rig.engine.turn(), Turn::Done);
-    let order = order.lock().unwrap();
-    assert_eq!(order.len(), 2000);
-    assert!(
-        order
-            .chunks(2)
-            .enumerate()
-            .all(|(index, pair)| pair == [format!("task{index}"), format!("job{index}")]),
-        "each task is followed by its job before the next task"
-    );
-}
-
-#[test]
-fn a_throwing_timer_reaches_the_uncaught_hook_and_the_loop_goes_on_unless_the_host_stops_it() {
+fn a_throwing_timer_reaches_the_uncaught_hook_and_the_loop_goes_on() {
     let script = r#"setTimeout(() => { throw new Error("boom"); }, 5);
                     setTimeout(() => emit("second"), 5);
                     setImmediate(() => emit("immediate"));
                     setTimeout(() => emit("later"), 20);"#;
 
-    let going = Rig::new();
-    going.run_script(script);
-    thread::sleep(Duration::from_millis(30));
-    going.drive();
-    assert_eq!(
-        going.events(),
-        ["uncaught:boom", "second", "later", "immediate"][..],
-        "without a stop, the loop keeps running its timers, after the throw"
-    );
-
-    drop(going);
-    let stopped = Rig::new();
-    stopped.stop_on_uncaught.set(true);
-    stopped.run_script(script);
-    thread::sleep(Duration::from_millis(30));
-    assert_eq!(stopped.engine.turn(), Turn::Done);
-    assert_eq!(
-        stopped.events(),
-        ["uncaught:boom"],
-        "the second timer of the phase did not run"
-    );
-    thread::sleep(Duration::from_millis(30));
-    assert_eq!(stopped.engine.turn(), Turn::Done);
-    assert_eq!(stopped.events(), ["uncaught:boom"], "nothing runs after the stop");
-}
-
-#[test]
-fn stopping_the_loop_ends_the_checkpoint_that_runs() {
     let rig = Rig::new();
-    rig.stop_on_uncaught.set(true);
-    rig.run_script(
-        r#"process.nextTick(() => emit("tick"));
-           Promise.resolve().then(() => emit("promise"));
-           throw new Error("main");"#,
+    rig.run_script(script);
+    thread::sleep(Duration::from_millis(30));
+    rig.drive();
+    assert_eq!(
+        rig.events(),
+        ["uncaught:boom", "second", "later", "immediate"][..],
+        "the loop keeps running its timers after the throw"
     );
-    assert_eq!(rig.events(), ["uncaught:main"]);
-    assert_eq!(rig.engine.turn(), Turn::Done);
 }
 
 #[test]
 fn an_exception_of_each_kind_of_callback_reaches_the_uncaught_hook() {
     let rig = Rig::new();
     let ctx = rig.engine.ctx();
-    assert!(ctx.poster().post(|ctx| Err(ctx.throw_error("post"))));
-    ctx.queue_task(|ctx| Err(ctx.throw_error("task")));
-    ctx.queue_close(|ctx| Err(ctx.throw_error("close")));
+    ctx.completion(|ctx, (): ()| Err(ctx.throw_error("completion")))
+        .complete(());
     rig.run_script(
         r#"process.nextTick(() => { throw new Error("tick"); });
            process.nextTick(() => emit("tick2"));
@@ -610,12 +434,10 @@ fn an_exception_of_each_kind_of_callback_reaches_the_uncaught_hook() {
         [
             "caught",
             "tick2",
-            "uncaught:close",
+            "uncaught:completion",
             "uncaught:immediate",
             "uncaught:main",
             "uncaught:microtask",
-            "uncaught:post",
-            "uncaught:task",
             "uncaught:tick",
             "uncaught:timer",
         ]
@@ -716,28 +538,22 @@ fn a_hold_keeps_the_loop_alive_until_it_drops_or_unreferences_and_a_release_wake
     let mut hold = rig.engine.ctx().hold();
     assert_eq!(rig.engine.turn(), Turn::Wait(None));
     hold.unreference();
-    assert_eq!(rig.wake.calls(), 1, "the last referenced hold released");
+    assert_eq!(rig.wakes.get(), 1, "the last referenced hold released");
     assert_eq!(rig.engine.turn(), Turn::Done);
     hold.reference();
     assert_eq!(rig.engine.turn(), Turn::Wait(None));
-    thread::spawn(move || drop(hold)).join().unwrap();
-    assert_eq!(
-        rig.wake.calls(),
-        2,
-        "a hold that drops on another thread wakes the host"
-    );
+    drop(hold);
+    assert_eq!(rig.wakes.get(), 2, "a hold that drops wakes the host");
     assert_eq!(rig.engine.turn(), Turn::Done);
 }
 
 #[test]
-fn a_completion_runs_its_closure_on_the_engine_thread_and_one_that_drops_cancels_it() {
+fn a_completion_runs_its_closure_as_a_macrotask_and_one_that_drops_cancels_it() {
     let rig = Rig::new();
     let ctx = rig.engine.ctx();
     let events = Rc::clone(&rig.events);
-    let engine_thread = thread::current().id();
     let kept = Persistent::save(&Object::new(ctx).unwrap().into_value());
     let completion = ctx.completion(move |ctx, number: u32| {
-        assert_eq!(thread::current().id(), engine_thread);
         let object = Object::from_value(kept.restore(ctx)).unwrap();
         object.set("number", number)?;
         events
@@ -750,10 +566,8 @@ fn a_completion_runs_its_closure_on_the_engine_thread_and_one_that_drops_cancels
         Turn::Wait(None),
         "the completion keeps the loop alive"
     );
-    thread::spawn(move || {
-        thread::sleep(Duration::from_millis(10));
-        assert!(completion.complete(7));
-    });
+    completion.complete(7);
+    assert_eq!(rig.wakes.get(), 1, "a completion wakes the host");
     rig.drive();
     assert_eq!(rig.events(), ["completed:7"]);
 
@@ -771,17 +585,6 @@ fn a_completion_runs_its_closure_on_the_engine_thread_and_one_that_drops_cancels
 }
 
 #[test]
-fn a_post_after_the_engine_dropped_is_refused() {
-    let engine = Engine::new(STACK).unwrap();
-    let poster = engine.ctx().poster();
-    assert!(poster.post(|_ctx| Ok(())));
-    let completion = engine.ctx().completion(|_ctx, (): ()| Ok(()));
-    drop(engine);
-    assert!(!poster.post(|_ctx| Ok(())));
-    assert!(!completion.complete(()));
-}
-
-#[test]
 fn an_engine_dropped_with_work_pending_frees_every_value_that_the_work_keeps() {
     let rig = Rig::new();
     let ctx = rig.engine.ctx();
@@ -793,15 +596,11 @@ fn an_engine_dropped_with_work_pending_frees_every_value_that_the_work_keeps() {
            Promise.reject(new Error("pending report"));"#,
     );
     let kept = Persistent::save(&Object::new(ctx).unwrap().into_value());
-    ctx.queue_task(move |_ctx| {
+    ctx.completion(move |_ctx, (): ()| {
         let _kept = &kept;
         Ok(())
-    });
-    let kept = Persistent::save(&Object::new(ctx).unwrap().into_value());
-    ctx.queue_close(move |_ctx| {
-        let _kept = &kept;
-        Ok(())
-    });
+    })
+    .complete(());
     let kept = Persistent::save(&Object::new(ctx).unwrap().into_value());
     let _completion = ctx.completion(move |_ctx, (): ()| {
         let _kept = &kept;
@@ -818,32 +617,4 @@ fn unhandled_rejections_are_reported_in_the_order_of_node_when_an_earlier_one_is
     let rig = Rig::new();
     rig.run_script(r#"const a = Promise.reject("a"); Promise.reject("b"); Promise.reject("c"); a.catch(() => {});"#);
     assert_eq!(rig.events(), ["unhandled:b", "unhandled:c"]);
-}
-
-#[test]
-fn a_panic_caught_inside_a_macrotask_leaves_the_next_checkpoint_working() {
-    let rig = Rig::new();
-    let ctx = rig.engine.ctx();
-    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        ctx.macrotask(|| panic!("a broken native"));
-    }));
-    assert!(caught.is_err());
-    rig.run_script(r#"Promise.resolve().then(() => emit("job"));"#);
-    assert_eq!(rig.events(), ["job"]);
-}
-
-#[test]
-fn a_post_from_a_worker_that_then_drops_its_hold_still_runs() {
-    let rig = Rig::new();
-    let ctx = rig.engine.ctx();
-    let hold = ctx.hold();
-    let poster = ctx.poster();
-    thread::spawn(move || {
-        assert!(poster.post(|ctx| ctx.eval(r#"emit("posted")"#, "post.js").map(drop)));
-        drop(hold);
-    })
-    .join()
-    .unwrap();
-    assert_eq!(rig.engine.turn(), Turn::Done);
-    assert_eq!(rig.events(), ["posted"]);
 }

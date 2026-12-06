@@ -7,16 +7,12 @@ use crate::runtime::NativeGroup;
 /// The built-in modules of one crate, its native module, and the module that installs its globals.
 #[derive(Debug, Clone, Copy)]
 pub struct Extension {
-    /// The name that the `dependencies` of another extension give, such as `web`.
-    pub name: &'static str,
-    /// The extensions that a runtime must have first.
-    pub dependencies: &'static [&'static str],
     /// The modules that `kvik_build::build` baked.
     pub modules: BakedModules,
     /// The name of the native module, such as `kvik:internal/web/native`.
     pub native: &'static str,
-    /// The groups that put the functions of the native module on its object. A group reads its state from the app
-    /// data.
+    /// The groups that put the functions of the native module on its object, at its first import. A group reads its
+    /// state from the app data.
     pub groups: &'static [NativeGroup],
     /// The module that the install imports, which adds its globals.
     pub globals: Option<&'static str>,

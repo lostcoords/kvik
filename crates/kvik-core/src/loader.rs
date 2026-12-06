@@ -12,6 +12,7 @@ use url::Url;
 use crate::error::{ErrorClass, throw};
 use crate::native;
 use crate::program::{Program, normal};
+use crate::runtime::NativeGroup;
 use crate::strip::{Cache, StripError};
 
 /// The bytecode of the built-in modules of a host, which `kvik_build::bake` wrote.
@@ -39,8 +40,8 @@ impl BakedModules {
 enum Builtin {
     /// Bytecode of [`BakedModules`].
     Bytecode(&'static [u8]),
-    /// A native module.
-    Native,
+    /// A native module, which the groups fill at its load.
+    Native(&'static [NativeGroup]),
 }
 
 /// A module of a compiled program: its bytecode, and the path that its `import.meta` shows.
@@ -73,29 +74,23 @@ impl Modules {
             paths: HashMap::new(),
         };
         modules.insert_baked(baked);
-        modules.insert_native(native::GENERAL);
+        modules.insert_native(native::GENERAL, native::GENERAL_GROUPS);
         modules
     }
 
-    /// Add the native module `name`.
-    pub(crate) fn insert_native(&mut self, name: &'static str) {
-        self.insert(name, Builtin::Native);
+    /// Add the native module `name`, which `groups` fill.
+    pub(crate) fn insert_native(&mut self, name: &'static str, groups: &'static [NativeGroup]) {
+        self.insert(name, Builtin::Native(groups));
     }
 
     /// Take each file module from `program`.
-    pub(crate) fn insert_program(&mut self, program: &Program) {
-        let mut table = HashMap::new();
-        for (name, path, bytecode) in program.modules() {
-            self.paths.insert(path.clone(), name.clone());
-            table.insert(
-                name,
-                Compiled {
-                    bytecode: bytecode.to_vec(),
-                    path,
-                },
-            );
-        }
+    pub(crate) fn insert_program(&mut self, program: Program) {
         self.paths.extend(program.aliases());
+        let mut table = HashMap::new();
+        for (name, path, bytecode) in program.into_modules() {
+            self.paths.insert(path.clone(), name.clone());
+            table.insert(name, Compiled { bytecode, path });
+        }
         self.program = Some(table);
     }
 
@@ -223,7 +218,7 @@ impl Loader for ModuleLoader {
     fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>, Thrown> {
         let builtin = self.modules.borrow().table.get(name).copied();
         match builtin {
-            Some(Builtin::Native) => return native::exports(ctx, name).map(Source::Native),
+            Some(Builtin::Native(groups)) => return native::exports(ctx, groups).map(Source::Native),
             // SAFETY: `BakedModules::new` requires bytecode from `kvik_build::bake` of the same kvik-engine for a
             // target of the same byte order.
             #[expect(unsafe_code, reason = "the engine reads bytecode without checks")]
@@ -351,7 +346,7 @@ mod tests {
         // SAFETY: kvik-build of this build wrote the bytecode.
         #[expect(unsafe_code, reason = "the test gives the bytecode that it compiled")]
         let baked = unsafe { BakedModules::new(table) };
-        let engine = Engine::new(1 << 20).unwrap();
+        let engine = Engine::new(1 << 20);
         engine.set_loader(ModuleLoader {
             modules: Rc::new(RefCell::new(Modules::new(baked))),
             cache: Cache::new(folder),

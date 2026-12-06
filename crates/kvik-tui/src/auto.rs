@@ -108,7 +108,7 @@ pub(crate) fn start(ctx: Ctx<'_>, frames: &Rc<Frames>, opened: Opened) {
     let Ok(handle) = kvik_core::native::state(ctx) else {
         return;
     };
-    frames.open(Arc::clone(&opened.display), ctx.hold());
+    frames.set_display(Arc::clone(&opened.display));
     let (show, shown) = oneshot::channel();
     _ = show.send(());
     tokio::task::spawn_local(term::drive(
@@ -116,6 +116,7 @@ pub(crate) fn start(ctx: Ctx<'_>, frames: &Rc<Frames>, opened: Opened) {
         Rc::clone(frames),
         Arc::clone(&opened.display),
         shown,
+        Some(ctx.hold()),
     ));
     tokio::task::spawn_local(serve(
         Rc::clone(frames),
