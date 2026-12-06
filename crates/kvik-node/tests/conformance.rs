@@ -3,12 +3,11 @@
 
 #[tokio::test(flavor = "local")]
 async fn the_modules_give_what_node_gives() {
-    let runtime = kvik_core::Runtime::new_with(kvik_core::Options {
+    let runtime = kvik_core::Runtime::new(kvik_core::Options {
         cache: Some(kvik_core::testing::folder("kvik-node-conformance")),
         internal_imports: true,
         ..kvik_core::Options::default()
     })
-    .await
     .unwrap();
     kvik_web::install(&runtime).await.unwrap();
     kvik_node::install(&runtime).await.unwrap();

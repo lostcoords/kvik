@@ -37,12 +37,11 @@ pub fn folder(name: &str) -> PathBuf {
 /// # Panics
 ///
 /// Panics when the folder or the runtime cannot start.
-pub async fn runtime(name: &str) -> Runtime {
-    Runtime::new_with(Options {
+pub fn runtime(name: &str) -> Runtime {
+    Runtime::new(Options {
         cache: Some(folder(name)),
         ..Options::default()
     })
-    .await
     .unwrap()
 }
 
@@ -52,14 +51,13 @@ pub async fn runtime(name: &str) -> Runtime {
 /// # Panics
 ///
 /// Panics when the declaration has no names, or when the two lists differ.
-pub async fn assert_native_declaration(runtime: &Runtime, module: &'static str, declarations: &str) {
+pub fn assert_native_declaration(runtime: &Runtime, module: &'static str, declarations: &str) {
     let exported = runtime
-        .with(async move |ctx: rquickjs::Ctx<'_>| {
-            let mut names = crate::native::names(&ctx, module).unwrap();
+        .with(|ctx| {
+            let mut names = crate::error::caught(ctx, crate::native::names(ctx, module))?;
             names.sort_unstable();
             Ok(names)
         })
-        .await
         .unwrap();
     let declared = kvik_build::declared_names(declarations, module);
     assert_ne!(declared, Vec::<String>::new(), "{module} declares no names");
@@ -76,8 +74,19 @@ pub async fn run_module(runtime: &Runtime, name: &str, source: &str) -> String {
     let path = folder(&format!("{name}-module")).join("main.ts");
     std::fs::write(&path, source).unwrap();
     runtime.import(path.to_str().unwrap()).await.unwrap();
+    global(runtime, "result")
+}
+
+/// The text of `globalThis[name]`.
+///
+/// # Panics
+///
+/// Panics when the global is no string.
+pub fn global(runtime: &Runtime, name: &str) -> String {
     runtime
-        .with(async |ctx: rquickjs::Ctx<'_>| crate::error::caught(&ctx, ctx.eval::<String, _>("globalThis.result")))
-        .await
+        .with(|ctx| {
+            let value = crate::error::caught(ctx, ctx.globals().get::<kvik_engine::Value<'_>>(name))?;
+            crate::error::caught(ctx, kvik_engine::FromJs::from_js(&value))
+        })
         .unwrap()
 }

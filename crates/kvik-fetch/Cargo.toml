@@ -11,7 +11,6 @@ publish = false
 [dependencies]
 kvik-core.workspace = true
 kvik-http.workspace = true
-rquickjs = { workspace = true, features = ["classes", "futures", "macro"] }
 tokio = { workspace = true, features = ["macros"] }
 
 [dev-dependencies]

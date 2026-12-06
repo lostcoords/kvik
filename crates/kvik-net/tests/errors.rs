@@ -7,7 +7,7 @@ async fn a_failure_and_a_close_give_the_errors_of_deno() {
     let folder = std::path::PathBuf::from(format!("/tmp/kvik-net-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
     drop(std::os::unix::net::UnixListener::bind(folder.join("dead.sock")).unwrap());
-    let runtime = kvik_core::testing::runtime("kvik-net-errors").await;
+    let runtime = kvik_core::testing::runtime("kvik-net-errors");
     kvik_web::install(&runtime).await.unwrap();
     kvik_net::install(&runtime).await.unwrap();
 

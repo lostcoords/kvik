@@ -15,7 +15,6 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use kvik_core::{Error, Extension, Runtime};
-use rquickjs::Ctx;
 use tokio::sync::oneshot;
 
 pub use auto::restore;
@@ -82,14 +81,13 @@ pub async fn install(runtime: &Runtime, terminal: Terminal) -> Result<Tui, Error
     let frames = Rc::new(term::Frames::new(display.clone(), auto));
     runtime.set_app_data(Rc::clone(&frames));
     runtime.set_app_data(term::Handler::default());
+    let handle = runtime.handle();
+    runtime.set_app_data(handle.clone());
     runtime.install(&EXTENSION).await?;
     let Some(display) = display else {
         return Ok(Tui { show: None });
     };
     let (show, shown) = oneshot::channel();
-    runtime
-        .handle()
-        .post(async move |ctx: Ctx<'_>| term::drive(ctx, frames, display, shown).await)
-        .await?;
+    tokio::task::spawn_local(term::drive(handle, frames, display, shown));
     Ok(Tui { show: Some(show) })
 }

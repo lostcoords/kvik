@@ -112,6 +112,15 @@ impl<'js> Object<'js> {
         succeeded(status)
     }
 
+    /// The names of the own enumerable string properties, as `Object.keys` gives them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Thrown`] when a proxy throws, or when the engine is out of memory.
+    pub fn keys(&self) -> Result<Vec<String>> {
+        crate::module::own_names(self.ctx(), self)
+    }
+
     /// Define the property `key` as `value`: writable, enumerable, and configurable, past any setter.
     ///
     /// # Errors

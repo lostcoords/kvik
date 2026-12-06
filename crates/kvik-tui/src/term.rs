@@ -8,12 +8,11 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
+use kvik_core::engine::{Ctx, Function, Hold, Int32Array, IntoJs, Object, Persistent, Value};
 use kvik_term::{
     BACKGROUND_QUERY, Button, Code, Cursor, CursorShape, Direction, Event, Modifiers, MouseKind, Screen, Style,
     graphemes,
 };
-use rquickjs::function::Opt;
-use rquickjs::{Ctx, Function, Object, Persistent, Promise, TypedArray, Value};
 use tokio::sync::{Notify, oneshot};
 use tokio::time::Instant;
 
@@ -32,6 +31,9 @@ pub(crate) struct Frames {
     auto: bool,
     /// The automatic terminal closed, so the frame loop ends.
     closed: Cell<bool>,
+    /// Keeps the event loop alive while the automatic terminal is open, as Deno keeps a program with an open
+    /// terminal running.
+    hold: RefCell<Option<Hold>>,
     /// An open of the automatic terminal runs on a blocking thread.
     opening: Cell<bool>,
     /// The time of the earliest asked frame.
@@ -64,6 +66,7 @@ impl Frames {
             display: RefCell::new(display),
             auto,
             closed: Cell::new(false),
+            hold: RefCell::new(None),
             opening: Cell::new(false),
             deadline: Cell::new(None),
             last: Cell::new(None),
@@ -71,20 +74,23 @@ impl Frames {
         }
     }
 
-    fn display(&self, ctx: &Ctx<'_>) -> rquickjs::Result<Arc<Display>> {
+    fn display(&self, ctx: Ctx<'_>) -> kvik_core::engine::Result<Arc<Display>> {
         self.display
             .borrow()
             .clone()
             .ok_or_else(|| throw(ctx, ErrorClass::Error, "the runtime has no terminal display"))
     }
 
-    pub(crate) fn set_display(&self, display: Arc<Display>) {
+    /// Take `display`, and keep the event loop alive with `hold` until the close.
+    pub(crate) fn open(&self, display: Arc<Display>, hold: Hold) {
         *self.display.borrow_mut() = Some(display);
+        *self.hold.borrow_mut() = Some(hold);
     }
 
     /// Take the display and end the frame loop.
     pub(crate) fn close(&self) {
         self.display.borrow_mut().take();
+        self.hold.borrow_mut().take();
         self.closed.set(true);
         self.changed.notify_one();
     }
@@ -101,7 +107,10 @@ impl Frames {
 }
 
 /// Add the terminal functions to `object`, the export object of the native module.
-pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
+pub(crate) fn add<'js>(
+    ctx: Ctx<'js>,
+    object: &Object<'js>,
+) -> kvik_core::engine::Result<(), kvik_core::engine::Thrown> {
     let frames: Rc<Frames> = kvik_core::native::state(ctx)?;
     add_drawing(ctx, object, &frames)?;
     add_loop(ctx, object, &frames)?;
@@ -111,148 +120,136 @@ pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result
     image::add(ctx, object, &frames)
 }
 
-/// Add the functions that draw on the grid. Each needs the display.
-fn add_drawing<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> rquickjs::Result<()> {
-    let set = |name: &str, function: Function<'js>| object.set(name, function);
-
+fn add_drawing<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kvik_core::engine::Result<()> {
     let held = Rc::clone(frames);
-    set(
+    object.set(
         "termFill",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, x: f64, y: f64, width: f64, height: f64, style: Value<'js>| -> rquickjs::Result<_> {
-                let display = held.display(&ctx)?;
-                let style = style::read(&ctx, &style, display.truecolor)?;
-                if let (Some(x), Some(y), Some(width), Some(height)) = (cell(x), cell(y), cell(width), cell(height)) {
-                    display.frame().screen.fill(x, y, width, height, style);
-                }
-                Ok(())
-            },
-        )?,
+        Function::new(ctx, "termFill", 5, move |ctx, args| {
+            let display = held.display(ctx)?;
+            let style = style::read(ctx, &args.value(4), display.truecolor)?;
+            if let (Some(x), Some(y), Some(width), Some(height)) = (
+                cell(args.get(0)?),
+                cell(args.get(1)?),
+                cell(args.get(2)?),
+                cell(args.get(3)?),
+            ) {
+                display.frame().screen.fill(x, y, width, height, style);
+            }
+            Ok(ctx.undefined())
+        })?,
     )?;
-
     let held = Rc::clone(frames);
-    set(
+    object.set(
         "termText",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>,
-                  x: f64,
-                  y: f64,
-                  text: String,
-                  style: Value<'js>,
-                  left: f64,
-                  right: f64|
-                  -> rquickjs::Result<_> {
-                let display = held.display(&ctx)?;
-                let style = style::read(&ctx, &style, display.truecolor)?;
-                Ok(write_text(&mut display.frame().screen, x, y, &text, style, left, right))
-            },
-        )?,
+        Function::new(ctx, "termText", 6, move |ctx, args| {
+            let display = held.display(ctx)?;
+            let style = style::read(ctx, &args.value(3), display.truecolor)?;
+            let text = args.get::<String>(2)?;
+            write_text(
+                &mut display.frame().screen,
+                args.get(0)?,
+                args.get(1)?,
+                &text,
+                style,
+                args.get(4)?,
+                args.get(5)?,
+            )
+            .into_js(ctx)
+        })?,
     )?;
-
     let held = Rc::clone(frames);
-    set(
+    object.set(
         "termCursor",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, cursor: Opt<Value<'js>>| -> rquickjs::Result<_> {
-                let cursor = cursor_of(cursor.0)?;
-                held.display(&ctx)?.frame().screen.set_cursor(cursor);
-                Ok(())
-            },
-        )?,
+        Function::new(ctx, "termCursor", 1, move |ctx, args| {
+            let cursor = cursor_of(Some(args.value(0)))?;
+            held.display(ctx)?.frame().screen.set_cursor(cursor);
+            Ok(ctx.undefined())
+        })?,
     )?;
-
     let held = Rc::clone(frames);
-    set(
+    object.set(
         "termTitle",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, title: Option<String>| -> rquickjs::Result<_> {
-                held.display(&ctx)?.frame().screen.set_title(title.as_deref());
-                Ok(())
-            },
-        )?,
+        Function::new(ctx, "termTitle", 1, move |ctx, args| {
+            let title = args.get::<Option<String>>(0)?;
+            held.display(ctx)?.frame().screen.set_title(title.as_deref());
+            Ok(ctx.undefined())
+        })?,
     )?;
-
     let held = Rc::clone(frames);
-    set(
+    object.set(
         "termCopy",
-        Function::new(ctx.clone(), move |ctx: Ctx<'js>, text: String| -> rquickjs::Result<_> {
-            let display = held.display(&ctx)?;
+        Function::new(ctx, "termCopy", 1, move |ctx, args| {
+            let display = held.display(ctx)?;
+            let text = args.get::<String>(0)?;
             display.write(&kvik_term::clipboard_copy(&text, display.tmux));
-            Ok(())
+            Ok(ctx.undefined())
         })?,
     )
 }
 
-/// Add `termOpen`, the open of an automatic terminal on a blocking thread.
-fn add_open<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> rquickjs::Result<()> {
+fn add_open<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kvik_core::engine::Result<()> {
     let held = Rc::clone(frames);
     object.set(
         "termOpen",
-        Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<Promise<'js>> {
+        Function::new(ctx, "termOpen", 0, move |ctx, _args| {
             if !held.auto {
-                held.display(&ctx)?;
-                return Promise::wrap_future(&ctx, async { Ok::<(), rquickjs::Error>(()) });
+                held.display(ctx)?;
+                return Ok(
+                    kvik_core::native::spawn_promise(ctx, async {}, |ctx, ()| Ok(ctx.undefined()))?.into_value(),
+                );
             }
             if held.display.borrow().is_some() || held.opening.replace(true) {
-                return Err(throw(&ctx, ErrorClass::Error, "the terminal is open already"));
+                return Err(throw(ctx, ErrorClass::Error, "the terminal is open already"));
             }
             let frames = Rc::clone(&held);
-            Promise::wrap_future(&ctx, {
-                let ctx = ctx.clone();
+            Ok(kvik_core::native::spawn_promise(
+                ctx,
                 async move {
-                    let opened = tokio::task::spawn_blocking(crate::auto::open_device)
+                    tokio::task::spawn_blocking(crate::auto::open_device)
                         .await
                         .map_err(io::Error::other)
-                        .flatten();
+                        .flatten()
+                },
+                move |ctx, result| {
                     frames.opening.set(false);
-                    let opened = opened.map_err(|error| {
-                        throw(&ctx, ErrorClass::Error, &format!("the terminal did not open: {error}"))
+                    let opened = result.map_err(|error| {
+                        throw(ctx, ErrorClass::Error, &format!("the terminal did not open: {error}"))
                     })?;
-                    crate::auto::start(&ctx, &frames, opened);
-                    Ok::<(), rquickjs::Error>(())
-                }
-            })
+                    crate::auto::start(ctx, &frames, opened);
+                    Ok(ctx.undefined())
+                },
+            )?
+            .into_value())
         })?,
-    )?;
-    Ok(())
+    )
 }
 
-/// Add the functions of the frame loop: the run, the frame asks, quit, suspend, and the state of the display. Each needs the display.
-fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> rquickjs::Result<()> {
-    let set = |name: &str, function: Function<'js>| object.set(name, function);
-
+fn add_loop<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kvik_core::engine::Result<()> {
     let held = Rc::clone(frames);
-    set(
+    object.set(
         "termRun",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, event: Function<'js>, draw: Function<'js>| -> rquickjs::Result<_> {
-                let handler = kvik_core::native::state::<Handler>(&ctx)?;
-                held.display(&ctx)?;
-                if handler.is_set() {
-                    return Err(throw(&ctx, ErrorClass::Error, "the terminal is open already"));
-                }
-                *handler.0.borrow_mut() = Some(Functions {
-                    event: Persistent::save(&ctx, event),
-                    draw: Persistent::save(&ctx, draw),
-                });
-                held.changed.notify_one();
-                Ok(())
-            },
-        )?,
-    )?;
-
-    let held = Rc::clone(frames);
-    set(
-        "termRequestFrame",
-        Function::new(ctx.clone(), move |ctx: Ctx<'js>, delay: f64| -> rquickjs::Result<_> {
-            if !held.auto {
-                held.display(&ctx)?;
+        Function::new(ctx, "termRun", 2, move |ctx, args| {
+            let handler = kvik_core::native::state::<Handler>(ctx)?;
+            held.display(ctx)?;
+            if handler.is_set() {
+                return Err(throw(ctx, ErrorClass::Error, "the terminal is open already"));
             }
+            *handler.0.borrow_mut() = Some(Functions {
+                event: Persistent::save(&args.get::<Function<'_>>(0)?),
+                draw: Persistent::save(&args.get::<Function<'_>>(1)?),
+            });
+            held.changed.notify_one();
+            Ok(ctx.undefined())
+        })?,
+    )?;
+    let held = Rc::clone(frames);
+    object.set(
+        "termRequestFrame",
+        Function::new(ctx, "termRequestFrame", 1, move |ctx, args| {
+            if !held.auto {
+                held.display(ctx)?;
+            }
+            let delay = args.get::<f64>(0)?;
             let delay = if delay.is_finite() && delay > 0.0 {
                 delay / 1000.0
             } else {
@@ -262,71 +259,60 @@ fn add_loop<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> r
             held.deadline
                 .set(Some(held.deadline.get().map_or(due, |deadline| deadline.min(due))));
             held.changed.notify_one();
-            Ok(())
+            Ok(ctx.undefined())
         })?,
     )?;
-
     let held = Rc::clone(frames);
-    set(
+    object.set(
         "termQuit",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, text: Option<String>| -> rquickjs::Result<_> {
-                held.display(&ctx)?.ask(DisplayRequest::Quit(text));
-                Ok(())
-            },
-        )?,
+        Function::new(ctx, "termQuit", 1, move |ctx, args| {
+            held.display(ctx)?.ask(DisplayRequest::Quit(args.get(0)?));
+            Ok(ctx.undefined())
+        })?,
     )?;
-
     let held = Rc::clone(frames);
-    set(
+    object.set(
         "termSuspend",
-        Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<_> {
-            held.display(&ctx)?.ask(DisplayRequest::Suspend);
-            Ok(())
+        Function::new(ctx, "termSuspend", 0, move |ctx, _args| {
+            held.display(ctx)?.ask(DisplayRequest::Suspend);
+            Ok(ctx.undefined())
         })?,
     )?;
-
     let held = Rc::clone(frames);
-    set(
+    object.set(
         "termSize",
-        Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<_> {
-            let size = held.display(&ctx)?.frame().screen.size();
-            Ok(vec![size.columns, size.rows])
+        Function::new(ctx, "termSize", 0, move |ctx, _args| {
+            let size = held.display(ctx)?.frame().screen.size();
+            vec![u32::from(size.columns), u32::from(size.rows)].into_js(ctx)
         })?,
     )?;
-
     let held = Rc::clone(frames);
-    set(
+    object.set(
         "termBackground",
-        Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<_> {
-            Ok(scheme_name(held.display(&ctx)?.frame().scheme))
+        Function::new(ctx, "termBackground", 0, move |ctx, _args| {
+            scheme_name(held.display(ctx)?.frame().scheme).into_js(ctx)
         })?,
     )?;
-
     let held = Rc::clone(frames);
-    set(
+    object.set(
         "termTruecolor",
-        Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<_> {
-            Ok(held.display(&ctx)?.truecolor)
+        Function::new(ctx, "termTruecolor", 0, move |ctx, _args| {
+            held.display(ctx)?.truecolor.into_js(ctx)
         })?,
     )
 }
 
-/// Add the text functions. They need no display.
-fn add_text<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
-    let set = |name: &str, function: Function<'js>| object.set(name, function);
-
-    set(
+fn add_text<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> kvik_core::engine::Result<()> {
+    object.set(
         "termMeasure",
-        Function::new(ctx.clone(), |text: String| {
-            small(graphemes(&text).map(|(_, cells)| cells).sum())
+        Function::new(ctx, "termMeasure", 1, |ctx, args| {
+            small(graphemes(&args.get::<String>(0)?).map(|(_, cells)| cells).sum()).into_js(ctx)
         })?,
     )?;
-
-    set(
+    object.set(
         "termGraphemes",
-        Function::new(ctx.clone(), |ctx: Ctx<'js>, text: String| -> rquickjs::Result<_> {
+        Function::new(ctx, "termGraphemes", 1, |ctx, args| {
+            let text = args.get::<String>(0)?;
             let mut triples = Vec::new();
             let mut offset = 0;
             for (grapheme, cells) in graphemes(&text) {
@@ -334,45 +320,49 @@ fn add_text<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
                 triples.extend([offset, length, small(cells)]);
                 offset += length;
             }
-            TypedArray::<i32>::new(ctx, triples)
+            Ok(Int32Array::copy_from(ctx, &triples)?.into_value())
         })?,
     )?;
-
-    set(
+    object.set(
         "termFit",
-        Function::new(ctx.clone(), |text: String, cells: f64| {
-            fit(&text, whole(cells).unwrap_or(0))
+        Function::new(ctx, "termFit", 2, |ctx, args| {
+            fit(&args.get::<String>(0)?, whole(args.get(1)?).unwrap_or(0)).into_js(ctx)
         })?,
     )?;
-
-    set(
+    object.set(
         "termWrap",
-        Function::new(
-            ctx.clone(),
-            |ctx: Ctx<'js>, text: String, width: f64, head: f64| -> rquickjs::Result<_> {
-                TypedArray::<i32>::new(
-                    ctx,
-                    wrap(&text, whole(width).filter(|&width| width > 0), whole(head).unwrap_or(0)),
-                )
-            },
-        )?,
+        Function::new(ctx, "termWrap", 3, |ctx, args| {
+            Ok(Int32Array::copy_from(
+                ctx,
+                &wrap(
+                    &args.get::<String>(0)?,
+                    whole(args.get(1)?).filter(|&width| width > 0),
+                    whole(args.get(2)?).unwrap_or(0),
+                ),
+            )?
+            .into_value())
+        })?,
     )
 }
 
 /// Run the frame loop of `frames` on `display` once `shown` fires: take each waiting input, give its
 /// events to the handler, then draw one frame. An asked frame comes at its deadline, and no sooner than one interval
 /// after the last frame. When the runtime ends before the show, the loop ends at once.
-pub(crate) async fn drive(ctx: Ctx<'_>, frames: Rc<Frames>, display: Arc<Display>, shown: oneshot::Receiver<()>) {
-    let Ok(reporter) = kvik_core::native::state::<Reporter>(&ctx) else {
-        return;
-    };
+pub(crate) async fn drive(
+    handle: kvik_core::Handle,
+    frames: Rc<Frames>,
+    display: Arc<Display>,
+    shown: oneshot::Receiver<()>,
+) {
     if shown.await.is_err() {
         return;
     }
     let mut started = false;
     let mut input_time = Duration::ZERO;
     loop {
-        let running = kvik_core::native::state::<Handler>(&ctx).is_ok_and(|handler| handler.is_set());
+        let running = handle
+            .with(|ctx| Ok(kvik_core::native::state::<Handler>(ctx).is_ok_and(|handler| handler.is_set())))
+            .unwrap_or(false);
         let due = if running { frames.due() } else { None };
         tokio::select! {
             () = display.arrived.notified() => {}
@@ -382,31 +372,40 @@ pub(crate) async fn drive(ctx: Ctx<'_>, frames: Rc<Frames>, display: Arc<Display
         if frames.closed.get() {
             return;
         }
-        let Some((event, draw)) = restore(&ctx) else {
-            continue;
-        };
-        let mut redraw = !std::mem::replace(&mut started, true);
-        let inputs = display.take_inputs();
-        redraw |= inputs
-            .iter()
-            .any(|input| !matches!(input, DisplayInput::Event(Event::Mouse(mouse)) if mouse.kind == MouseKind::Motion));
-        let handled = std::time::Instant::now();
-        for input in inputs {
-            if let Some(value) = event_object(&ctx, &display, input) {
-                dispatch(&ctx, &event, value, &reporter);
-            }
-        }
-        input_time += handled.elapsed();
         let now = Instant::now();
-        redraw |= frames.due().is_some_and(|due| due <= now);
-        if redraw {
-            if frames.deadline.get().is_some_and(|deadline| deadline <= now) {
-                frames.deadline.set(None);
+        let result = handle.with(|ctx| {
+            let Some((event, draw)) = restore(ctx) else {
+                return Ok(());
+            };
+            let mut redraw = !std::mem::replace(&mut started, true);
+            let inputs = display.take_inputs();
+            redraw |= inputs.iter().any(
+                |input| !matches!(input, DisplayInput::Event(Event::Mouse(mouse)) if mouse.kind == MouseKind::Motion),
+            );
+            let handled = std::time::Instant::now();
+            let Some(reporter) = kvik_core::native::state::<Reporter>(ctx).ok() else {
+                return Ok(());
+            };
+            for input in inputs {
+                if let Some(value) = event_object(ctx, &display, input) {
+                    dispatch(ctx, &event, value, &reporter);
+                }
             }
-            frames.last.set(Some(now));
-            if paint(&ctx, &display, &draw, &reporter, input_time) {
-                input_time = Duration::ZERO;
+            input_time += handled.elapsed();
+            redraw |= frames.due().is_some_and(|due| due <= now);
+            if redraw {
+                if frames.deadline.get().is_some_and(|deadline| deadline <= now) {
+                    frames.deadline.set(None);
+                }
+                frames.last.set(Some(now));
+                if paint(ctx, &display, &draw, &reporter, input_time) {
+                    input_time = Duration::ZERO;
+                }
             }
+            Ok(())
+        });
+        if result.is_err() {
+            return;
         }
     }
 }
@@ -418,31 +417,42 @@ async fn sleep_until(due: Option<Instant>) {
     }
 }
 
-fn restore<'js>(ctx: &Ctx<'js>) -> Option<(Function<'js>, Function<'js>)> {
+fn restore(ctx: Ctx<'_>) -> Option<(Function<'_>, Function<'_>)> {
     let handler = kvik_core::native::state::<Handler>(ctx).ok()?;
     let functions = handler.0.borrow();
     let functions = functions.as_ref()?;
     Some((
-        functions.event.clone().restore(ctx).ok()?,
-        functions.draw.clone().restore(ctx).ok()?,
+        functions.event.clone().restore(ctx),
+        functions.draw.clone().restore(ctx),
     ))
 }
 
 /// Call `event` with `value`, then run the promise reactions.
-fn dispatch<'js>(ctx: &Ctx<'js>, event: &Function<'js>, value: rquickjs::Result<Object<'js>>, reporter: &Reporter) {
-    let called = value.and_then(|value| event.call::<_, ()>((value,)));
-    reporter.finish_callback(ctx, caught(ctx, called));
+fn dispatch<'js>(
+    ctx: Ctx<'js>,
+    event: &Function<'js>,
+    value: kvik_core::engine::Result<Object<'js>>,
+    reporter: &Reporter,
+) {
+    let called = value.and_then(|value| event.call(&[value.into()]).map(drop));
+    report(ctx, reporter, caught(ctx, called));
+}
+
+fn report(_ctx: Ctx<'_>, reporter: &Reporter, result: Result<(), kvik_core::Error>) {
+    if let Err(kvik_core::Error::Script(error)) = result {
+        reporter.fault(error);
+    }
 }
 
 /// Clear the grid, call `draw`, and give the changed cells to the writer, unless the writer still writes the frame
 /// before: then the frame waits for the redraw at the end of the write. Gives whether it drew.
-fn paint<'js>(ctx: &Ctx<'js>, display: &Display, draw: &Function<'js>, reporter: &Reporter, input: Duration) -> bool {
+fn paint<'js>(ctx: Ctx<'js>, display: &Display, draw: &Function<'js>, reporter: &Reporter, input: Duration) -> bool {
     if !display.start_frame() {
         return false;
     }
     let drawn = std::time::Instant::now();
     display.frame().screen.clear();
-    reporter.finish_callback(ctx, caught(ctx, draw.call::<_, ()>(())));
+    report(ctx, reporter, caught(ctx, draw.call(&[]).map(drop)));
     let rendered = std::time::Instant::now();
     let bytes = display.render(&mut display.frame());
     display.report_frame(FrameTiming {
@@ -455,7 +465,11 @@ fn paint<'js>(ctx: &Ctx<'js>, display: &Display, draw: &Function<'js>, reporter:
 }
 
 /// The JavaScript event of `input`, or `None` for an input that gives none, such as an unchanged background.
-fn event_object<'js>(ctx: &Ctx<'js>, display: &Display, input: DisplayInput) -> Option<rquickjs::Result<Object<'js>>> {
+fn event_object<'js>(
+    ctx: Ctx<'js>,
+    display: &Display,
+    input: DisplayInput,
+) -> Option<kvik_core::engine::Result<Object<'js>>> {
     let value = match input {
         DisplayInput::Event(Event::Resize(window)) => {
             let size = window.cells;
@@ -464,8 +478,8 @@ fn event_object<'js>(ctx: &Ctx<'js>, display: &Display, input: DisplayInput) -> 
             frame.cell_pixels = window.cell_pixels;
             drop(frame);
             kind(ctx, "resize").and_then(|object| {
-                object.set("w", size.columns)?;
-                object.set("h", size.rows)?;
+                object.set("w", u32::from(size.columns))?;
+                object.set("h", u32::from(size.rows))?;
                 Ok(object)
             })
         }
@@ -498,15 +512,15 @@ fn event_object<'js>(ctx: &Ctx<'js>, display: &Display, input: DisplayInput) -> 
     Some(value)
 }
 
-fn kind<'js>(ctx: &Ctx<'js>, name: &str) -> rquickjs::Result<Object<'js>> {
-    let object = Object::new(ctx.clone())?;
+fn kind<'js>(ctx: Ctx<'js>, name: &str) -> kvik_core::engine::Result<Object<'js>> {
+    let object = Object::new(ctx)?;
     object.set("type", name)?;
     Ok(object)
 }
 
 /// The key event of `Terminal` for `key`, with the names and the fields of the web: `key` is the web name of the key, or
 /// the text that it types, else its character.
-fn web_key<'js>(ctx: &Ctx<'js>, key: &kvik_term::Key) -> rquickjs::Result<Object<'js>> {
+fn web_key<'js>(ctx: Ctx<'js>, key: &kvik_term::Key) -> kvik_core::engine::Result<Object<'js>> {
     let object = kind(ctx, "key")?;
     let name = match key.code {
         Code::Char(character) if key.text.is_empty() => character.to_string(),
@@ -531,7 +545,7 @@ fn web_key<'js>(ctx: &Ctx<'js>, key: &kvik_term::Key) -> rquickjs::Result<Object
 
 /// The mouse event of `Terminal` for `mouse`, with the names and the fields of the web: `type` is `mousedown`,
 /// `mouseup`, `mousemove`, or `wheel`, `button` is the number of the button, and `buttons` holds the bit of a held one.
-fn web_mouse<'js>(ctx: &Ctx<'js>, mouse: kvik_term::Mouse) -> rquickjs::Result<Object<'js>> {
+fn web_mouse(ctx: Ctx<'_>, mouse: kvik_term::Mouse) -> kvik_core::engine::Result<Object<'_>> {
     let (kind_name, button, held, delta) = match mouse.kind {
         MouseKind::Press(button) => ("mousedown", Some(button), Some(button), (0, 0)),
         MouseKind::Release(button) => ("mouseup", Some(button), None, (0, 0)),
@@ -543,8 +557,8 @@ fn web_mouse<'js>(ctx: &Ctx<'js>, mouse: kvik_term::Mouse) -> rquickjs::Result<O
         MouseKind::Scroll(Direction::Right) => ("wheel", None, None, (1, 0)),
     };
     let object = kind(ctx, kind_name)?;
-    object.set("column", mouse.column)?;
-    object.set("row", mouse.row)?;
+    object.set("column", u32::from(mouse.column))?;
+    object.set("row", u32::from(mouse.row))?;
     object.set("button", button.map_or(0, web_button))?;
     object.set("buttons", held.map_or(0, web_buttons))?;
     object.set("deltaX", delta.0)?;
@@ -636,18 +650,20 @@ pub(super) fn units(text: &str) -> i32 {
 
 /// The cursor of `{ column, row, shape? }`. `undefined`, a value that is no object, or a cell outside the grid range
 /// gives `None`. A missing or unknown shape keeps the shape of the terminal.
-fn cursor_of(value: Option<Value<'_>>) -> rquickjs::Result<Option<Cursor>> {
-    let Some(object) = value.and_then(Value::into_object) else {
+fn cursor_of(value: Option<Value<'_>>) -> kvik_core::engine::Result<Option<Cursor>> {
+    let Some(object) = value.and_then(Object::from_value) else {
         return Ok(None);
     };
-    let shape = match object.get::<_, Value>("shape")?.into_string() {
-        Some(shape) => match shape.to_string()?.as_str() {
-            "block" => CursorShape::Block,
-            "underline" => CursorShape::Underline,
-            "bar" => CursorShape::Bar,
-            _ => CursorShape::Default,
-        },
-        None => CursorShape::Default,
+    let shape = match object.get::<Value>("shape")? {
+        value if value.type_of() == kvik_core::engine::Type::String => {
+            match kvik_core::engine::Str::of(&value)?.to_string_lossy().as_ref() {
+                "block" => CursorShape::Block,
+                "underline" => CursorShape::Underline,
+                "bar" => CursorShape::Bar,
+                _ => CursorShape::Default,
+            }
+        }
+        _ => CursorShape::Default,
     };
     Ok(match (cell(object.get("column")?), cell(object.get("row")?)) {
         (Some(column), Some(row)) => Some(Cursor { column, row, shape }),

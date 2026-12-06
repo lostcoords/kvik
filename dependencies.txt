@@ -12,7 +12,6 @@ oxc_ast
 oxc_ast_visit
 oxc_parser
 oxc_span
-rquickjs
 rustix
 rustls
 rustls-native-certs

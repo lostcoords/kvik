@@ -2,5 +2,4 @@ doc-valid-idents = ["OpenAI", "OpenCode", "OpenRouter", "DeepSeek", "MiniMax", "
 allow-unwrap-in-tests = true
 allow-expect-in-tests = true
 allow-panic-in-tests = true
-# External: rquickjs names its context `Ctx`, so `ctx` is no abbreviation here.
 disallowed-names = ["..", "buf", "cb", "cfg", "dst", "err", "idx", "msg", "opts", "req", "res", "resp", "src", "tmp", "val"]

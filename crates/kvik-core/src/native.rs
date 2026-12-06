@@ -1,45 +1,90 @@
 //! The native modules: Rust functions for the built-in modules. `kvik:internal/native` holds the general natives, and a
-//! host adds its own module with [`crate::Runtime::install`]. A native reads its state from the app data
-//! when its group starts.
+//! host adds its own module with [`crate::Runtime::install`]. A native reads its state from the app data at each call.
+//!
+//! A native that waits for the system, such as a read of a file, gives a promise: [`spawn_promise`] runs a future on
+//! the local task set of the runtime, and settles the promise with its output as a macrotask of the event loop. The
+//! future holds no JavaScript value: `settle` turns its output into one on the engine thread.
 
 mod console;
 
-use std::any::{Any, TypeId};
 use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 
-use rquickjs::module::{Declarations, Exports, ModuleDef};
-use rquickjs::{Ctx, Function, IntoJs, Object};
-
+use kvik_engine::{Ctx, FromJs, Function, IntoJs, Object, Persistent, Promise, Thrown, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::error::{ErrorClass, throw};
 use crate::runtime::NativeGroup;
 
 /// Throw `record`, the value that the promise of a native rejects with.
-pub fn reject<'js>(ctx: &Ctx<'js>, record: impl IntoJs<'js>) -> rquickjs::Error {
+pub fn reject<'js>(ctx: Ctx<'js>, record: impl IntoJs<'js>) -> Thrown {
     match record.into_js(ctx) {
         Ok(value) => ctx.throw(value),
-        Err(error) => error,
+        Err(thrown) => thrown,
     }
 }
 
 /// Throw the record `{ cancelled: true }`, which the promise of a native rejects with after a call of `cancel`.
-pub fn cancelled(ctx: &Ctx<'_>) -> rquickjs::Error {
-    #[derive(IntoJs)]
-    struct Cancelled {
-        cancelled: bool,
+pub fn cancelled(ctx: Ctx<'_>) -> Thrown {
+    let record = Object::new(ctx).and_then(|record| {
+        record.set("cancelled", true)?;
+        Ok(record)
+    });
+    match record {
+        Ok(record) => reject(ctx, record),
+        Err(thrown) => thrown,
     }
-    reject(ctx, Cancelled { cancelled: true })
+}
+
+/// The token that the runtime cancels when it stops: each future of [`spawn_promise`] ends with it.
+#[derive(Debug, Default)]
+pub(crate) struct Stopping(pub(crate) CancellationToken);
+
+/// Run `future` on the local task set of the runtime, and give the promise of its output: `settle` turns the output
+/// into the value of the promise, as a macrotask of the event loop. An `Err` of `settle` rejects the promise with the
+/// exception, such as the record of [`reject`]. The loop stays alive until the future ends. A runtime that stops drops
+/// the future at its next await.
+///
+/// # Errors
+///
+/// Returns [`Thrown`] when the engine is out of memory.
+///
+/// # Panics
+///
+/// Panics outside a [`tokio::task::LocalSet`] or a local runtime.
+pub fn spawn_promise<'js, T, F, S>(ctx: Ctx<'js>, future: F, settle: S) -> Result<Promise<'js>, Thrown>
+where
+    F: Future<Output = T> + 'static,
+    T: Send + 'static,
+    S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
+{
+    let (promise, resolvers) = Promise::new(ctx)?;
+    let (resolve, reject) = resolvers.into_functions();
+    let (resolve, reject) = (Persistent::save(&resolve), Persistent::save(&reject));
+    let completion = ctx.completion(move |ctx, output| match settle(ctx, output) {
+        Ok(value) => resolve.restore(ctx).call(&[value]).map(drop),
+        Err(Thrown { .. }) => reject.restore(ctx).call(&[ctx.catch()]).map(drop),
+    });
+    let stopping = ctx
+        .userdata::<Stopping>()
+        .map_or_else(CancellationToken::new, |stopping| stopping.0.clone());
+    tokio::task::spawn_local(async move {
+        tokio::select! {
+            output = future => {
+                completion.complete(output);
+            }
+            () = stopping.cancelled() => {}
+        }
+    });
+    Ok(promise)
 }
 
 /// A started operation: the promise of its value, and the function that stops it. Rust gives one to JavaScript for a
 /// native, and JavaScript gives one to Rust for work that the host starts in JavaScript.
-#[derive(rquickjs::IntoJs, rquickjs::FromJs)]
+#[derive(Clone)]
 pub struct Operation<'js> {
     /// Settles with the value of the operation.
-    pub promise: rquickjs::Promise<'js>,
+    pub promise: Promise<'js>,
     /// Stops the operation.
     pub cancel: Function<'js>,
 }
@@ -51,20 +96,44 @@ impl std::fmt::Debug for Operation<'_> {
 }
 
 impl<'js> Operation<'js> {
-    /// Start the future that `run` makes with a new token. A call of `cancel` cancels the token.
+    /// Start the future that `run` makes with a new token, as [`spawn_promise`] does. A call of `cancel` cancels the
+    /// token, and the future decides how it ends.
     ///
     /// # Errors
     ///
-    /// Returns an error when the engine cannot make the promise or the cancel function.
-    pub fn start<F, R>(ctx: &Ctx<'js>, run: impl FnOnce(Ctx<'js>, CancellationToken) -> F) -> rquickjs::Result<Self>
+    /// Returns [`Thrown`] when the engine cannot make the promise or the cancel function.
+    pub fn start<T, F, S>(ctx: Ctx<'js>, run: impl FnOnce(CancellationToken) -> F, settle: S) -> Result<Self, Thrown>
     where
-        F: Future<Output = rquickjs::Result<R>> + 'js,
-        R: IntoJs<'js>,
+        F: Future<Output = T> + 'static,
+        T: Send + 'static,
+        S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
     {
         let token = CancellationToken::new();
-        let promise = rquickjs::Promise::wrap_future(ctx, run(ctx.clone(), token.clone()))?;
-        let cancel = Function::new(ctx.clone(), move || token.cancel())?;
+        let promise = spawn_promise(ctx, run(token.clone()), settle)?;
+        let cancel = Function::new(ctx, "cancel", 0, move |ctx, _args| {
+            token.cancel();
+            Ok(ctx.undefined())
+        })?;
         Ok(Self { promise, cancel })
+    }
+}
+
+impl<'js> IntoJs<'js> for Operation<'js> {
+    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
+        let object = Object::new(ctx)?;
+        object.set("promise", self.promise)?;
+        object.set("cancel", self.cancel)?;
+        Ok(object.into_value())
+    }
+}
+
+impl<'js> FromJs<'js> for Operation<'js> {
+    fn from_js(value: &Value<'js>) -> Result<Self, Thrown> {
+        let object = Object::from_js(value)?;
+        Ok(Self {
+            promise: object.get("promise")?,
+            cancel: object.get("cancel")?,
+        })
     }
 }
 
@@ -75,37 +144,13 @@ pub const GENERAL: &str = "kvik:internal/native";
 pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[console::add];
 
 /// The export object of each native module, by the name of the module.
-pub(crate) type NativeExports<'js> = RefCell<HashMap<String, Object<'js>>>;
-
-/// The module definition of each native module. Its exports are the functions of the object that [`install`] built
-/// for its name.
-pub(crate) struct Native;
-
-impl ModuleDef for Native {
-    fn declare(declarations: &Declarations<'_>) -> rquickjs::Result<()> {
-        let module = declarations.module();
-        let name: String = module.name()?;
-        for function in names(module.ctx(), &name)? {
-            declarations.declare(function)?;
-        }
-        Ok(())
-    }
-
-    fn evaluate<'js>(ctx: &Ctx<'js>, exports: &Exports<'js>) -> rquickjs::Result<()> {
-        let name: String = exports.module().name()?;
-        let object = exports_object(ctx, &name)?;
-        for function in names(ctx, &name)? {
-            let value = object.get::<_, Function<'js>>(function.as_str())?;
-            exports.export(function, value)?;
-        }
-        Ok(())
-    }
-}
+#[derive(Debug, Default)]
+pub(crate) struct NativeExports(RefCell<HashMap<String, Persistent<Object<'static>>>>);
 
 /// The export object that [`install`] built for the native module `module`.
-fn exports_object<'js>(ctx: &Ctx<'js>, module: &str) -> rquickjs::Result<Object<'js>> {
-    ctx.userdata::<NativeExports<'js>>()
-        .and_then(|exports| exports.borrow().get(module).cloned())
+pub(crate) fn exports<'js>(ctx: Ctx<'js>, module: &str) -> Result<Object<'js>, Thrown> {
+    ctx.userdata::<NativeExports>()
+        .and_then(|exports| exports.0.borrow().get(module).map(|object| object.restore(ctx)))
         .ok_or_else(|| {
             throw(
                 ctx,
@@ -115,67 +160,25 @@ fn exports_object<'js>(ctx: &Ctx<'js>, module: &str) -> rquickjs::Result<Object<
         })
 }
 
-/// The names of the functions of the native module `module`.
+/// The names of the exports of the native module `module`.
 ///
 /// # Errors
 ///
-/// Returns an error when no native module has the name `module`.
-pub fn names(ctx: &Ctx<'_>, module: &str) -> rquickjs::Result<Vec<String>> {
-    exports_object(ctx, module)?.keys::<String>().collect()
+/// Returns [`Thrown`] when no native module has the name `module`.
+pub fn names(ctx: Ctx<'_>, module: &str) -> Result<Vec<String>, Thrown> {
+    exports(ctx, module)?.keys()
 }
 
-/// The app data of a runtime: one value of each type, which the host and the natives share. A native reads it with its context.
-#[derive(Default)]
-pub(crate) struct AppData(RefCell<HashMap<TypeId, Box<dyn Any>>>);
-
-impl AppData {
-    /// Store `value`. A later value of the same type replaces it.
-    pub(crate) fn set<T: 'static>(&self, value: T) {
-        self.0.borrow_mut().insert(TypeId::of::<T>(), Box::new(value));
-    }
-
-    /// Drop each value.
-    pub(crate) fn clear(&self) {
-        let values = std::mem::take(&mut *self.0.borrow_mut());
-        drop(values);
-    }
-
-    /// A copy of the value of type `T`, or `None` when the store has none.
-    pub(crate) fn get<T: Clone + 'static>(&self) -> Option<T> {
-        self.0
-            .borrow()
-            .get(&TypeId::of::<T>())
-            .and_then(|value| value.downcast_ref::<T>())
-            .cloned()
-    }
-}
-
-/// The app data in the userdata of the context.
-pub(crate) struct ContextAppData(pub(crate) Rc<AppData>);
-
-#[expect(
-    unsafe_code,
-    reason = "context user data needs a lifetime, and the app data has none"
-)]
-// SAFETY: the app data holds only `'static` values, so it holds no value with the lifetime of the context.
-unsafe impl rquickjs::JsLifetime<'_> for ContextAppData {
-    type Changed<'to> = ContextAppData;
-}
-
-/// A copy of the value of type `T` in the app data of the context, or `None` when it has none.
-pub(crate) fn find_state<T: Clone + 'static>(ctx: &Ctx<'_>) -> Option<T> {
-    ctx.userdata::<ContextAppData>().and_then(|data| data.0.get())
-}
-
-/// A copy of the stored value of type `T`. A native reads it at each call and keeps no copy, as a Deno op reads its
-/// `OpState`: the engine drops the store before the context, and a copy in a function lives until the context drops.
+/// A copy of the app data of type `T`, which the host stored with [`crate::Runtime::set_app_data`]. A native reads it
+/// at each call and keeps no copy, as a Deno op reads its `OpState`: the engine drops the app data before it frees its
+/// objects, and a copy in a function would live until then.
 ///
 /// # Errors
 ///
-/// Returns an error when the app data holds no value of type `T`.
-pub fn state<T: Clone + 'static>(ctx: &Ctx<'_>) -> rquickjs::Result<T> {
-    match find_state(ctx) {
-        Some(stored) => Ok(stored),
+/// Throws an `Error` when the app data holds no value of type `T`.
+pub fn state<T: Clone + 'static>(ctx: Ctx<'_>) -> Result<T, Thrown> {
+    match ctx.userdata::<T>() {
+        Some(stored) => Ok(T::clone(&stored)),
         None => Err(throw(
             ctx,
             ErrorClass::Error,
@@ -185,14 +188,19 @@ pub fn state<T: Clone + 'static>(ctx: &Ctx<'_>) -> rquickjs::Result<T> {
 }
 
 /// Build the export object of the native module `module` from `groups`.
-pub(crate) fn install(ctx: &Ctx<'_>, module: &str, groups: &[NativeGroup]) -> rquickjs::Result<()> {
-    let object = Object::new(ctx.clone())?;
+pub(crate) fn install(ctx: Ctx<'_>, module: &str, groups: &[NativeGroup]) -> Result<(), Thrown> {
+    let object = Object::new(ctx)?;
     for add in groups {
         add(ctx, &object)?;
     }
-    ctx.userdata::<NativeExports<'_>>()
-        .unwrap_or_else(|| unreachable!("the engine stores the native exports at its start"))
-        .borrow_mut()
-        .insert(module.to_owned(), object);
+    if ctx.userdata::<NativeExports>().is_none() {
+        ctx.set_userdata(NativeExports::default());
+    }
+    if let Some(exports) = ctx.userdata::<NativeExports>() {
+        exports
+            .0
+            .borrow_mut()
+            .insert(module.to_owned(), Persistent::save(&object));
+    }
     Ok(())
 }

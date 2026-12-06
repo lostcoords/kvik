@@ -1,9 +1,9 @@
 # kvik
 
-A small JavaScript and TypeScript runtime for CLIs and TUIs, on QuickJS ([rquickjs](https://github.com/DelSkayn/rquickjs))
-and tokio. kvik gives what rquickjs lacks: the event loop, a module loader that strips TypeScript types, the web
-globals, the modules of Node (`node:fs`, `node:path`, …), processes, sockets, `fetch`, and a terminal interface.
-Everything else is the API of rquickjs, which kvik re-exports.
+A small JavaScript and TypeScript runtime for CLIs and TUIs, on [QuickJS-NG](https://github.com/quickjs-ng/quickjs)
+and tokio. kvik has its own binding to the engine, `kvik-engine`, with the event loop of Node, and adds a module loader
+that strips TypeScript types, the web globals, the modules of Node (`node:fs`, `node:path`, …), processes, sockets,
+`fetch`, and a terminal interface.
 
 The project is pre-release. Its API changes without a deprecation path.
 

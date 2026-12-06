@@ -4,11 +4,11 @@
 
 use std::io;
 
-use rquickjs::IntoJs;
+use kvik_engine::{Ctx, IntoJs, Object, Thrown, Value};
 use rustix::io::Errno;
 
 /// The record of an error of the operating system.
-#[derive(Debug, IntoJs)]
+#[derive(Debug)]
 pub struct OsError {
     /// The class of the error, such as `NotFound`, `TypeError`, or `Error`.
     pub name: &'static str,
@@ -37,9 +37,19 @@ impl OsError {
     }
 }
 
+impl<'js> IntoJs<'js> for OsError {
+    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
+        let record = Object::new(ctx)?;
+        record.set("name", self.name)?;
+        record.set("code", self.code)?;
+        record.set("message", self.message)?;
+        Ok(record.into_value())
+    }
+}
+
 /// The error of Node that wraps a failure of the system, such as `ERR_FS_EISDIR` of `rm`: a `SystemError` of Node with
 /// `info`, and the message `Path is a directory: rm returned EISDIR (is a directory) a`.
-#[derive(Debug, IntoJs)]
+#[derive(Debug)]
 pub struct Wrapper {
     /// The code of the error of Node, such as `ERR_FS_EISDIR`.
     pub code: &'static str,
@@ -47,10 +57,19 @@ pub struct Wrapper {
     pub text: &'static str,
 }
 
+impl<'js> IntoJs<'js> for Wrapper {
+    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
+        let record = Object::new(ctx)?;
+        record.set("code", self.code)?;
+        record.set("text", self.text)?;
+        Ok(record.into_value())
+    }
+}
+
 /// The record of an error of the operating system that a module of Node throws. `kvik:internal/errors` makes the
 /// error of Node from it: `ENOENT: no such file or directory, open 'a.txt'`, with `errno`, `code`, `syscall`, `path`,
 /// and `dest`.
-#[derive(Debug, IntoJs)]
+#[derive(Debug)]
 pub struct SystemError {
     /// The POSIX name of the error, such as `ENOENT`.
     pub code: &'static str,
@@ -66,6 +85,20 @@ pub struct SystemError {
     pub dest: Option<String>,
     /// The error of Node that wraps this failure, when there is one.
     pub wrapper: Option<Box<Wrapper>>,
+}
+
+impl<'js> IntoJs<'js> for SystemError {
+    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
+        let record = Object::new(ctx)?;
+        record.set("code", self.code)?;
+        record.set("errno", self.errno)?;
+        record.set("description", self.description)?;
+        record.set("syscall", self.syscall)?;
+        record.set("path", self.path)?;
+        record.set("dest", self.dest)?;
+        record.set("wrapper", self.wrapper.map(|wrapper| *wrapper))?;
+        Ok(record.into_value())
+    }
 }
 
 impl SystemError {

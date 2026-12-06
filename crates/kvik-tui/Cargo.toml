@@ -12,7 +12,6 @@ publish = false
 image = { version = "0.25.10", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 kvik-core.workspace = true
 kvik-term.workspace = true
-rquickjs = { workspace = true, features = ["futures", "macro"] }
 signal-hook = { version = "0.4.6", default-features = false, features = ["iterator"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 

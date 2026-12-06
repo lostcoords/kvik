@@ -6,23 +6,24 @@ use std::time::Duration;
 
 use kvik_core::Runtime;
 use kvik_core::error::caught;
-use rquickjs::Ctx;
 
 /// The longest wait of a test. An idle wait that does not end fails the test, not the run.
 const LIMIT: Duration = Duration::from_secs(5);
 
 /// A runtime of the test `name` and the path of its module `main.js` with `source`.
-async fn runtime_with_main(name: &str, source: &str) -> (Runtime, String) {
-    let runtime = kvik_core::testing::runtime(name).await;
+fn runtime_with_main(name: &str, source: &str) -> (Runtime, String) {
+    let runtime = kvik_core::testing::runtime(name);
     let main = kvik_core::testing::folder(&format!("{name}-files")).join("main.js");
     std::fs::write(&main, source).unwrap();
     (runtime, main.to_str().unwrap().to_owned())
 }
 
-async fn global(runtime: &Runtime, name: &'static str) -> String {
+fn global(runtime: &Runtime, name: &'static str) -> String {
     runtime
-        .with(async move |ctx: Ctx<'_>| caught(&ctx, ctx.eval::<String, _>(format!("String(globalThis.{name})"))))
-        .await
+        .with(|ctx| {
+            let value = caught(ctx, ctx.eval(&format!("String(globalThis.{name})"), "test.js"))?;
+            caught(ctx, kvik_core::engine::FromJs::from_js(&value))
+        })
         .unwrap()
 }
 
@@ -38,13 +39,12 @@ async fn a_waiting_timer_keeps_the_runtime_busy_until_it_fires() {
     let (runtime, main) = runtime_with_main(
         "idle-timer",
         "globalThis.fired = false; setTimeout(() => { globalThis.fired = true; }, 30);",
-    )
-    .await;
+    );
     runtime.import(&main).await.unwrap();
 
     wait_for_idle(&runtime).await;
 
-    assert_eq!(global(&runtime, "fired").await, "true");
+    assert_eq!(global(&runtime, "fired"), "true");
 }
 
 #[tokio::test(flavor = "local")]
@@ -53,38 +53,37 @@ async fn a_cleared_interval_lets_the_runtime_become_idle() {
         "idle-interval",
         "globalThis.ticks = 0;
          const id = setInterval(() => { globalThis.ticks += 1; if (globalThis.ticks === 3) clearInterval(id); }, 5);",
-    )
-    .await;
+    );
     runtime.import(&main).await.unwrap();
 
     wait_for_idle(&runtime).await;
 
-    assert_eq!(global(&runtime, "ticks").await, "3");
+    assert_eq!(global(&runtime, "ticks"), "3");
 }
 
 #[tokio::test(flavor = "local")]
 async fn a_timer_after_an_idle_runtime_fires() {
-    let (runtime, main) = runtime_with_main("idle-restart", "globalThis.fired = false;").await;
+    let (runtime, main) = runtime_with_main("idle-restart", "globalThis.fired = false;");
     runtime.import(&main).await.unwrap();
     wait_for_idle(&runtime).await;
 
     runtime
-        .with(async |ctx: Ctx<'_>| {
+        .with(|ctx| {
             caught(
-                &ctx,
-                ctx.eval::<(), _>("setTimeout(() => { globalThis.fired = true; }, 10);"),
+                ctx,
+                ctx.eval("setTimeout(() => { globalThis.fired = true; }, 10);", "test.js"),
             )
+            .map(drop)
         })
-        .await
         .unwrap();
     wait_for_idle(&runtime).await;
 
-    assert_eq!(global(&runtime, "fired").await, "true");
+    assert_eq!(global(&runtime, "fired"), "true");
 }
 
 #[tokio::test(flavor = "local")]
 async fn a_top_level_await_that_never_settles_leaves_the_runtime_idle() {
-    let (runtime, main) = runtime_with_main("idle-never", "await new Promise(() => {});").await;
+    let (runtime, main) = runtime_with_main("idle-never", "await new Promise(() => {});");
 
     tokio::select! {
         biased;
@@ -98,17 +97,16 @@ async fn an_import_waits_for_its_top_level_await() {
     let (runtime, main) = runtime_with_main(
         "idle-await",
         "await new Promise((resolve) => setTimeout(resolve, 20)); globalThis.done = true;",
-    )
-    .await;
+    );
 
     runtime.import(&main).await.unwrap();
 
-    assert_eq!(global(&runtime, "done").await, "true");
+    assert_eq!(global(&runtime, "done"), "true");
 }
 
 #[tokio::test(flavor = "local")]
 async fn an_import_gives_the_throw_of_its_top_level_await() {
-    let (runtime, main) = runtime_with_main("idle-throw", "await null; throw new RangeError('late failure');").await;
+    let (runtime, main) = runtime_with_main("idle-throw", "await null; throw new RangeError('late failure');");
 
     let text = runtime.import(&main).await.unwrap_err().to_string();
 

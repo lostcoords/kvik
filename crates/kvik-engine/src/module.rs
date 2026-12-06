@@ -11,7 +11,7 @@ use kvik_engine_sys as qjs;
 
 use crate::convert::IntoJs;
 use crate::ctx::{Ctx, c_string};
-use crate::engine::Engine;
+use crate::engine::{Engine, EngineError};
 use crate::error::{Result, Thrown};
 use crate::object::Object;
 use crate::value::Value;
@@ -59,8 +59,8 @@ impl<'js> From<Code<'js>> for Source<'js> {
 /// [`Ctx::import_main`] started. [`Code::meta`] adds an entry, or replaces one of them.
 ///
 /// A compile adds the module to the context under its name, as a load does: a later import of the name finds it, and
-/// its loader does not run. A loader compiles only the module that it loads, and [`Ctx::compile_module`] runs on an
-/// engine of its own.
+/// its loader does not run. A compile also loads each import of the module, through the loader. A loader compiles
+/// only the module that it loads, and a [`Compiler`] has an engine of its own.
 #[derive(Debug)]
 pub struct Code<'js> {
     module: Value<'js>,
@@ -79,7 +79,7 @@ impl<'js> Code<'js> {
         Ok(Self::of(module))
     }
 
-    /// The ES module of `bytes`, which [`Ctx::compile_module`] wrote with the name `name`.
+    /// The ES module of `bytes`, which [`Compiler::compile`] wrote with the name `name`.
     ///
     /// # Errors
     ///
@@ -87,7 +87,7 @@ impl<'js> Code<'js> {
     ///
     /// # Safety
     ///
-    /// `bytes` is the output of [`Ctx::compile_module`] of the same build of the engine, for a target of the same
+    /// `bytes` is the output of [`Compiler::compile`] of the same build of the engine, for a target of the same
     /// byte order. The engine reads bytecode without checks, and takes it for a module.
     pub unsafe fn bytecode(ctx: Ctx<'js>, bytes: &[u8], name: &str) -> Result<Self> {
         // SAFETY: the caller vouches for the bytes, and QuickJS gives the module or the exception marker.
@@ -147,7 +147,7 @@ impl<'js> Code<'js> {
 
 impl Engine {
     /// Use `loader` to resolve and to load each module. A later call replaces the loader. Without a loader, no
-    /// import resolves, and a module still compiles with [`Ctx::compile_module`].
+    /// import resolves.
     pub fn set_loader(&self, loader: impl Loader) {
         *self.ctx().shared().loader.borrow_mut() = Some(Rc::new(loader));
         // SAFETY: the runtime is alive, and the trampolines read the loader that is stored before them.
@@ -200,27 +200,85 @@ impl<'js> Ctx<'js> {
         *shared.main.borrow_mut() = Some(resolved.clone());
         self.import(&resolved)
     }
+}
 
-    /// The bytecode of the ES module `source` with the name `name`. It keeps the debug data, so a stack has its
-    /// lines, and drops the source text. The module is not resolved: the bytecode keeps each import name as the source
-    /// wrote it, and a bare engine with no loader compiles it. The compile adds the module to the context, as
-    /// [`Code`] says: compile on an engine of its own.
+/// The stack of the engine of a [`Compiler`]. The parser of QuickJS recurses on nested code.
+const COMPILE_STACK: usize = 8 << 20;
+
+/// An engine that compiles ES modules to bytecode, for [`Code::bytecode`]. Each import of a module resolves to its name
+/// as the source wrote it, and loads as an empty module: the bytecode keeps the names, and the loader of the engine that
+/// runs it resolves them. It is an engine, so it takes its thread, as [`Engine::new`] says.
+#[derive(Debug)]
+pub struct Compiler {
+    engine: Engine,
+}
+
+/// The failure of a compile: the name and the message of the `SyntaxError`, as `SyntaxError: unexpected token`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompileError(pub String);
+
+impl std::fmt::Display for CompileError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CompileError {}
+
+/// The loader of a [`Compiler`]: each name is itself, and each module is empty.
+struct KeepNames;
+
+impl Loader for KeepNames {
+    fn resolve(&self, _ctx: Ctx<'_>, _base: &str, name: &str) -> Result<String> {
+        Ok(name.to_owned())
+    }
+
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+        Code::text(ctx, "", name).map(Source::from)
+    }
+}
+
+impl Compiler {
+    /// Start the engine of the compiler.
     ///
     /// # Errors
     ///
-    /// Returns [`Thrown`] with a `SyntaxError` when `source` does not parse.
-    pub fn compile_module(self, source: &str, name: &str) -> Result<Vec<u8>> {
-        let code = Code::text(self, source, name)?;
+    /// Returns the [`EngineError`] of [`Engine::new`].
+    pub fn new() -> std::result::Result<Self, EngineError> {
+        let engine = Engine::new(COMPILE_STACK)?;
+        engine.set_loader(KeepNames);
+        Ok(Self { engine })
+    }
+
+    /// The bytecode of the ES module `source` with the name `name`. It keeps the debug data, so a stack has its
+    /// lines, and drops the source text.
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`CompileError`] of a `source` that does not parse.
+    pub fn compile(&self, source: &str, name: &str) -> std::result::Result<Vec<u8>, CompileError> {
+        let ctx = self.engine.ctx();
+        let code = Code::text(ctx, source, name).map_err(|Thrown { .. }| {
+            let error = ctx.catch();
+            let field = |key: &str| Object::from_value(error.clone()).and_then(|error| error.get::<String>(key).ok());
+            CompileError(format!(
+                "{}: {}",
+                field("name").unwrap_or_else(|| "Error".to_owned()),
+                field("message").unwrap_or_default()
+            ))
+        })?;
         let mut size = 0;
         let flags = qjs::JS_WRITE_OBJ_BYTECODE | qjs::JS_WRITE_OBJ_STRIP_SOURCE;
-        // SAFETY: QuickJS writes `size` bytes in a buffer that it allocated, which this function frees.
+        // SAFETY: QuickJS writes `size` bytes in a buffer that it allocated, which this function frees. A module
+        // always writes: only an engine out of memory fails, which aborts in Rust too.
         unsafe {
-            let bytes = qjs::JS_WriteObject(self.as_ptr(), &raw mut size, code.module.as_raw(), flags.cast_signed());
+            let bytes = qjs::JS_WriteObject(ctx.as_ptr(), &raw mut size, code.module.as_raw(), flags.cast_signed());
             if bytes.is_null() {
-                return Err(Thrown);
+                drop(ctx.catch());
+                return Err(CompileError("the engine is out of memory".to_owned()));
             }
             let copy = std::slice::from_raw_parts(bytes, size).to_vec();
-            qjs::js_free(self.as_ptr(), bytes.cast());
+            qjs::js_free(ctx.as_ptr(), bytes.cast());
             Ok(copy)
         }
     }
@@ -245,7 +303,7 @@ unsafe fn atom_string(ctx: Ctx<'_>, atom: qjs::JSAtom) -> Result<String> {
 }
 
 /// The names of the own enumerable string properties of `object`.
-fn own_names<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<Vec<String>> {
+pub(crate) fn own_names<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<Vec<String>> {
     let mut table = ptr::null_mut();
     let mut length = 0;
     let flags = qjs::JS_GPN_STRING_MASK | qjs::JS_GPN_ENUM_ONLY;

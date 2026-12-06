@@ -1,220 +1,77 @@
-//! The timer globals `setTimeout`, `setInterval`, `clearTimeout`, and `clearInterval`. One future fires the due
-//! timers by due time, then by id, so timers with one due time fire in the order of their set.
+//! The timer globals `setTimeout`, `setInterval`, `clearTimeout`, and `clearInterval`, on the timers of the event
+//! loop. A timer callback runs as a macrotask in the timers phase, in the order of the due times, then of the sets.
 
-use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
-use std::rc::Rc;
 use std::time::Duration;
 
-use rquickjs::function::{Opt, Rest};
-use rquickjs::{Coerced, Ctx, FromJs, Function, Persistent, Value};
-use tokio::sync::Notify;
-use tokio::time::Instant;
+use kvik_engine::{Args, Ctx, FromJs, Function, IntoJs, Thrown, TimerId, Value};
 
-use crate::error::{Error, Reporter, caught};
-
-/// The longest delay. A longer delay counts as this one, as the web timers do.
+/// The longest delay. A longer delay is 1 ms, as in Node.
 const LONGEST_DELAY: f64 = i32::MAX as f64;
 
-/// The timers of one runtime.
-#[derive(Debug, Default)]
-pub(crate) struct Timers {
-    state: RefCell<State>,
-    changed: Notify,
-    /// The future of [`fire`] runs.
-    firing: Cell<bool>,
-}
-
-#[derive(Debug, Default)]
-struct State {
-    last_id: u64,
-    /// The waiting timers by id.
-    waiting: BTreeMap<u64, Timer>,
-    /// The timer whose callback runs now.
-    firing: Option<u64>,
-}
-
-#[derive(Debug)]
-struct Timer {
-    due: Instant,
-    callback: Persistent<Function<'static>>,
-    arguments: Vec<Persistent<Value<'static>>>,
-    interval: Option<Duration>,
-}
-
-impl Timers {
-    /// Drop each waiting timer.
-    pub(crate) fn clear(&self) {
-        self.state.borrow_mut().waiting.clear();
-    }
-
-    fn set<'js>(
-        &self,
-        ctx: &Ctx<'js>,
-        callback: Function<'js>,
-        delay: Opt<Value<'js>>,
-        arguments: Rest<Value<'js>>,
-        repeat: bool,
-    ) -> rquickjs::Result<f64> {
-        let delay = delay_of(ctx, delay.0)?;
-        let mut state = self.state.borrow_mut();
-        state.last_id += 1;
-        let id = state.last_id;
-        let timer = Timer {
-            due: Instant::now() + delay,
-            callback: Persistent::save(ctx, callback),
-            arguments: arguments
-                .0
-                .into_iter()
-                .map(|argument| Persistent::save(ctx, argument))
-                .collect(),
-            interval: repeat.then_some(delay),
-        };
-        state.waiting.insert(id, timer);
-        drop(state);
-        self.changed.notify_one();
-        #[expect(clippy::cast_precision_loss, reason = "a script cannot set 2^53 timers")]
-        Ok(id as f64)
-    }
-
-    fn clear_id(&self, id: u64) {
-        let mut state = self.state.borrow_mut();
-        if state.waiting.remove(&id).is_none() && state.firing == Some(id) {
-            state.firing = None;
+/// The delay of the argument `value`, as Node converts it: `Number(value)` in milliseconds, and 1 ms when it is below
+/// 1, past 2^31 - 1, or no number. A fraction rounds down.
+fn delay_of<'js>(ctx: Ctx<'js>, value: &Value<'js>) -> Result<Duration, Thrown> {
+    let milliseconds = match value.as_number() {
+        Some(number) => number,
+        None if value.is_undefined() => 1.0,
+        None => {
+            let number = ctx
+                .globals()
+                .get::<Function<'_>>("Number")?
+                .call(std::slice::from_ref(value))?;
+            number.as_number().unwrap_or(f64::NAN)
         }
-    }
-
-    /// The ids of the timers due at `now`, by due time, then by id. A timer that a callback sets waits for the next
-    /// round.
-    fn due_ids(&self, now: Instant) -> Vec<u64> {
-        let state = self.state.borrow();
-        let mut due: Vec<(Instant, u64)> = state
-            .waiting
-            .iter()
-            .filter(|(_, timer)| timer.due <= now)
-            .map(|(id, timer)| (timer.due, *id))
-            .collect();
-        due.sort_unstable();
-        due.into_iter().map(|(_, id)| id).collect()
-    }
-
-    /// Take the timer `id` out of the waiting timers to fire it. A callback of this round can have cleared it.
-    fn start(&self, id: u64) -> Option<Timer> {
-        let mut state = self.state.borrow_mut();
-        let timer = state.waiting.remove(&id)?;
-        state.firing = Some(id);
-        Some(timer)
-    }
-
-    /// Put an interval back with a due time from now, unless its own callback cleared it.
-    fn finish(&self, id: u64, mut timer: Timer) {
-        let mut state = self.state.borrow_mut();
-        let firing = state.firing.take();
-        if let Some(interval) = timer.interval
-            && firing == Some(id)
-        {
-            timer.due = Instant::now() + interval;
-            state.waiting.insert(id, timer);
-        }
-    }
-
-    fn next_due(&self) -> Option<Instant> {
-        self.state.borrow().waiting.values().map(|timer| timer.due).min()
-    }
-}
-
-/// Convert a delay as the web timers do: a missing, non-finite, or negative delay is zero, and a fraction rounds down.
-fn delay_of<'js>(ctx: &Ctx<'js>, delay: Option<Value<'js>>) -> rquickjs::Result<Duration> {
-    let milliseconds = match delay {
-        Some(value) if !value.is_undefined() => Coerced::<f64>::from_js(ctx, value)?.0,
-        _ => 0.0,
     };
-    if !milliseconds.is_finite() || milliseconds <= 0.0 {
-        return Ok(Duration::ZERO);
+    let milliseconds = if (1.0..=LONGEST_DELAY).contains(&milliseconds) {
+        milliseconds
+    } else {
+        1.0
+    };
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "the value is in 1..=2^31-1"
+    )]
+    Ok(Duration::from_millis(milliseconds.floor() as u64))
+}
+
+/// The callback of a timer: the function of the first argument, bound to the arguments after the delay.
+fn callback_of<'js>(ctx: Ctx<'js>, args: &Args<'_, 'js>) -> Result<Function<'js>, Thrown> {
+    let callback: Function<'js> = args.get(0)?;
+    let extra: Vec<Value<'js>> = (2..args.len()).map(|index| args.value(index)).collect();
+    if extra.is_empty() {
+        return Ok(callback);
     }
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the value is in 0..=2^31-1"
-    )]
-    let milliseconds = milliseconds.min(LONGEST_DELAY).floor() as u64;
-    Ok(Duration::from_millis(milliseconds))
+    let bind: Function<'js> = callback.as_object().get("bind")?;
+    let bound = bind.call_with_this(callback.as_value(), &[[ctx.undefined()].as_slice(), &extra].concat())?;
+    Function::from_js(&bound)
 }
 
-/// The id of a `clearTimeout` argument. A value that is no number clears nothing. The cast saturates, and no timer has
-/// the id 0, so a negative number or NaN clears nothing too.
-fn id_of(value: Option<Value<'_>>) -> Option<u64> {
-    let number = value?.as_number()?;
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        reason = "the cast saturates, and no timer has the id 0"
-    )]
-    Some(number as u64)
-}
-
-/// Add the timer globals to `ctx`. The first timer starts the future that fires the timers. A throw of a callback goes
-/// to `reporter`.
-pub(crate) fn install<'js>(ctx: &Ctx<'js>, timers: &Rc<Timers>, reporter: &Reporter) -> rquickjs::Result<()> {
+/// Add the timer globals to `ctx`.
+pub(crate) fn install(ctx: Ctx<'_>) -> Result<(), Thrown> {
     let globals = ctx.globals();
-
-    for (name, repeat) in [("setTimeout", false), ("setInterval", true)] {
-        let set_timers = Rc::clone(timers);
-        let reporter = reporter.clone();
-        globals.set(
-            name,
-            Function::new(
-                ctx.clone(),
-                move |ctx: Ctx<'js>, callback: Function<'js>, delay: Opt<Value<'js>>, arguments: Rest<Value<'js>>| {
-                    let id = set_timers.set(&ctx, callback, delay, arguments, repeat)?;
-                    if !set_timers.firing.replace(true) {
-                        ctx.spawn(fire(ctx.clone(), Rc::clone(&set_timers), reporter.clone()));
-                    }
-                    Ok::<_, rquickjs::Error>(id)
-                },
-            )?,
-        )?;
-    }
-
-    let clear_timers = Rc::clone(timers);
-    let clear = Function::new(ctx.clone(), move |id: Opt<Value<'js>>| {
-        if let Some(id) = id_of(id.0) {
-            clear_timers.clear_id(id);
-        }
+    let set_timeout = Function::new(ctx, "setTimeout", 2, |ctx, args| {
+        let delay = delay_of(ctx, &args.value(1))?;
+        ctx.start_timer(&callback_of(ctx, args)?, delay).into_js(ctx)
     })?;
-    globals.set("clearTimeout", clear.clone())?;
-    globals.set("clearInterval", clear)?;
-    Ok(())
-}
-
-/// Fire each timer at its due time, until no timer waits.
-async fn fire(ctx: Ctx<'_>, timers: Rc<Timers>, reporter: Reporter) {
-    loop {
-        let Some(due) = timers.next_due() else {
-            timers.firing.set(false);
-            return;
-        };
-        tokio::select! {
-            () = tokio::time::sleep_until(due) => {}
-            () = timers.changed.notified() => continue,
-        }
-
-        for id in timers.due_ids(Instant::now()) {
-            let Some(timer) = timers.start(id) else { continue };
-            reporter.finish_callback(&ctx, call(&ctx, &timer));
-            timers.finish(id, timer);
-        }
-
-        tokio::task::yield_now().await;
+    globals.set("setTimeout", set_timeout)?;
+    let set_interval = Function::new(ctx, "setInterval", 2, |ctx, args| {
+        let delay = delay_of(ctx, &args.value(1))?;
+        ctx.start_interval(&callback_of(ctx, args)?, delay).into_js(ctx)
+    })?;
+    globals.set("setInterval", set_interval)?;
+    for name in ["clearTimeout", "clearInterval"] {
+        let clear = Function::new(ctx, name, 1, |ctx, args| {
+            let id = args.value(0);
+            if id.as_number().is_some() {
+                match TimerId::from_js(&id) {
+                    Ok(id) => ctx.clear_timer(id),
+                    Err(Thrown { .. }) => drop(ctx.catch()),
+                }
+            }
+            Ok(ctx.undefined())
+        })?;
+        globals.set(name, clear)?;
     }
-}
-
-fn call(ctx: &Ctx<'_>, timer: &Timer) -> Result<(), Error> {
-    let callback = caught(ctx, timer.callback.clone().restore(ctx))?;
-    let arguments = timer
-        .arguments
-        .iter()
-        .map(|argument| caught(ctx, argument.clone().restore(ctx)))
-        .collect::<Result<Vec<_>, _>>()?;
-    caught(ctx, callback.call::<_, ()>((Rest(arguments),)))
+    Ok(())
 }

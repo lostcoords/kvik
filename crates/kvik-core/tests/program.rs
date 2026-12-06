@@ -2,9 +2,7 @@
 //! `import.meta` shows the folder of the executable.
 #![cfg(feature = "testing")]
 
-use kvik_core::error::caught;
 use kvik_core::{Options, Program, Runtime};
-use rquickjs::Ctx;
 
 #[tokio::test(flavor = "local")]
 async fn a_compiled_program_runs_from_memory_below_the_folder_of_its_executable() {
@@ -38,20 +36,16 @@ async fn a_compiled_program_runs_from_memory_below_the_folder_of_its_executable(
     std::fs::remove_dir_all(&source).unwrap();
     let program = Program::read(&target.join("app")).unwrap().unwrap();
     let entry = program.entry();
-    let runtime = Runtime::new_with(Options {
+    let runtime = Runtime::new(Options {
         cache: Some(kvik_core::testing::folder("program-cache")),
         program: Some(program),
         ..Options::default()
     })
-    .await
     .unwrap();
 
     runtime.import_main(&entry).await.unwrap();
 
-    let result = runtime
-        .with(async |ctx: Ctx<'_>| caught(&ctx, ctx.eval::<String, _>("globalThis.result")))
-        .await
-        .unwrap();
+    let result = kvik_core::testing::global(&runtime, "result");
     assert_eq!(
         result,
         format!(

@@ -11,14 +11,13 @@ use std::os::fd::{BorrowedFd, IntoRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
-use rquickjs::{Ctx, FromJs, Function, IntoJs, Object, Promise, TypedArray, Value};
+use kvik_core::bytes::Bytes;
+use kvik_core::engine::{Ctx, FromJs, Function, IntoJs, Object, Promise, Thrown, Uint8Array, Value};
+use kvik_core::error::{ErrorClass, throw};
+use kvik_core::native::{reject, spawn_promise};
+use kvik_core::os::SystemError;
 use rustix::fs::{AtFlags, Mode, OFlags, Stat, Timespec, Timestamps};
 use rustix::io::Errno;
-
-use kvik_core::bytes::Bytes;
-use kvik_core::error::{ErrorClass, throw};
-use kvik_core::native::reject;
-use kvik_core::os::SystemError;
 
 /// The result of the work of an operation.
 type Done<T> = Result<T, SystemError>;
@@ -27,48 +26,53 @@ type Done<T> = Result<T, SystemError>;
 struct Data(Vec<u8>);
 
 impl<'js> FromJs<'js> for Data {
-    fn from_js(ctx: &Ctx<'js>, value: Value<'js>) -> rquickjs::Result<Self> {
-        let array = TypedArray::<u8>::from_js(ctx, value)?;
-        Ok(Self(kvik_core::bytes::copy(&array)?))
+    fn from_js(value: &Value<'js>) -> Result<Self, Thrown> {
+        let array = Uint8Array::from_js(value)?;
+        Ok(Self(array.to_vec()?))
     }
 }
 
-/// Throw the record of `done` when it failed.
-fn finish<T>(ctx: &Ctx<'_>, done: Done<T>) -> rquickjs::Result<T> {
-    done.map_err(|error| reject(ctx, error))
+/// Turn the result of `work` into a JavaScript value, or throw its system error.
+fn finish<'js, T: IntoJs<'js>>(ctx: Ctx<'js>, done: Done<T>) -> Result<Value<'js>, Thrown> {
+    done.map_err(|error| reject(ctx, error))?.into_js(ctx)
 }
 
 /// Run `work` on a blocking thread, and give the promise of its value.
-fn blocking<'js, T: IntoJs<'js> + Send + 'static>(
-    ctx: &Ctx<'js>,
+fn blocking<'js, T: Send + 'static + for<'a> IntoJs<'a>>(
+    ctx: Ctx<'js>,
     work: impl FnOnce() -> Done<T> + Send + 'static,
-) -> rquickjs::Result<Promise<'js>> {
-    let ctx2 = ctx.clone();
-    Promise::wrap_future(ctx, async move {
-        match tokio::task::spawn_blocking(work).await {
-            Ok(done) => finish(&ctx2, done),
-            Err(error) => Err(throw(
-                &ctx2,
-                ErrorClass::Error,
-                &format!("the file operation failed: {error}"),
-            )),
-        }
-    })
+) -> Result<Promise<'js>, Thrown> {
+    spawn_promise(
+        ctx,
+        async move {
+            tokio::task::spawn_blocking(work)
+                .await
+                .map_err(|error| format!("the file operation failed: {error}"))
+        },
+        |ctx, result| match result {
+            Ok(done) => finish(ctx, done),
+            Err(error) => Err(throw(ctx, ErrorClass::Error, &error)),
+        },
+    )
 }
 
 /// Add the sync function `$name` and the async function `$name` + `Async` for each operation: both run `$body` with
 /// the arguments.
 macro_rules! operations {
-    ($ctx:ident, $object:ident; $($name:literal => |$($argument:ident: $type:ty),*| $body:expr;)*) => {
+    ($ctx:ident, $object:ident; $(($name:literal, $length:literal) => |$($index:literal => $argument:ident: $type:ty),*| $body:expr;)*) => {
         $(
             $object.set(
                 $name,
-                Function::new($ctx.clone(), |ctx: Ctx<'js>, $($argument: $type),*| finish(&ctx, $body))?,
+                Function::new($ctx, $name, $length, |ctx, args| {
+                    $(let $argument = args.get::<$type>($index)?;)*
+                    finish(ctx, $body)
+                })?,
             )?;
             $object.set(
                 concat!($name, "Async"),
-                Function::new($ctx.clone(), |ctx: Ctx<'js>, $($argument: $type),*| {
-                    blocking(&ctx, move || $body)
+                Function::new($ctx, concat!($name, "Async"), $length, |ctx, args| {
+                    $(let $argument = args.get::<$type>($index)?;)*
+                    blocking(ctx, move || $body).and_then(|promise| promise.into_js(ctx))
                 })?,
             )?;
         )*
@@ -76,55 +80,55 @@ macro_rules! operations {
 }
 
 /// Add the file operations and `constants` to `object`, the export object of the native module.
-pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
+pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     operations! { ctx, object;
-        "access" => |path: String, mode: u32| access(&path, mode);
-        "stat" => |path: String, follow: bool| stat(&path, follow);
-        "fstat" => |fd: RawFd| {
+        ("access", 2) => |0 => path: String, 1 => mode: u32| access(&path, mode);
+        ("stat", 2) => |0 => path: String, 1 => follow: bool| stat(&path, follow);
+        ("fstat", 1) => |0 => fd: RawFd| {
             rustix::fs::fstat(borrow(fd)).map(|stat| Facts::new(&stat)).map_err(|errno| SystemError::from_errno(errno, "fstat"))
         };
-        "readFile" => |path: String, flags: i32| read_file(&path, flags);
-        "readFd" => |fd: RawFd, length: Option<usize>, position: Option<u64>| read_fd(fd, length, position);
-        "writeFile" => |path: String, data: Data, flags: i32, mode: u32, flush: bool| {
+        ("readFile", 2) => |0 => path: String, 1 => flags: i32| read_file(&path, flags);
+        ("readFd", 3) => |0 => fd: RawFd, 1 => length: Option<usize>, 2 => position: Option<u64>| read_fd(fd, length, position);
+        ("writeFile", 5) => |0 => path: String, 1 => data: Data, 2 => flags: i32, 3 => mode: u32, 4 => flush: bool| {
             write_file(&path, &data.0, flags, mode, flush)
         };
-        "writeFd" => |fd: RawFd, data: Data, position: Option<u64>| write_fd(fd, &data.0, position);
-        "open" => |path: String, flags: i32, mode: u32| open_file(&path, flags, mode).map(IntoRawFd::into_raw_fd);
-        "close" => |fd: RawFd| close(fd);
-        "fsync" => |fd: RawFd| on_fd(fd, "fsync", |fd| rustix::fs::fsync(fd));
-        "ftruncate" => |fd: RawFd, length: u64| on_fd(fd, "ftruncate", |fd| rustix::fs::ftruncate(fd, length));
-        "fchmod" => |fd: RawFd, mode: u32| on_fd(fd, "fchmod", |fd| rustix::fs::fchmod(fd, permissions(mode)));
-        "truncate" => |path: String, length: u64| truncate(&path, length);
-        "readdir" => |path: String, recursive: bool| read_dir(&path, recursive);
-        "mkdir" => |path: String, recursive: bool, mode: u32| make_dir(&path, recursive, mode);
-        "rmdir" => |path: String| fs::remove_dir(&path).map_err(|error| failure(&error, "rmdir", &path));
-        "unlink" => |path: String| fs::remove_file(&path).map_err(|error| failure(&error, "unlink", &path));
-        "rm" => |path: String, recursive: bool, force: bool| remove(&path, recursive, force);
-        "rename" => |source: String, destination: String| {
+        ("writeFd", 3) => |0 => fd: RawFd, 1 => data: Data, 2 => position: Option<u64>| write_fd(fd, &data.0, position);
+        ("open", 3) => |0 => path: String, 1 => flags: i32, 2 => mode: u32| open_file(&path, flags, mode).map(IntoRawFd::into_raw_fd);
+        ("close", 1) => |0 => fd: RawFd| close(fd);
+        ("fsync", 1) => |0 => fd: RawFd| on_fd(fd, "fsync", |fd| rustix::fs::fsync(fd));
+        ("ftruncate", 2) => |0 => fd: RawFd, 1 => length: u64| on_fd(fd, "ftruncate", |fd| rustix::fs::ftruncate(fd, length));
+        ("fchmod", 2) => |0 => fd: RawFd, 1 => mode: u32| on_fd(fd, "fchmod", |fd| rustix::fs::fchmod(fd, permissions(mode)));
+        ("truncate", 2) => |0 => path: String, 1 => length: u64| truncate(&path, length);
+        ("readdir", 2) => |0 => path: String, 1 => recursive: bool| read_dir(&path, recursive);
+        ("mkdir", 3) => |0 => path: String, 1 => recursive: bool, 2 => mode: u32| make_dir(&path, recursive, mode);
+        ("rmdir", 1) => |0 => path: String| fs::remove_dir(&path).map_err(|error| failure(&error, "rmdir", &path));
+        ("unlink", 1) => |0 => path: String| fs::remove_file(&path).map_err(|error| failure(&error, "unlink", &path));
+        ("rm", 3) => |0 => path: String, 1 => recursive: bool, 2 => force: bool| remove(&path, recursive, force);
+        ("rename", 2) => |0 => source: String, 1 => destination: String| {
             fs::rename(&source, &destination).map_err(|error| failure(&error, "rename", &source).dest(destination))
         };
-        "copyFile" => |source: String, destination: String, exclusive: bool| copy_file(&source, &destination, exclusive);
-        "realpath" => |path: String, native: bool| real_path(&path, native);
-        "readlink" => |path: String| {
+        ("copyFile", 3) => |0 => source: String, 1 => destination: String, 2 => exclusive: bool| copy_file(&source, &destination, exclusive);
+        ("realpath", 2) => |0 => path: String, 1 => native: bool| real_path(&path, native);
+        ("readlink", 1) => |0 => path: String| {
             fs::read_link(&path).map(text).map_err(|error| failure(&error, "readlink", &path))
         };
-        "symlink" => |target: String, path: String| {
+        ("symlink", 2) => |0 => target: String, 1 => path: String| {
             std::os::unix::fs::symlink(&target, &path).map_err(|error| failure(&error, "symlink", &target).dest(path))
         };
-        "link" => |existing: String, path: String| {
+        ("link", 2) => |0 => existing: String, 1 => path: String| {
             fs::hard_link(&existing, &path).map_err(|error| failure(&error, "link", &existing).dest(path))
         };
-        "chmod" => |path: String, mode: u32| {
+        ("chmod", 2) => |0 => path: String, 1 => mode: u32| {
             rustix::fs::chmod(&path, permissions(mode)).map_err(|errno| path_failure(errno, "chmod", &path))
         };
-        "chown" => |path: String, uid: i64, gid: i64, follow: bool| change_owner(&path, uid, gid, follow);
-        "utimes" => |path: String, atime: f64, mtime: f64, follow: bool| set_times(&path, atime, mtime, follow);
-        "futimes" => |fd: RawFd, atime: f64, mtime: f64| {
+        ("chown", 4) => |0 => path: String, 1 => uid: i64, 2 => gid: i64, 3 => follow: bool| change_owner(&path, uid, gid, follow);
+        ("utimes", 4) => |0 => path: String, 1 => atime: f64, 2 => mtime: f64, 3 => follow: bool| set_times(&path, atime, mtime, follow);
+        ("futimes", 3) => |0 => fd: RawFd, 1 => atime: f64, 2 => mtime: f64| {
             on_fd(fd, "futime", |fd| rustix::fs::futimens(fd, &timestamps(atime, mtime)))
         };
-        "mkdtemp" => |prefix: String| make_temporary_dir(&prefix);
+        ("mkdtemp", 1) => |0 => prefix: String| make_temporary_dir(&prefix);
     }
-    object.set("constants", Function::new(ctx.clone(), constants)?)?;
+    object.set("constants", Function::new(ctx, "constants", 0, constants)?)?;
     Ok(())
 }
 
@@ -171,8 +175,6 @@ fn access(path: &str, mode: u32) -> Done<()> {
 }
 
 /// The facts of a path, which `node:fs` makes a `Stats` of. Each time is in milliseconds since the epoch.
-#[derive(IntoJs)]
-#[qjs(rename_all = "camelCase")]
 struct Facts {
     dev: f64,
     mode: f64,
@@ -197,6 +199,31 @@ struct Facts {
 )]
 fn milliseconds(seconds: i64, nanoseconds: i64) -> f64 {
     seconds as f64 * 1000.0 + nanoseconds as f64 / 1_000_000.0
+}
+
+impl<'js> IntoJs<'js> for Facts {
+    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
+        let facts = Object::new(ctx)?;
+        for (name, value) in [
+            ("dev", self.dev),
+            ("mode", self.mode),
+            ("nlink", self.nlink),
+            ("uid", self.uid),
+            ("gid", self.gid),
+            ("rdev", self.rdev),
+            ("blksize", self.blksize),
+            ("ino", self.ino),
+            ("size", self.size),
+            ("blocks", self.blocks),
+            ("atimeMs", self.atime_ms),
+            ("mtimeMs", self.mtime_ms),
+            ("ctimeMs", self.ctime_ms),
+            ("birthtimeMs", self.birthtime_ms),
+        ] {
+            facts.set(name, value)?;
+        }
+        Ok(facts.into_value())
+    }
 }
 
 impl Facts {
@@ -329,12 +356,20 @@ fn truncate(path: &str, length: u64) -> Done<()> {
 }
 
 /// One entry of a directory: its name, the directory that holds it, and its kind as the `UV_DIRENT_*` number of libuv.
-#[derive(IntoJs)]
-#[qjs(rename_all = "camelCase")]
 struct Entry {
     name: String,
     parent_path: String,
     kind: u8,
+}
+
+impl<'js> IntoJs<'js> for Entry {
+    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
+        let entry = Object::new(ctx)?;
+        entry.set("name", self.name)?;
+        entry.set("parentPath", self.parent_path)?;
+        entry.set("kind", u32::from(self.kind))?;
+        Ok(entry.into_value())
+    }
 }
 
 /// The `UV_DIRENT_*` number of `kind`: 1 file, 2 directory, 3 link, 4 FIFO, 5 socket, 6 character device, 7 block
@@ -563,7 +598,7 @@ fn make_temporary_dir(prefix: &str) -> Done<String> {
 }
 
 /// `constants()`: the flags of `open(2)` and the bits of `access(2)` on this system, by the names of Node.
-fn constants(ctx: Ctx<'_>) -> rquickjs::Result<Object<'_>> {
+fn constants<'js>(ctx: Ctx<'js>, _args: &kvik_core::engine::Args<'_, 'js>) -> Result<Value<'js>, Thrown> {
     let object = Object::new(ctx)?;
     let flags = [
         ("O_RDONLY", OFlags::RDONLY),
@@ -594,7 +629,7 @@ fn constants(ctx: Ctx<'_>) -> rquickjs::Result<Object<'_>> {
     }
     #[cfg(target_vendor = "apple")]
     object.set("O_SYMLINK", 0x20_0000_u32)?;
-    Ok(object)
+    Ok(object.into_value())
 }
 
 #[cfg(test)]

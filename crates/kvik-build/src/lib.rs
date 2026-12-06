@@ -10,9 +10,7 @@ use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use rquickjs::loader::{ImportAttributes, Loader, Resolver};
-use rquickjs::module::Declared;
-use rquickjs::{CatchResultExt, Context, Ctx, Module, Runtime, WriteOptions};
+use kvik_engine::Compiler;
 
 pub use imports::imports;
 pub use typescript::strip;
@@ -25,7 +23,7 @@ pub const STRIP_SOURCES: [&str; 2] = [include_str!("../Cargo.toml"), include_str
 const MODULES_CONSTANT: &str = r#"
 /// The built-in modules that `build.rs` baked.
 #[expect(unsafe_code, reason = "kvik reads the bytecode without checks")]
-// SAFETY: `kvik_build::bake` wrote the bytecode with the rquickjs version of kvik, for a target of the byte order of the
+// SAFETY: `kvik_build::bake` wrote the bytecode with the kvik-engine of kvik, for a target of the byte order of the
 // build host, which it checks.
 pub(crate) const MODULES: kvik_core::BakedModules = unsafe { kvik_core::BakedModules::new(TABLE) };
 "#;
@@ -76,13 +74,14 @@ fn bake(modules: &Path, prefix: &str, output: &Path) -> Result<(), Box<dyn Error
     let mut sources = BTreeMap::new();
     collect(modules, modules, prefix, &mut sources)?;
 
-    let runtime = Runtime::new()?;
-    runtime.set_loader(KeepName, EmptyModule);
-    let mut table = String::from("static TABLE: &[(&str, &[u8])] = &[\n");
+    let mut modules = Vec::with_capacity(sources.len());
     for (name, path) in sources {
         let source = std::fs::read_to_string(&path)?;
-        let javascript = strip(&path, &source)?;
-        let bytes = compile(&runtime, &name, &javascript)?;
+        modules.push((name, strip(&path, &source)?));
+    }
+    let compiled = compile(&modules).map_err(|error| error.to_string())?;
+    let mut table = String::from("static TABLE: &[(&str, &[u8])] = &[\n");
+    for ((name, _), bytes) in modules.iter().zip(compiled) {
         let file = output.join(format!("{}.qjsbc", name.replace([':', '/'], "_")));
         std::fs::write(&file, bytes)?;
         let file = file.to_str().ok_or("the output folder is not UTF-8")?;
@@ -127,60 +126,37 @@ fn collect(
     Ok(())
 }
 
-/// The QuickJS bytecode of the JavaScript module `javascript` with the name `name`: its debug data stays, so a stack has
-/// its lines, and its source goes. The bytecode keeps each import name as the source wrote it.
+/// The QuickJS bytecode of each JavaScript module of `modules`, a name and a source, in order: its debug data stays,
+/// so a stack has its lines, and its source goes. The bytecode keeps each import name as the source wrote it.
+///
+/// An engine of its own compiles them on a thread of its own, so a caller with a live engine on its thread can compile
+/// too.
 ///
 /// # Errors
 ///
-/// Returns the syntax error of the module.
-pub fn bytecode(name: &str, javascript: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    let runtime = Runtime::new()?;
-    runtime.set_loader(KeepName, EmptyModule);
-    compile(&runtime, name, javascript)
-}
-
-/// The bytecode of the module `name`.
-fn compile(runtime: &Runtime, name: &str, javascript: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    let context = Context::full(runtime)?;
-    context.with(|ctx| {
-        let module = Module::declare(ctx.clone(), name, javascript)
-            .catch(&ctx)
-            .map_err(|error| format!("{name}: {error}"))?;
-        let options = WriteOptions {
-            strip_source: true,
-            ..WriteOptions::default()
-        };
-        Ok(module.write(options)?)
+/// Returns the syntax error of the first module that does not compile.
+pub fn compile(modules: &[(String, String)]) -> Result<Vec<Vec<u8>>, Box<dyn Error + Send + Sync>> {
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("kvik-compile".to_owned())
+            .stack_size(16 << 20)
+            .spawn_scoped(scope, || compile_here(modules))?
+            .join()
+            .map_err(|_| "the compile thread panicked")?
     })
 }
 
-/// Keep each name: the bytecode stores the name of an import as the source wrote it.
-struct KeepName;
-
-impl Resolver for KeepName {
-    fn resolve<'js>(
-        &mut self,
-        _ctx: &Ctx<'js>,
-        _base: &str,
-        name: &str,
-        _attributes: Option<ImportAttributes<'js>>,
-    ) -> rquickjs::Result<String> {
-        Ok(name.to_owned())
-    }
-}
-
-/// An empty module for each import.
-struct EmptyModule;
-
-impl Loader for EmptyModule {
-    fn load<'js>(
-        &mut self,
-        ctx: &Ctx<'js>,
-        name: &str,
-        _attributes: Option<ImportAttributes<'js>>,
-    ) -> rquickjs::Result<Module<'js, Declared>> {
-        Module::declare(ctx.clone(), name, "")
-    }
+/// Compile `modules` with a new compiler on this thread.
+fn compile_here(modules: &[(String, String)]) -> Result<Vec<Vec<u8>>, Box<dyn Error + Send + Sync>> {
+    let compiler = Compiler::new()?;
+    modules
+        .iter()
+        .map(|(name, javascript)| {
+            compiler
+                .compile(javascript, name)
+                .map_err(|error| format!("{name}: {error}").into())
+        })
+        .collect()
 }
 
 /// Check that each public module has a declaration in `types/`, and each such declaration has its code. A module is

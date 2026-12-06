@@ -7,10 +7,9 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use kvik_core::engine::{Array, FromJs, Function, IntoJs, Object, Persistent, Value};
 use kvik_core::error::caught;
 use kvik_core::{Error, Runtime, ScriptError};
-use rquickjs::function::{IntoArgs, This};
-use rquickjs::{Ctx, FromJs, Function, Module, Object, Promise, Value};
 use tokio::sync::oneshot;
 
 /// The internal module that holds the tests of a file.
@@ -136,9 +135,16 @@ struct Failure {
 }
 
 /// A value that a test or a hook threw. It can be `undefined`.
-#[derive(FromJs)]
 struct Thrown<'js> {
     error: Value<'js>,
+}
+
+impl<'js> FromJs<'js> for Thrown<'js> {
+    fn from_js(value: &Value<'js>) -> Result<Self, kvik_core::engine::Thrown> {
+        Ok(Self {
+            error: Object::from_js(value)?.get("error")?,
+        })
+    }
 }
 
 /// The text of the error of `thrown`.
@@ -147,11 +153,19 @@ fn text(thrown: Option<Thrown<'_>>) -> Option<String> {
 }
 
 /// What `run`, `beforeAll`, and `afterAll` of the registry fulfill with.
-#[derive(FromJs)]
-#[qjs(rename_all = "camelCase")]
 struct Settled<'js> {
     failure: Option<Thrown<'js>>,
     failed_steps: usize,
+}
+
+impl<'js> FromJs<'js> for Settled<'js> {
+    fn from_js(value: &Value<'js>) -> Result<Self, kvik_core::engine::Thrown> {
+        let object = Object::from_js(value)?;
+        Ok(Self {
+            failure: object.get("failure")?,
+            failed_steps: object.get("failedSteps")?,
+        })
+    }
 }
 
 /// How the call of a function of the registry ended.
@@ -171,22 +185,48 @@ impl Outcome {
 }
 
 /// The tests of a file after the filter and `only`, as `plan` of the registry gives them.
-#[derive(FromJs)]
-#[qjs(rename_all = "camelCase")]
 struct Plan {
     total: usize,
     used_only: bool,
     tests: Vec<Planned>,
 }
 
+impl<'js> FromJs<'js> for Plan {
+    fn from_js(value: &Value<'js>) -> Result<Self, kvik_core::engine::Thrown> {
+        let object = Object::from_js(value)?;
+        let array = object.get::<Array<'js>>("tests")?;
+        let mut tests = Vec::with_capacity(array.len() as usize);
+        for index in 0..array.len() {
+            tests.push(array.get(index)?);
+        }
+        Ok(Self {
+            total: object.get("total")?,
+            used_only: object.get("usedOnly")?,
+            tests,
+        })
+    }
+}
+
 /// A test to run.
-#[derive(FromJs)]
 struct Planned {
     index: usize,
     name: String,
     ignore: Option<bool>,
     timeout: Option<u32>,
     location: String,
+}
+
+impl<'js> FromJs<'js> for Planned {
+    fn from_js(value: &Value<'js>) -> Result<Self, kvik_core::engine::Thrown> {
+        let object = Object::from_js(value)?;
+        Ok(Self {
+            index: object.get("index")?,
+            name: object.get("name")?,
+            ignore: object.get("ignore")?,
+            timeout: object.get("timeout")?,
+            location: object.get("location")?,
+        })
+    }
 }
 
 /// What the run did, as the reporter of Deno names the output. A flag never goes back, also from a file to the next
@@ -301,7 +341,17 @@ impl<W: Write> Run<'_, W> {
         }
 
         let origin = format!("file://{path}");
-        let plan = match plan(runtime, self.options.filter.clone(), origin, Rc::clone(&self.events)).await {
+        let registry = match registry(runtime).await {
+            Ok(registry) => registry,
+            Err(error) => return self.uncaught(shown, &error.to_string()),
+        };
+        let plan = match plan(
+            runtime,
+            &registry,
+            self.options.filter.clone(),
+            origin,
+            Rc::clone(&self.events),
+        ) {
             Ok(plan) => plan,
             Err(error) => return self.uncaught(shown, &error.to_string()),
         };
@@ -313,7 +363,7 @@ impl<W: Write> Run<'_, W> {
             writeln!(self.out, "running {} test{plural} from {shown}", plan.tests.len())?;
         }
 
-        let before = call(runtime, "beforeAll", (), 0).await;
+        let before = call(runtime, &registry, "beforeAll", None, 0).await;
         self.replay()?;
         match before.error.or_else(|| self.fault()) {
             Some(error) => self.uncaught(shown, &error)?,
@@ -322,14 +372,14 @@ impl<W: Write> Run<'_, W> {
                     if self.stop {
                         break;
                     }
-                    self.test(runtime, test).await?;
+                    self.test(runtime, &registry, test).await?;
                 }
             }
         }
 
         self.progress.ended = true;
         self.end_output()?;
-        let after = call(runtime, "afterAll", (), 0).await;
+        let after = call(runtime, &registry, "afterAll", None, 0).await;
         self.replay()?;
         match after.error.or_else(|| self.fault()) {
             Some(error) => self.uncaught(shown, &error),
@@ -338,7 +388,12 @@ impl<W: Write> Run<'_, W> {
     }
 
     /// Run one test, and write its lines.
-    async fn test(&mut self, runtime: &Runtime, test: &Planned) -> io::Result<()> {
+    async fn test(
+        &mut self,
+        runtime: &Runtime,
+        registry: &Persistent<Object<'static>>,
+        test: &Planned,
+    ) -> io::Result<()> {
         let ignored = test.ignore == Some(true);
         self.progress.started |= !ignored;
         self.begin(test.name.clone(), test.location.clone())?;
@@ -346,7 +401,7 @@ impl<W: Write> Run<'_, W> {
             return self.finish(Status::Ignored, Duration::ZERO, 0, None);
         }
         let began = Instant::now();
-        let outcome = call(runtime, "run", (test.index,), test.timeout.unwrap_or(0)).await;
+        let outcome = call(runtime, registry, "run", Some(test.index), test.timeout.unwrap_or(0)).await;
         let elapsed = began.elapsed();
         self.replay()?;
         if self.frames.len() > 1 {
@@ -591,61 +646,107 @@ fn coarse(elapsed: Duration) -> String {
     }
 }
 
-/// The function `name` of the registry.
-async fn function<'js>(ctx: &Ctx<'js>, name: &str) -> Result<Function<'js>, Error> {
-    let promise = caught(ctx, Module::import(ctx, REGISTRY))?;
-    let registry: Object<'js> = caught(ctx, promise.into_future().await)?;
-    caught(ctx, registry.get(name))
+/// Import the registry and keep its namespace across calls into the engine.
+async fn registry(runtime: &Runtime) -> Result<Persistent<Object<'static>>, Error> {
+    let (settle, settled) = oneshot::channel();
+    let started = runtime.with(|ctx| {
+        let promise = caught(ctx, ctx.import(REGISTRY))?;
+        let settle = Rc::new(Cell::new(Some(settle)));
+        let rejected_settle = Rc::clone(&settle);
+        let fulfilled = caught(
+            ctx,
+            Function::new(ctx, "fulfilled", 1, move |ctx, args| {
+                if let Some(settle) = settle.take() {
+                    _ = settle
+                        .send(caught(ctx, Object::from_js(&args.value(0))).map(|object| Persistent::save(&object)));
+                }
+                Ok(ctx.undefined())
+            }),
+        )?;
+        let rejected = caught(
+            ctx,
+            Function::new(ctx, "rejected", 1, move |ctx, args| {
+                if let Some(settle) = rejected_settle.take() {
+                    _ = settle.send(Err(Error::Script(ScriptError::from_value(ctx, &args.value(0)))));
+                }
+                Ok(ctx.undefined())
+            }),
+        )?;
+        let promise = caught(ctx, Object::from_js(&promise))?;
+        let then: Function<'_> = caught(ctx, promise.get("then"))?;
+        caught(
+            ctx,
+            then.call_with_this(promise.as_value(), &[fulfilled.into_value(), rejected.into_value()]),
+        )?;
+        Ok(())
+    });
+    started?;
+    settled.await.map_err(|_| Error::Stopped)?
 }
 
 /// Give the registry the origin of the file and the functions for the steps, and ask it for the tests that run.
-async fn plan(
+fn plan(
     runtime: &Runtime,
+    registry: &Persistent<Object<'static>>,
     filter: Option<String>,
     origin: String,
     events: Rc<RefCell<Vec<Event>>>,
 ) -> Result<Plan, Error> {
-    runtime
-        .with(async move |ctx: Ctx<'_>| {
-            let started = {
-                let events = Rc::clone(&events);
-                Function::new(ctx.clone(), move |name: String, location: String| {
-                    events.borrow_mut().push(Event::Started { name, location });
-                })
-            };
-            let finished = Function::new(
-                ctx.clone(),
-                move |result: String, milliseconds: u32, failed_steps: usize, thrown: Option<Thrown<'_>>| {
-                    let status = match result.as_str() {
-                        "ok" => Status::Ok,
-                        "ignored" => Status::Ignored,
-                        _ => Status::Failed,
-                    };
-                    events.borrow_mut().push(Event::Finished {
-                        status,
-                        elapsed: Duration::from_millis(milliseconds.into()),
-                        failed_steps,
-                        error: text(thrown),
-                    });
-                },
-            );
-            let bind: Function<'_> = function(&ctx, "bind").await?;
+    runtime.with(|ctx| {
+        let registry = registry.restore(ctx);
+        let started = {
+            let events = Rc::clone(&events);
             caught(
-                &ctx,
-                bind.call::<_, ()>((origin, caught(&ctx, started)?, caught(&ctx, finished)?)),
-            )?;
-            caught(&ctx, function(&ctx, "plan").await?.call((filter,)))
-        })
-        .await
+                ctx,
+                Function::new(ctx, "started", 2, move |ctx, args| {
+                    events.borrow_mut().push(Event::Started {
+                        name: args.get(0)?,
+                        location: args.get(1)?,
+                    });
+                    Ok(ctx.undefined())
+                }),
+            )?
+        };
+        let finished = caught(
+            ctx,
+            Function::new(ctx, "finished", 4, move |ctx, args| {
+                let result: String = args.get(0)?;
+                let status = match result.as_str() {
+                    "ok" => Status::Ok,
+                    "ignored" => Status::Ignored,
+                    _ => Status::Failed,
+                };
+                events.borrow_mut().push(Event::Finished {
+                    status,
+                    elapsed: Duration::from_millis(args.get::<u32>(1)?.into()),
+                    failed_steps: args.get(2)?,
+                    error: text(args.get(3)?),
+                });
+                Ok(ctx.undefined())
+            }),
+        )?;
+        let bind = caught(ctx, registry.get::<Function>("bind"))?;
+        let arguments = [
+            caught(ctx, origin.into_js(ctx))?,
+            caught(ctx, started.into_js(ctx))?,
+            caught(ctx, finished.into_js(ctx))?,
+        ];
+        caught(ctx, bind.call(&arguments))?;
+        let plan = caught(ctx, registry.get::<Function>("plan"))?;
+        let filter = caught(ctx, filter.into_js(ctx))?;
+        let value = caught(ctx, plan.call(&[filter]))?;
+        caught(ctx, Plan::from_js(&value))
+    })
 }
 
-/// Call the function `name` of the registry with `args`, and wait for its outcome. A `timeout` in milliseconds, when it
-/// is not `0`, stops a busy loop too. The call ends without an outcome of the registry when it times out, when the
-/// engine becomes idle with its promise pending, and when the engine fails: its outcome has the error.
+/// Call the function `name` of the registry with an optional index, and wait for its outcome. A `timeout` in
+/// milliseconds, when it is not `0`, stops a busy loop too. The call ends without an outcome of the registry when it
+/// times out, when the engine becomes idle with its promise pending, and when the engine fails: its outcome has the error.
 async fn call(
     runtime: &Runtime,
+    registry: &Persistent<Object<'static>>,
     name: &'static str,
-    args: impl for<'js> IntoArgs<'js> + 'static,
+    index: Option<usize>,
     timeout: u32,
 ) -> Outcome {
     let (settle, settled) = oneshot::channel();
@@ -656,40 +757,59 @@ async fn call(
             .is_some_and(|deadline| Instant::now() >= deadline)
             .then(|| Outcome::error(format!("Test timed out after {timeout}ms.")))
     };
-    let started = runtime
-        .with(async move |ctx: Ctx<'_>| {
-            let promise: Promise<'_> = caught(&ctx, function(&ctx, name).await?.call(args))?;
-            let settle = Rc::new(Cell::new(Some(settle)));
-            let rejected_settle = Rc::clone(&settle);
-            let fulfilled = Function::new(ctx.clone(), move |settled: Settled<'_>| {
+    let started = runtime.with(|ctx| {
+        let registry = registry.restore(ctx);
+        let function = caught(ctx, registry.get::<Function>(name))?;
+        let argument = index.map(|index| caught(ctx, index.into_js(ctx))).transpose()?;
+        let arguments = argument.into_iter().collect::<Vec<_>>();
+        let value = caught(ctx, function.call(&arguments))?;
+        let promise = caught(ctx, kvik_core::engine::Promise::from_js(&value))?;
+        let settle = Rc::new(Cell::new(Some(settle)));
+        let rejected_settle = Rc::clone(&settle);
+        let fulfilled = caught(
+            ctx,
+            Function::new(ctx, "fulfilled", 1, move |ctx, args| {
                 if let Some(settle) = settle.take() {
-                    _ = settle.send(Outcome {
-                        error: text(settled.failure),
-                        failed_steps: settled.failed_steps,
+                    let result = caught(ctx, Settled::from_js(&args.value(0)));
+                    _ = settle.send(match result {
+                        Ok(settled) => Ok(Outcome {
+                            error: text(settled.failure),
+                            failed_steps: settled.failed_steps,
+                        }),
+                        Err(error) => Err(error),
                     });
                 }
-            });
-            let rejected = Function::new(ctx.clone(), move |reason: Value<'_>| {
+                Ok(ctx.undefined())
+            }),
+        )?;
+        let rejected = caught(
+            ctx,
+            Function::new(ctx, "rejected", 1, move |ctx, args| {
                 if let Some(settle) = rejected_settle.take() {
-                    _ = settle.send(Outcome::error(
-                        ScriptError::from_value(reason.ctx(), &reason).to_string(),
-                    ));
+                    _ = settle.send(Ok(Outcome::error(
+                        ScriptError::from_value(ctx, &args.value(0)).to_string(),
+                    )));
                 }
-            });
-            let then: Function<'_> = caught(&ctx, promise.get("then"))?;
-            caught(
-                &ctx,
-                then.call::<_, Value<'_>>((This(promise), caught(&ctx, fulfilled)?, caught(&ctx, rejected)?)),
-            )?;
-            Ok(())
-        })
-        .await;
+                Ok(ctx.undefined())
+            }),
+        )?;
+        let then: Function<'_> = caught(ctx, promise.as_object().get("then"))?;
+        caught(
+            ctx,
+            then.call_with_this(promise.as_value(), &[fulfilled.into_value(), rejected.into_value()]),
+        )?;
+        Ok(())
+    });
     let outcome = if let Err(error) = started {
         Outcome::error(error.to_string())
     } else {
         tokio::select! {
             biased;
-            outcome = settled => outcome.unwrap_or_else(|_| Outcome::error(PENDING.to_owned())),
+            outcome = settled => match outcome {
+                Ok(Ok(outcome)) => outcome,
+                Ok(Err(error)) => Outcome::error(error.to_string()),
+                Err(_) => Outcome::error(PENDING.to_owned()),
+            },
             idle = runtime.wait_for_idle() => Outcome::error(match idle {
                 Ok(()) => PENDING.to_owned(),
                 Err(error) => error.to_string(),

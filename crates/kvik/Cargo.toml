@@ -29,7 +29,6 @@ tui = ["dep:kvik-tui"]
 
 [dev-dependencies]
 kvik-core = { workspace = true, features = ["testing"] }
-rquickjs.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

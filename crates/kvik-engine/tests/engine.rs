@@ -239,3 +239,51 @@ fn a_thrown_message_keeps_all_its_text_and_a_key_keeps_its_zero_byte() {
     object.set("a", 1).unwrap();
     assert_eq!(object.get::<Option<u32>>("a\0b").unwrap(), None);
 }
+
+#[test]
+fn json_crosses_both_ways_and_a_value_without_json_gives_none() {
+    let engine = Engine::new(STACK).unwrap();
+    let ctx = engine.ctx();
+
+    let value = ctx.parse_json(r#"{"a":[1,"é"],"b":null}"#).unwrap();
+    assert_eq!(
+        ctx.stringify_json(&value).unwrap().as_deref(),
+        Some(r#"{"a":[1,"é"],"b":null}"#)
+    );
+    assert_eq!(ctx.stringify_json(&ctx.undefined()).unwrap(), None);
+
+    assert!(ctx.parse_json("{").is_err());
+    assert!(caught_message(ctx).is_some());
+    let cycle = ctx.eval("const o = {}; o.o = o; o", "test.js").unwrap();
+    assert!(ctx.stringify_json(&cycle).is_err());
+    drop(ctx.catch());
+}
+
+/// Host data that holds a JavaScript object.
+struct Held(kvik_engine::Persistent<Object<'static>>);
+
+#[test]
+fn userdata_is_found_by_its_type_and_drops_before_the_runtime() {
+    let engine = Engine::new(STACK).unwrap();
+    let ctx = engine.ctx();
+    assert!(ctx.userdata::<u32>().is_none());
+
+    ctx.set_userdata(7_u32);
+    ctx.set_userdata(8_u32);
+    ctx.set_userdata(Held(kvik_engine::Persistent::save(&Object::new(ctx).unwrap())));
+
+    assert_eq!(ctx.userdata::<u32>().as_deref(), Some(&8));
+    assert!(ctx.userdata::<Held>().unwrap().0.restore(ctx).as_value().is_object());
+}
+
+#[test]
+fn an_interrupt_throws_an_uncatchable_error() {
+    let engine = Engine::new(STACK).unwrap();
+    engine.set_interrupt(|| true);
+    let ctx = engine.ctx();
+
+    assert!(ctx.eval("try { for (;;) {} } catch { 'caught' }", "test.js").is_err());
+    let error = ctx.catch();
+    assert!(error.is_uncatchable());
+    assert!(!ctx.eval("new Error('plain')", "test.js").unwrap().is_uncatchable());
+}

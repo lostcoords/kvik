@@ -278,6 +278,33 @@ of `strings`; rquickjs frames are 15% of a native call; `fs-async` waits on the 
 `spawn_blocking`; `existsSync` of a missing file builds a full `Error` with its stack; `compute` is the same in kvik
 and in the plain QuickJS-NG command line, so its gap is the interpreter.
 
+### After the switch to kvik-engine (KVIK-32, 2026-12-06)
+
+The same scripts on the first kvik on kvik-engine, against the baseline binary of 8e255e75. Apple arm64, 8 cores, load
+average 4 to 6. Release profile, Node 26.10.0, 5 runs of each script, alternating the three binaries. Median (range).
+
+| case | before ms | after ms | node ms | after / before |
+| --- | --- | --- | --- | --- |
+| calls/encode-empty x3M | 772 (770–790) | 627 (623–636) | 366 (365–367) | 0.81× |
+| calls/performance-now x3M | 259 (257–264) | 205 (201–222) | 68 (67–71) | 0.79× |
+| compute/json-regex-map | 640 (631–659) | 588 (578–594) | 210 (207–220) | 0.92× |
+| fs-async/stat-sequential x50k | 769 (697–775) | 761 (751–789) | 521 (487–538) | 0.99× |
+| fs-async/stat-parallel 10x5000 | 608 (517–624) | 648 (618–698) | 161 (143–187) | 1.07× |
+| fs-sync/statSync x200k | 549 (535–557) | 507 (506–511) | 199 (194–215) | 0.92× |
+| fs-sync/existsSync-missing x200k | 328 (327–339) | 302 (294–316) | 94 (91–101) | 0.92× |
+| fs-sync/readFileSync-utf8 x50k | 741 (710–768) | 708 (695–717) | 527 (522–541) | 0.96× |
+| jobs/await x1M | 290 (286–299) | 269 (268–271) | 24 (24–24) | 0.93× |
+| jobs/then-chain x300k | 200 (191–213) | 205 (204–223) | 35 (35–38) | 1.02× |
+| jobs/timers-at-once x10k | 15 (15–15) | 12 (12–13) | 6 (5–6) | 0.84× |
+| strings/encode-decode-1.2MB x200 | 861 (851–871) | 763 (747–765) | 144 (144–145) | 0.89× |
+| strings/encode-short x300k | 102 (101–104) | 83 (81–86) | 55 (54–57) | 0.82× |
+| strings/buffer-1.2MB x200 | 852 (847–877) | 752 (744–774) | 139 (139–141) | 0.88× |
+
+Native calls are 19 to 21% faster, and strings 11 to 18%: no class object around each native function, and one UTF-8
+pass for each string. The jobs stay the same, as the engine runs them. `fs-async/stat-parallel` is 7% slower with
+overlapping ranges: its futures now settle through the event loop as macrotasks, where rquickjs resolved them inside its
+own poll.
+
 ## kvik, Node, Bun, and Deno
 
 `mise run bench-runtimes` compares the four runtimes on the work of a CLI. It builds a release kvik, pins Node,

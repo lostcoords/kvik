@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use kvik_engine::{
-    Code, Ctx, Engine, FromJs, Function, IntoJs, JobResult, Loader, Object, Result, Source, Thrown, Value,
+    Code, Compiler, Ctx, Engine, FromJs, Function, IntoJs, JobResult, Loader, Object, Result, Source, Thrown, Value,
 };
 
 const STACK: usize = 1 << 20;
@@ -80,7 +80,7 @@ fn join(base: &str, name: &str) -> String {
 /// The module of `bytes`, compiled with the name `name`.
 #[expect(unsafe_code, reason = "bytecode comes with a promise of its origin")]
 fn bytecode_code<'js>(ctx: Ctx<'js>, bytes: &[u8], name: &str) -> Result<Code<'js>> {
-    // SAFETY: the bytes come from `compile_module` of this build in the same test.
+    // SAFETY: the bytes come from a `Compiler` of this build in the same test.
     unsafe { Code::bytecode(ctx, bytes, name) }
 }
 
@@ -322,16 +322,16 @@ fn a_native_module_exports_its_properties_by_name() {
 
 #[test]
 fn bytecode_compiled_on_one_engine_runs_on_another() {
-    let (base, lib) = {
-        let compiler = Engine::new(STACK).unwrap();
-        let ctx = compiler.ctx();
+    let (lib, base) = {
+        let compiler = Compiler::new().unwrap();
         (
-            ctx.compile_module("export const base = 41;", "/app/base.js").unwrap(),
-            ctx.compile_module(
-                "import { base } from './base.js'; export const answer = base + 1;",
-                "/app/lib.js",
-            )
-            .unwrap(),
+            compiler
+                .compile(
+                    "import { base } from './base.js'; export const answer = base + 1;",
+                    "/app/lib.js",
+                )
+                .unwrap(),
+            compiler.compile("export const base = 41;", "/app/base.js").unwrap(),
         )
     };
     let mut host = Host::new(&[(
@@ -350,11 +350,7 @@ fn bytecode_compiled_on_one_engine_runs_on_another() {
 #[test]
 fn compiled_bytecode_has_no_source_text() {
     let source = "export function marker() { return 'visible'; }";
-    let bytes = Engine::new(STACK)
-        .unwrap()
-        .ctx()
-        .compile_module(source, "/app/compiled.js")
-        .unwrap();
+    let bytes = Compiler::new().unwrap().compile(source, "/app/compiled.js").unwrap();
     let mut host = Host::new(&[
         ("/app/text.js", source),
         (
@@ -374,10 +370,9 @@ fn compiled_bytecode_has_no_source_text() {
 
 #[test]
 fn bytecode_loaded_under_another_name_is_refused() {
-    let bytes = Engine::new(STACK)
+    let bytes = Compiler::new()
         .unwrap()
-        .ctx()
-        .compile_module("export const value = 1;", "/app/original.js")
+        .compile("export const value = 1;", "/app/original.js")
         .unwrap();
     let mut host = Host::new(&[]);
     host.bytecode.insert("/app/renamed.js", bytes);
@@ -393,12 +388,13 @@ fn bytecode_loaded_under_another_name_is_refused() {
 
 #[test]
 fn a_syntax_error_fails_the_compile_and_the_load() {
+    let error = Compiler::new()
+        .unwrap()
+        .compile("export const = ;", "/app/bad.js")
+        .unwrap_err();
+    assert!(error.0.starts_with("SyntaxError: "), "{error}");
+
     let engine = engine_with(Host::new(&[("/app/bad.js", "export const = ;")]));
-    let ctx = engine.ctx();
-
-    assert!(ctx.compile_module("export const = ;", "/app/bad.js").is_err());
-    assert_eq!(field(&ctx.catch(), "name"), "SyntaxError");
-
     let reason = import(&engine, "/app/bad.js").unwrap_err();
     assert_eq!(field(&reason, "name"), "SyntaxError");
 }

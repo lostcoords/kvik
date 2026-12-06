@@ -10,7 +10,6 @@ publish = false
 
 [dependencies]
 kvik-core.workspace = true
-rquickjs.workspace = true
 
 [dev-dependencies]
 kvik-core = { workspace = true, features = ["testing"] }

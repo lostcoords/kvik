@@ -8,8 +8,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Once, PoisonError};
 
+use kvik_core::engine::Ctx;
 use kvik_term::Input;
-use rquickjs::Ctx;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGQUIT, SIGTERM};
 use signal_hook::iterator::Signals;
 use tokio::sync::{mpsc, oneshot};
@@ -104,17 +104,20 @@ pub(crate) fn open_device() -> io::Result<Opened> {
 
 /// Give the display of `opened` to `frames`, and start the frame loop and the answers to the requests of the
 /// JavaScript of `ctx`.
-pub(crate) fn start(ctx: &Ctx<'_>, frames: &Rc<Frames>, opened: Opened) {
-    frames.set_display(Arc::clone(&opened.display));
+pub(crate) fn start(ctx: Ctx<'_>, frames: &Rc<Frames>, opened: Opened) {
+    let Ok(handle) = kvik_core::native::state(ctx) else {
+        return;
+    };
+    frames.open(Arc::clone(&opened.display), ctx.hold());
     let (show, shown) = oneshot::channel();
     _ = show.send(());
-    ctx.spawn(term::drive(
-        ctx.clone(),
+    tokio::task::spawn_local(term::drive(
+        handle,
         Rc::clone(frames),
         Arc::clone(&opened.display),
         shown,
     ));
-    ctx.spawn(serve(
+    tokio::task::spawn_local(serve(
         Rc::clone(frames),
         opened.display,
         opened.requests,

@@ -2,11 +2,10 @@
 #![cfg(feature = "testing")]
 
 use kvik_core::error::caught;
-use rquickjs::Ctx;
 
 #[tokio::test(flavor = "local")]
 async fn only_the_main_module_has_import_meta_main() {
-    let runtime = kvik_core::testing::runtime("main-module").await;
+    let runtime = kvik_core::testing::runtime("main-module");
     let folder = kvik_core::testing::folder("main-module-files");
     std::fs::write(
         folder.join("main.ts"),
@@ -23,13 +22,11 @@ async fn only_the_main_module_has_import_meta_main() {
     runtime.import(folder.join("other.ts").to_str().unwrap()).await.unwrap();
 
     let result = runtime
-        .with(async |ctx: Ctx<'_>| {
-            caught(
-                &ctx,
-                ctx.eval::<String, _>("`${globalThis.result} ${globalThis.other}`"),
-            )
+        .with(|ctx| {
+            let value = caught(ctx, ctx.eval("`${globalThis.result} ${globalThis.other}`", "test.js"))?;
+            caught(ctx, kvik_core::engine::FromJs::from_js(&value))
         })
-        .await
         .unwrap();
+    let result: String = result;
     assert_eq!(result, "true false false");
 }

@@ -1,4 +1,4 @@
-//! kvik: a small JavaScript and TypeScript runtime for CLIs and TUIs, on QuickJS (rquickjs) and tokio.
+//! kvik: a small JavaScript and TypeScript runtime for CLIs and TUIs, on QuickJS-NG (kvik-engine) and tokio.
 //!
 //! This crate gathers the crates of kvik. It re-exports the core, [`kvik_core`], and each module crate of its features,
 //! and [`install`] adds the modules of the features to a runtime. A host that needs another order or its own settings,

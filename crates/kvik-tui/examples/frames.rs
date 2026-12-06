@@ -160,11 +160,10 @@ async fn measure(settings: &Settings) -> Result<Report, String> {
     });
 
     let cache = std::env::temp_dir().join(format!("kvik-frames-{}", std::process::id()));
-    let runtime = Runtime::new_with(Options {
+    let runtime = Runtime::new(Options {
         cache: Some(cache),
         ..Options::default()
     })
-    .await
     .map_err(|error| error.to_string())?;
     let faults = Arc::new(AtomicUsize::new(0));
     let fault_count = Arc::clone(&faults);

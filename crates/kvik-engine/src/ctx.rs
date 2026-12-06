@@ -1,8 +1,10 @@
 //! The handle of the context.
 
+use std::any::TypeId;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
+use std::rc::Rc;
 
 use kvik_engine_sys as qjs;
 
@@ -104,6 +106,65 @@ impl<'js> Ctx<'js> {
                 flags.cast_signed(),
             ))
         }
+    }
+
+    /// The value of the JSON text `text`, as `JSON.parse` gives it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Thrown`] with a `SyntaxError` when `text` is no JSON.
+    pub fn parse_json(self, text: &str) -> Result<Value<'js>> {
+        let terminated = [text.as_bytes(), b"\0"].concat();
+        // SAFETY: QuickJS reads `text.len()` bytes and the zero byte after them, and gives a new value or the exception
+        // marker.
+        unsafe {
+            self.check(qjs::JS_ParseJSON(
+                self.as_ptr(),
+                terminated.as_ptr().cast(),
+                text.len(),
+                c"<json>".as_ptr(),
+            ))
+        }
+    }
+
+    /// The JSON text of `value`, as `JSON.stringify` gives it, or `None` for a value that has none, such as
+    /// `undefined`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Thrown`] when a `toJSON` throws, or for a cycle or a `BigInt`.
+    pub fn stringify_json(self, value: &Value<'js>) -> Result<Option<String>> {
+        // SAFETY: QuickJS borrows the value, and gives a new string, `undefined`, or the exception marker.
+        let text = unsafe {
+            self.check(qjs::JS_JSONStringify(
+                self.as_ptr(),
+                value.as_raw(),
+                qjs::JS_UNDEFINED,
+                qjs::JS_UNDEFINED,
+            ))?
+        };
+        if text.is_undefined() {
+            return Ok(None);
+        }
+        Ok(Some(crate::Str::of(&text)?.to_string_lossy().into_owned()))
+    }
+
+    /// Keep `value` in the engine as the data of its type `T`, for the natives that read it with
+    /// [`Ctx::userdata`]. A later value of the type replaces it. The engine drops the data before it frees its
+    /// objects, so a [`Persistent`](crate::Persistent) in it frees its value.
+    pub fn set_userdata<T: 'static>(self, value: T) {
+        let replaced = self
+            .shared()
+            .userdata
+            .borrow_mut()
+            .insert(TypeId::of::<T>(), Rc::new(value));
+        drop(replaced);
+    }
+
+    /// The data of type `T` that [`Ctx::set_userdata`] keeps, or `None` when the engine has none.
+    pub fn userdata<T: 'static>(self) -> Option<Rc<T>> {
+        let data = self.shared().userdata.borrow().get(&TypeId::of::<T>()).cloned()?;
+        data.downcast().ok()
     }
 
     /// Throw `value`.

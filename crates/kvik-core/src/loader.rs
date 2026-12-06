@@ -6,9 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use rquickjs::loader::{ImportAttributes, Loader, Resolver};
-use rquickjs::module::Declared;
-use rquickjs::{Ctx, Exception, Module};
+use kvik_engine::{Code, Ctx, Loader, Source, Thrown};
 use url::Url;
 
 use crate::error::{ErrorClass, throw};
@@ -25,8 +23,8 @@ impl BakedModules {
     ///
     /// # Safety
     ///
-    /// Each bytecode of `table` comes from `kvik_build::bake` of a build with the same rquickjs version, for a target of
-    /// the same byte order. The engine reads bytecode without checks.
+    /// Each bytecode of `table` comes from `kvik_build::bake` of a build with the same kvik-engine, for a target of the
+    /// same byte order. The engine reads bytecode without checks.
     #[expect(
         unsafe_code,
         reason = "the caller vouches for bytecode that the engine reads without checks"
@@ -38,7 +36,7 @@ impl BakedModules {
 
 /// Where the code of a built-in module comes from.
 #[derive(Debug, Clone, Copy)]
-enum Source {
+enum Builtin {
     /// Bytecode of [`BakedModules`].
     Bytecode(&'static [u8]),
     /// A native module.
@@ -56,10 +54,8 @@ struct Compiled {
 /// `<prefix>:internal/`.
 #[derive(Debug)]
 pub(crate) struct Modules {
-    table: HashMap<&'static str, Source>,
+    table: HashMap<&'static str, Builtin>,
     prefixes: HashSet<&'static str>,
-    /// The name of the main module, whose `import.meta.main` is `true`.
-    pub(crate) main: Option<String>,
     /// The modules of a compiled program by name. With a program, the loader reads no module file.
     program: Option<HashMap<String, Compiled>>,
     /// The name of each module of the program by the path that its `import.meta` shows, and by each absolute path that
@@ -73,7 +69,6 @@ impl Modules {
         let mut modules = Self {
             table: HashMap::new(),
             prefixes: HashSet::new(),
-            main: None,
             program: None,
             paths: HashMap::new(),
         };
@@ -84,7 +79,7 @@ impl Modules {
 
     /// Add the native module `name`.
     pub(crate) fn insert_native(&mut self, name: &'static str) {
-        self.insert(name, Source::Native);
+        self.insert(name, Builtin::Native);
     }
 
     /// Take each file module from `program`.
@@ -107,7 +102,7 @@ impl Modules {
     /// Add each module of `baked`.
     pub(crate) fn insert_baked(&mut self, baked: BakedModules) {
         for (name, bytes) in baked.0 {
-            self.insert(name, Source::Bytecode(bytes));
+            self.insert(name, Builtin::Bytecode(bytes));
         }
     }
 
@@ -116,7 +111,7 @@ impl Modules {
     /// # Panics
     ///
     /// Panics when a module of the name exists already: two tables of the host give it, a fault of the host.
-    fn insert(&mut self, name: &'static str, source: Source) {
+    fn insert(&mut self, name: &'static str, source: Builtin) {
         if let Some((prefix, _)) = name.split_once(':') {
             self.prefixes.insert(prefix);
         }
@@ -140,31 +135,22 @@ impl Modules {
     }
 }
 
-/// Declare the module of `bytes`, a bytecode of [`BakedModules`].
-#[expect(unsafe_code, reason = "the engine reads bytecode without checks")]
-fn load_bytecode<'js>(ctx: &Ctx<'js>, bytes: &'static [u8]) -> rquickjs::Result<Module<'js, Declared>> {
-    // SAFETY: `BakedModules::new` requires bytecode from `kvik_build::bake` of the same rquickjs version for a target
-    // of the same byte order, so the bytecode is valid for this engine.
-    unsafe { Module::load(ctx.clone(), bytes) }
-}
-
-/// The resolver of every module name. A built-in name and an absolute path stay as they are. A `./` or `../` name
-/// starts in the folder of the importer. A bare name of a module of Node, such as `fs`, is `node:fs`.
+/// The loader of every module. It resolves a built-in name and an absolute path as they are, a `./` or `../` name in the
+/// folder of the importer, and a bare name of a module of Node, such as `fs`, as `node:fs`. It loads a native module,
+/// the bytecode of a built-in module, a `.ts` file through the strip cache, or a `.js` file as it is.
+///
+/// A built-in module has its name as `import.meta.url`. A file module has its `file:` URL, its `filename`, and its
+/// `dirname`. The engine gives `main`.
 #[derive(Debug)]
-pub(crate) struct NameResolver {
+pub(crate) struct ModuleLoader {
     pub(crate) modules: Rc<RefCell<Modules>>,
+    pub(crate) cache: Cache,
     /// Every module can import the `<prefix>:internal/` modules, as in the tests of a host.
     pub(crate) internal_imports: bool,
 }
 
-impl Resolver for NameResolver {
-    fn resolve<'js>(
-        &mut self,
-        ctx: &Ctx<'js>,
-        base: &str,
-        name: &str,
-        _attributes: Option<ImportAttributes<'js>>,
-    ) -> rquickjs::Result<String> {
+impl Loader for ModuleLoader {
+    fn resolve(&self, ctx: Ctx<'_>, base: &str, name: &str) -> Result<String, Thrown> {
         let modules = self.modules.borrow();
         if let Some(prefix) = modules.prefix(name) {
             let internal = name[prefix.len() + 1..].starts_with("internal/");
@@ -215,7 +201,11 @@ impl Resolver for NameResolver {
         if let Some(name) = modules.paths.get(&path) {
             return Ok(name.clone());
         }
-        if modules.program.is_none() && !path.exists() {
+        if let Some(program) = &modules.program {
+            if program.contains_key(name) {
+                return Ok(name.to_owned());
+            }
+        } else if !path.exists() {
             let importer = if base.is_empty() {
                 String::new()
             } else {
@@ -229,65 +219,15 @@ impl Resolver for NameResolver {
         }
         Ok(path.to_string_lossy().into_owned())
     }
-}
 
-/// The name of the package that a bare module name asks for: its first segment, or two with a scope as in `@a/b/c`.
-fn package_name(name: &str) -> &str {
-    let mut end = name.len();
-    let mut segments = name.match_indices('/').map(|(index, _)| index);
-    if name.starts_with('@') {
-        segments.next();
-    }
-    if let Some(index) = segments.next() {
-        end = index;
-    }
-    &name[..end]
-}
-
-/// Throw a new `Error` with the Node `code` and `message`.
-fn throw_coded(ctx: &Ctx<'_>, code: &str, message: &str) -> rquickjs::Error {
-    let built = Exception::from_message(ctx.clone(), message).and_then(|error| {
-        error.set("code", code)?;
-        Ok(error)
-    });
-    match built {
-        Ok(error) => ctx.throw(error.into_value()),
-        Err(error) => error,
-    }
-}
-
-/// Load a native module, the bytecode of a built-in module, a `.ts` file through the strip cache, or a `.js` file as
-/// it is. A bytecode module gets its built-in name as `import.meta.url`, and `main` is `false`. A file module gets its
-/// `file:` URL, its `filename`, its `dirname`, and `main`.
-#[derive(Debug)]
-pub(crate) struct ModuleLoader {
-    modules: Rc<RefCell<Modules>>,
-    cache: Cache,
-}
-
-impl ModuleLoader {
-    pub(crate) fn new(modules: Rc<RefCell<Modules>>, cache: Cache) -> Self {
-        Self { modules, cache }
-    }
-}
-
-impl Loader for ModuleLoader {
-    fn load<'js>(
-        &mut self,
-        ctx: &Ctx<'js>,
-        name: &str,
-        _attributes: Option<ImportAttributes<'js>>,
-    ) -> rquickjs::Result<Module<'js, Declared>> {
-        let source = self.modules.borrow().table.get(name).copied();
-        match source {
-            Some(Source::Native) => return Module::declare_def::<native::Native, _>(ctx.clone(), name),
-            Some(Source::Bytecode(bytes)) => {
-                let module = load_bytecode(ctx, bytes)?;
-                let meta = module.meta()?;
-                meta.set("url", name)?;
-                meta.set("main", false)?;
-                return Ok(module);
-            }
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>, Thrown> {
+        let builtin = self.modules.borrow().table.get(name).copied();
+        match builtin {
+            Some(Builtin::Native) => return native::exports(ctx, name).map(Source::Native),
+            // SAFETY: `BakedModules::new` requires bytecode from `kvik_build::bake` of the same kvik-engine for a
+            // target of the same byte order.
+            #[expect(unsafe_code, reason = "the engine reads bytecode without checks")]
+            Some(Builtin::Bytecode(bytes)) => return unsafe { Code::bytecode(ctx, bytes, name) }.map(Source::from),
             None => {}
         }
         if self.modules.borrow().prefix(name).is_some() {
@@ -306,14 +246,11 @@ impl Loader for ModuleLoader {
                     &format!("the compiled program has no module {name}: give it to kvik compile with --include"),
                 ));
             };
-            let module = load_compiled(ctx, &compiled.bytecode)?;
-            set_file_meta(
-                ctx,
-                &module,
-                &compiled.path,
-                self.modules.borrow().main.as_deref() == Some(name),
-            )?;
-            return Ok(module);
+            // SAFETY: `Program::read` checks the stamp of the program, so a kvik of this version and this engine
+            // wrote the bytecode, and `Program::compile` wrote it in this process otherwise.
+            #[expect(unsafe_code, reason = "the engine reads bytecode without checks")]
+            let code = unsafe { Code::bytecode(ctx, &compiled.bytecode, name) }?;
+            return file_meta(ctx, code, &compiled.path).map(Source::from);
         }
 
         let path = Path::new(name);
@@ -337,15 +274,12 @@ impl Loader for ModuleLoader {
                 ));
             }
         };
-
-        let module = Module::declare(ctx.clone(), name, code)?;
-        set_file_meta(ctx, &module, path, self.modules.borrow().main.as_deref() == Some(name))?;
-        Ok(module)
+        file_meta(ctx, Code::text(ctx, code, name)?, path).map(Source::from)
     }
 }
 
-/// Give the file module `module` of `path` its `import.meta`: its `file:` URL, its `filename`, its `dirname`, and `main`.
-fn set_file_meta<'js>(ctx: &Ctx<'js>, module: &Module<'js, Declared>, path: &Path, main: bool) -> rquickjs::Result<()> {
+/// `code` of the file `path`, with its `file:` URL, its `filename`, and its `dirname` in `import.meta`.
+fn file_meta<'js>(ctx: Ctx<'js>, code: Code<'js>, path: &Path) -> Result<Code<'js>, Thrown> {
     let url = Url::from_file_path(path).map_err(|()| {
         throw(
             ctx,
@@ -353,20 +287,34 @@ fn set_file_meta<'js>(ctx: &Ctx<'js>, module: &Module<'js, Declared>, path: &Pat
             &format!("{} has no file URL", path.display()),
         )
     })?;
-    let meta = module.meta()?;
-    meta.set("url", url.as_str())?;
-    meta.set("filename", path.to_str())?;
-    meta.set("dirname", path.parent().and_then(Path::to_str))?;
-    meta.set("main", main)?;
-    Ok(())
+    code.meta("url", url.as_str())?
+        .meta("filename", path.to_str())?
+        .meta("dirname", path.parent().and_then(Path::to_str))
 }
 
-/// Declare the module of `bytes`, a bytecode of a compiled program.
-#[expect(unsafe_code, reason = "the engine reads bytecode without checks")]
-fn load_compiled<'js>(ctx: &Ctx<'js>, bytes: &[u8]) -> rquickjs::Result<Module<'js, Declared>> {
-    // SAFETY: `Program::read` checks the stamp of the program, so a kvik of this version and this rquickjs version
-    // wrote the bytecode, and `Program::compile` wrote it in this process otherwise.
-    unsafe { Module::load(ctx.clone(), bytes) }
+/// The name of the package that a bare module name asks for: its first segment, or two with a scope as in `@a/b/c`.
+fn package_name(name: &str) -> &str {
+    let mut end = name.len();
+    let mut segments = name.match_indices('/').map(|(index, _)| index);
+    if name.starts_with('@') {
+        segments.next();
+    }
+    if let Some(index) = segments.next() {
+        end = index;
+    }
+    &name[..end]
+}
+
+/// Throw a new `Error` with the Node `code` and `message`.
+fn throw_coded(ctx: Ctx<'_>, code: &str, message: &str) -> Thrown {
+    let thrown = ctx.throw_error(message);
+    let error = ctx.catch();
+    if let Some(object) = kvik_engine::Object::from_value(error.clone())
+        && object.set("code", code).is_err()
+    {
+        return thrown;
+    }
+    ctx.throw(error)
 }
 
 #[cfg(test)]
@@ -374,8 +322,7 @@ mod tests {
     use std::cell::RefCell;
     use std::rc::Rc;
 
-    use rquickjs::loader::Loader;
-    use rquickjs::{Context, Module, Runtime, WriteOptions};
+    use kvik_engine::{Engine, JobResult, Object, Promise};
 
     use super::{BakedModules, ModuleLoader, Modules};
     use crate::strip::Cache;
@@ -395,28 +342,27 @@ mod tests {
     #[test]
     fn a_built_in_module_has_its_name_as_its_url_and_no_folder() {
         let folder = crate::testing::folder("a_built_in_module_has_its_name_as_its_url_and_no_folder");
-        let runtime = Runtime::new().unwrap();
-        let context = Context::full(&runtime).unwrap();
-        let bytes = context.with(|ctx| {
-            let module = Module::declare(ctx, "test:module", "export const answer = 42;").unwrap();
-            module.write(WriteOptions::default()).unwrap()
-        });
-        let table = Box::leak(Box::new([("test:module", &*Box::leak(bytes.into_boxed_slice()))]));
-        // SAFETY: the engine of this test wrote the bytecode.
-        #[expect(unsafe_code, reason = "the test gives the bytecode that it wrote")]
+        let source = "export const url = import.meta.url; export const folder = 'dirname' in import.meta;";
+        let bytes = kvik_build::compile(&[("test:module".to_owned(), source.to_owned())]).unwrap();
+        let table = Box::leak(Box::new([(
+            "test:module",
+            &*Box::leak(bytes[0].clone().into_boxed_slice()),
+        )]));
+        // SAFETY: kvik-build of this build wrote the bytecode.
+        #[expect(unsafe_code, reason = "the test gives the bytecode that it compiled")]
         let baked = unsafe { BakedModules::new(table) };
-
-        let (url, dirname) = context.with(|ctx| {
-            let module = ModuleLoader::new(Rc::new(RefCell::new(Modules::new(baked))), Cache::new(folder))
-                .load(&ctx, "test:module", None)
-                .unwrap();
-            let meta = module.meta().unwrap();
-            (
-                meta.get::<_, String>("url").unwrap(),
-                meta.contains_key("dirname").unwrap(),
-            )
+        let engine = Engine::new(1 << 20).unwrap();
+        engine.set_loader(ModuleLoader {
+            modules: Rc::new(RefCell::new(Modules::new(baked))),
+            cache: Cache::new(folder),
+            internal_imports: false,
         });
 
-        assert_eq!((url.as_str(), dirname), ("test:module", false));
+        let promise = Promise::from_value(engine.ctx().import("test:module").unwrap()).unwrap();
+        while !matches!(engine.run_job(), JobResult::Idle) {}
+        let namespace = Object::from_value(promise.result()).unwrap();
+
+        assert_eq!(namespace.get::<String>("url").unwrap(), "test:module");
+        assert!(!namespace.get::<bool>("folder").unwrap());
     }
 }

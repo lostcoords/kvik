@@ -5,12 +5,13 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
+use kvik_core::engine::{Array, Ctx, Function, Object, Str, Type, Value};
 use kvik_term::{Cursor, CursorShape, Screen, Style, graphemes};
-use rquickjs::{Array, Ctx, Exception, Function, Object, Value};
 
 use super::Frames;
 use super::style::Patch;
 use crate::display::Display;
+use kvik_core::error::{ErrorClass, throw};
 
 /// A size on one axis: cells, or a percent of the length of the parent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -328,25 +329,26 @@ struct Reader<'js> {
 
 impl<'js> Reader<'js> {
     /// The cell style of `style`, with `over` on top.
-    fn style(&self, style: &Value<'js>, over: &Value<'js>) -> rquickjs::Result<Style> {
+    fn style(&self, style: &Value<'js>, over: &Value<'js>) -> kvik_core::engine::Result<Style> {
         let mut patch = Patch::default();
-        patch.add(&self.ctx, style)?;
-        patch.add(&self.ctx, over)?;
+        patch.add(self.ctx, style)?;
+        patch.add(self.ctx, over)?;
         Ok(patch.style(self.truecolor))
     }
 
     /// The shown rows of the list `index` in `area`, each with its rect, its text, its style, and whether it is the
     /// selected row. Moves the state of the list, so its selected item shows, and gives it the rows and the items.
-    fn list_rows(&mut self, index: usize, area: Area, ops: &mut Vec<Op>) -> rquickjs::Result<()> {
+    fn list_rows(&mut self, index: usize, area: Area, ops: &mut Vec<Op>) -> kvik_core::engine::Result<()> {
         let Some(source) = self.lists.get(index) else {
             return Ok(());
         };
         let (items, state) = (source.items.clone(), source.state.clone());
+        let item_count = usize::try_from(items.len()).unwrap_or(usize::MAX);
         let (style, selected_style) = (source.style.clone(), source.selected_style.clone());
         let selected = position(state.get("selectedIndex")?);
         let offset = position(state.get("scroll")?).unwrap_or(0);
         let height = usize::from(area.height);
-        let (selected, offset) = window(items.len(), selected, offset, height);
+        let (selected, offset) = window(item_count, selected, offset, height);
         state.set(
             "selectedIndex",
             selected.and_then(|selected| i64::try_from(selected).ok()).unwrap_or(-1),
@@ -354,13 +356,14 @@ impl<'js> Reader<'js> {
         state.set("scroll", offset)?;
         state.set("height", height)?;
         state.set("length", items.len())?;
-        let none = Value::new_undefined(self.ctx.clone());
-        for row in 0..height.min(items.len().saturating_sub(offset)) {
-            let item: Value<'js> = items.get(offset + row)?;
-            let (text, own) = if let Some(text) = item.as_string() {
-                (text.to_string()?, none.clone())
+        let none = self.ctx.undefined();
+        for row in 0..height.min(item_count.saturating_sub(offset)) {
+            let item: Value<'js> = items.get(u32::try_from(offset + row).unwrap_or(u32::MAX))?;
+            let (text, own) = if let Some(text) = text_of(&item) {
+                (text, none.clone())
             } else {
-                let object = Object::from_value(item)?;
+                let object = Object::from_value(item)
+                    .ok_or_else(|| throw(self.ctx, ErrorClass::TypeError, "expected an object"))?;
                 (object.get("text")?, object.get("style")?)
             };
             let base = if own.is_undefined() { style.clone() } else { own };
@@ -378,7 +381,7 @@ impl<'js> Reader<'js> {
 
     /// The draws of the input `index` in `area`: its text or its placeholder, its selection, and with the focus its cursor.
     /// Moves the scroll of the state so the caret shows, and gives the state the cells that show.
-    fn input_ops(&mut self, index: usize, area: Area, ops: &mut Vec<Op>) -> rquickjs::Result<()> {
+    fn input_ops(&mut self, index: usize, area: Area, ops: &mut Vec<Op>) -> kvik_core::engine::Result<()> {
         let Some(source) = self.inputs.get(index) else {
             return Ok(());
         };
@@ -392,12 +395,13 @@ impl<'js> Reader<'js> {
             source.selection_style.clone(),
         );
         let units = value.encode_utf16().count();
-        let offset = |name: &str| -> rquickjs::Result<usize> { Ok(position(state.get(name)?).unwrap_or(0).min(units)) };
+        let offset =
+            |name: &str| -> kvik_core::engine::Result<usize> { Ok(position(state.get(name)?).unwrap_or(0).min(units)) };
         let (start, end) = (offset("selectionStart")?, offset("selectionEnd")?);
         let (from, to) = (start.min(end), start.max(end));
-        let backward = state.get::<_, Option<String>>("selectionDirection")?.as_deref() == Some("backward");
+        let backward = state.get::<Option<String>>("selectionDirection")?.as_deref() == Some("backward");
         let caret = if backward { from } else { to };
-        let none = Value::new_undefined(self.ctx.clone());
+        let none = self.ctx.undefined();
         let cell = self.style(&style, &none)?;
         let selection = self.style(&style, &selection_style)?;
         let glyphs = glyphs(&value, password);
@@ -422,8 +426,8 @@ impl<'js> Reader<'js> {
             (usize::from(shift), 0, shift)
         };
         state.set("scroll", scroll)?;
-        state.set("width", area.width)?;
-        state.set("height", area.height)?;
+        state.set("width", u32::from(area.width))?;
+        state.set("height", u32::from(area.height))?;
         if value.is_empty()
             && let Some(placeholder) = placeholder
         {
@@ -476,7 +480,7 @@ impl<'js> Reader<'js> {
     }
 
     /// Read an input or a text area.
-    fn input_node(&mut self, object: &Object<'js>, multiline: bool, sizing: Sizing) -> rquickjs::Result<Node> {
+    fn input_node(&mut self, object: &Object<'js>, multiline: bool, sizing: Sizing) -> kvik_core::engine::Result<Node> {
         let state: Object<'js> = object.get("state")?;
         let value: String = state.get("value")?;
         self.inputs.push(InputSource {
@@ -484,8 +488,8 @@ impl<'js> Reader<'js> {
             value: value.clone(),
             multiline,
             placeholder: object.get("placeholder")?,
-            password: object.get::<_, Option<String>>("type")?.as_deref() == Some("password"),
-            focused: object.get::<_, Option<bool>>("focused")?.unwrap_or(false),
+            password: object.get::<Option<String>>("type")?.as_deref() == Some("password"),
+            focused: object.get::<Option<bool>>("focused")?.unwrap_or(false),
             style: object.get("style")?,
             placeholder_style: object.get("placeholderStyle")?,
             selection_style: object.get("selectionStyle")?,
@@ -499,7 +503,7 @@ impl<'js> Reader<'js> {
     }
 
     /// Read a list. Only the length of its items counts now; the draw reads the items that show.
-    fn list_node(&mut self, object: &Object<'js>, sizing: Sizing) -> rquickjs::Result<Node> {
+    fn list_node(&mut self, object: &Object<'js>, sizing: Sizing) -> kvik_core::engine::Result<Node> {
         let items: Array<'js> = object.get("items")?;
         let length = items.len();
         self.lists.push(ListSource {
@@ -510,28 +514,30 @@ impl<'js> Reader<'js> {
         });
         Ok(Node::List {
             index: self.lists.len() - 1,
-            length,
+            length: usize::try_from(length).unwrap_or(usize::MAX),
             sizing,
         })
     }
 
     /// Read the element `value`. Each `paint` element adds its draw function to `draws`.
-    fn node(&mut self, value: Value<'js>) -> rquickjs::Result<Node> {
-        let object: Object<'js> = Object::from_value(value)?;
+    #[expect(clippy::too_many_lines, reason = "the element variants are read together")]
+    fn node(&mut self, value: Value<'js>) -> kvik_core::engine::Result<Node> {
+        let object: Object<'js> =
+            Object::from_value(value).ok_or_else(|| throw(self.ctx, ErrorClass::TypeError, "expected an object"))?;
         let sizing = Sizing {
             width: dimension(object.get("width")?),
             height: dimension(object.get("height")?),
             grow: cells(object.get("grow")?).unwrap_or(0),
         };
         let kind: String = object.get("kind")?;
-        let ctx = self.ctx.clone();
-        let none = || Value::new_undefined(ctx.clone());
+        let ctx = self.ctx;
+        let none = || ctx.undefined();
         Ok(match kind.as_str() {
             "text" => Node::Text {
                 content: object.get("content")?,
-                wrap: object.get::<_, Option<bool>>("wrap")?.unwrap_or(true),
+                wrap: object.get::<Option<bool>>("wrap")?.unwrap_or(true),
                 scroll: usize::from(cells(object.get("scroll")?).unwrap_or(0)),
-                align: match object.get::<_, Option<String>>("align")?.as_deref() {
+                align: match object.get::<Option<String>>("align")?.as_deref() {
                     Some("center") => Align::Center,
                     Some("right") => Align::Right,
                     _ => Align::Left,
@@ -540,7 +546,10 @@ impl<'js> Reader<'js> {
                 sizing,
             },
             "column" | "row" => {
-                let children: Vec<Value<'js>> = object.get("children")?;
+                let children: Array<'js> = object.get("children")?;
+                let children = (0..children.len())
+                    .map(|index| children.get(index))
+                    .collect::<Result<Vec<_>, _>>()?;
                 Node::Stack {
                     axis: if kind == "column" {
                         Axis::Vertical
@@ -550,7 +559,7 @@ impl<'js> Reader<'js> {
                     children: children
                         .into_iter()
                         .map(|child| self.node(child))
-                        .collect::<rquickjs::Result<_>>()?,
+                        .collect::<kvik_core::engine::Result<_>>()?,
                     gap: cells(object.get("gap")?).unwrap_or(0),
                     padding: cells(object.get("padding")?).unwrap_or(0),
                     sizing,
@@ -558,13 +567,16 @@ impl<'js> Reader<'js> {
             }
             "spacer" => Node::Spacer { sizing },
             "layers" => {
-                let children: Vec<Value<'js>> = object.get("children")?;
+                let children: Array<'js> = object.get("children")?;
+                let children = (0..children.len())
+                    .map(|index| children.get(index))
+                    .collect::<Result<Vec<_>, _>>()?;
                 Node::Layers {
                     children: children
                         .into_iter()
                         .map(|child| self.node(child))
-                        .collect::<rquickjs::Result<_>>()?,
-                    place: match object.get::<_, Option<String>>("align")?.as_deref() {
+                        .collect::<kvik_core::engine::Result<_>>()?,
+                    place: match object.get::<Option<String>>("align")?.as_deref() {
                         Some("start") => Place::Start,
                         Some("end") => Place::End,
                         _ => Place::Center,
@@ -576,7 +588,8 @@ impl<'js> Reader<'js> {
             "list" => self.list_node(&object, sizing)?,
             "image" => {
                 let image: Object<'js> = object.get("image")?;
-                let side = |name: &str| -> rquickjs::Result<u32> { Ok(cells(image.get(name)?).map_or(0, u32::from)) };
+                let side =
+                    |name: &str| -> kvik_core::engine::Result<u32> { Ok(cells(image.get(name)?).map_or(0, u32::from)) };
                 Node::Picture {
                     id: position(image.get("id")?).and_then(|id| u32::try_from(id).ok()),
                     pixels: (side("width")?, side("height")?),
@@ -596,8 +609,8 @@ impl<'js> Reader<'js> {
                 Node::Frame {
                     child: Box::new(self.node(object.get("child")?)?),
                     title: object.get("title")?,
-                    border: if object.get::<_, Option<bool>>("border")?.unwrap_or(true) {
-                        Some(border(object.get::<_, Option<String>>("borderStyle")?.as_deref()))
+                    border: if object.get::<Option<bool>>("border")?.unwrap_or(true) {
+                        Some(border(object.get::<Option<String>>("borderStyle")?.as_deref()))
                     } else {
                         None
                     },
@@ -608,8 +621,9 @@ impl<'js> Reader<'js> {
                 }
             }
             _ => {
-                return Err(Exception::throw_type(
-                    &self.ctx,
+                return Err(throw(
+                    self.ctx,
+                    ErrorClass::TypeError,
                     &format!("unknown element kind {kind:?}"),
                 ));
             }
@@ -626,13 +640,21 @@ fn border(style: Option<&str>) -> Border {
     }
 }
 
+fn text_of(value: &Value<'_>) -> Option<String> {
+    if value.type_of() == Type::String {
+        Str::of(value).ok().map(|text| text.to_string_lossy().into_owned())
+    } else {
+        None
+    }
+}
+
 /// A size from a JavaScript number of cells, or a text such as `"50%"`.
 fn dimension(value: Option<Value<'_>>) -> Option<Dimension> {
     let value = value?;
     if let Some(number) = value.as_number() {
         return cells(Some(number)).map(Dimension::Cells);
     }
-    let text = value.as_string()?.to_string().ok()?;
+    let text = text_of(&value)?;
     let percent: f64 = text.strip_suffix('%')?.trim().parse().ok()?;
     cells(Some(percent)).map(Dimension::Percent)
 }
@@ -1089,16 +1111,16 @@ fn draw_frame(
 /// Read the element `tree`, then lay it out in `area` of the grid of `display` and draw it. Gives the draw function and
 /// the area of each paint element, in the order of the tree.
 fn draw<'js>(
-    ctx: &Ctx<'js>,
+    ctx: Ctx<'js>,
     display: &Arc<Display>,
     tree: Value<'js>,
     area: Area,
-) -> rquickjs::Result<Vec<(Value<'js>, Area)>> {
+) -> kvik_core::engine::Result<Vec<(Value<'js>, Area)>> {
     let cell = display.frame().cell_pixels.map_or((1, 2), |pixels| {
         (u32::from(pixels.width.max(1)), u32::from(pixels.height.max(1)))
     });
     let mut reader = Reader {
-        ctx: ctx.clone(),
+        ctx,
         truecolor: display.truecolor,
         draws: Vec::new(),
         lists: Vec::new(),
@@ -1150,42 +1172,32 @@ fn draw<'js>(
 }
 
 /// Add `termDrawTree` to `object`, the export object of the native module.
-pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> rquickjs::Result<()> {
+pub(super) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kvik_core::engine::Result<()> {
     let held = Rc::clone(frames);
     object.set(
         "termDrawTree",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>,
-                  tree: Value<'js>,
-                  column: f64,
-                  row: f64,
-                  width: f64,
-                  height: f64|
-                  -> rquickjs::Result<_> {
-                let display = held.display(&ctx)?;
-                let area = Area {
-                    column: super::cell(column).unwrap_or(0),
-                    row: super::cell(row).unwrap_or(0),
-                    width: super::cell(width).unwrap_or(0),
-                    height: super::cell(height).unwrap_or(0),
-                };
-                let canvases = draw(&ctx, &display, tree, area)?;
-                let list = Array::new(ctx.clone())?;
-                for (index, (draw, area)) in canvases.into_iter().enumerate() {
-                    let entry = Object::new(ctx.clone())?;
-                    entry.set("draw", draw)?;
-                    entry.set("column", area.column)?;
-                    entry.set("row", area.row)?;
-                    entry.set("width", area.width)?;
-                    entry.set("height", area.height)?;
-                    list.set(index, entry)?;
-                }
-                Ok(list)
-            },
-        )?,
-    )?;
-    Ok(())
+        Function::new(ctx, "termDrawTree", 5, move |ctx, args| {
+            let display = held.display(ctx)?;
+            let area = Area {
+                column: super::cell(args.get(1)?).unwrap_or(0),
+                row: super::cell(args.get(2)?).unwrap_or(0),
+                width: super::cell(args.get(3)?).unwrap_or(0),
+                height: super::cell(args.get(4)?).unwrap_or(0),
+            };
+            let canvases = draw(ctx, &display, args.get(0)?, area)?;
+            let list = Array::new(ctx)?;
+            for (index, (draw, area)) in canvases.into_iter().enumerate() {
+                let entry = Object::new(ctx)?;
+                entry.set("draw", draw)?;
+                entry.set("column", u32::from(area.column))?;
+                entry.set("row", u32::from(area.row))?;
+                entry.set("width", u32::from(area.width))?;
+                entry.set("height", u32::from(area.height))?;
+                list.set(u32::try_from(index).unwrap_or(u32::MAX), entry)?;
+            }
+            Ok(list.into_value())
+        })?,
+    )
 }
 
 #[cfg(test)]

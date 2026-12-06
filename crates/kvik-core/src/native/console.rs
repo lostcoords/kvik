@@ -1,24 +1,22 @@
 //! The console function of the native module: `writeConsole` sends an entry of `console` as a report.
 
-use rquickjs::{Ctx, Function, Object};
+use kvik_engine::{Ctx, Function, Object, Thrown};
 
 use crate::error::{ErrorClass, Level, Reporter, throw};
 
 /// Add `writeConsole(level, text)` to `object`, the export object of the native module.
-pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
-    let reporter: Reporter = super::state(ctx)?;
-    object.set(
-        "writeConsole",
-        Function::new(ctx.clone(), move |ctx: Ctx<'js>, level: String, text: String| {
-            let Some(level) = Level::parse(&level) else {
-                return Err(throw(
-                    &ctx,
-                    ErrorClass::TypeError,
-                    &format!("'{level}' is not a console level"),
-                ));
-            };
-            reporter.console(level, text);
-            Ok(())
-        })?,
-    )
+pub(super) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
+    let function = Function::new(ctx, "writeConsole", 2, |ctx, args| {
+        let level = args.get::<String>(0)?;
+        let Some(level) = Level::parse(&level) else {
+            return Err(throw(
+                ctx,
+                ErrorClass::TypeError,
+                &format!("'{level}' is not a console level"),
+            ));
+        };
+        super::state::<Reporter>(ctx)?.console(level, args.get(1)?);
+        Ok(ctx.undefined())
+    })?;
+    object.set("writeConsole", function)
 }

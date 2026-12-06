@@ -33,6 +33,16 @@ impl<'a, 'js> Args<'a, 'js> {
         unsafe { Value::borrowed(self.ctx, raw) }
     }
 
+    /// How many arguments the caller gave.
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    /// Whether the caller gave no argument.
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
     /// The argument at `index`, as `T`.
     ///
     /// # Errors

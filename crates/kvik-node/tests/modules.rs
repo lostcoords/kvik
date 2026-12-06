@@ -6,7 +6,7 @@ use kvik_core::Runtime;
 
 /// A runtime with the web globals and the modules of Node.
 async fn runtime(name: &str) -> Runtime {
-    let runtime = kvik_core::testing::runtime(name).await;
+    let runtime = kvik_core::testing::runtime(name);
     kvik_web::install(&runtime).await.unwrap();
     kvik_node::install(&runtime).await.unwrap();
     runtime
@@ -23,8 +23,7 @@ async fn the_native_module_exports_what_it_declares() {
         &runtime("kvik-node-natives").await,
         kvik_node::NATIVE,
         include_str!("../types/native.d.ts"),
-    )
-    .await;
+    );
 }
 
 #[tokio::test(flavor = "local")]
@@ -65,7 +64,7 @@ async fn a_bare_name_is_the_module_of_node() {
 
 #[tokio::test(flavor = "local")]
 async fn the_install_adds_the_buffer_and_global_globals() {
-    let bare = kvik_core::testing::runtime("kvik-node-no-globals").await;
+    let bare = kvik_core::testing::runtime("kvik-node-no-globals");
     kvik_web::install(&bare).await.unwrap();
     let before = kvik_core::testing::run_module(
         &bare,
@@ -74,6 +73,7 @@ async fn the_install_adds_the_buffer_and_global_globals() {
     )
     .await;
     assert_eq!(before, "undefined undefined");
+    bare.shutdown().await.unwrap();
 
     let after = run(
         "kvik-node-globals",

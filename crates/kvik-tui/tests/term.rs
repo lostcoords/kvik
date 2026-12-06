@@ -8,10 +8,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
+use kvik_core::engine::{Ctx, FromJs, Value};
 use kvik_term::{
     Button, Capabilities, Code, Direction, Event, Key, Modifiers, Mouse, MouseKind, Pixels, Rgb, Size, WindowSize,
 };
-use rquickjs::{Ctx, FromJs, Module, Object, Promise};
 use tokio::sync::mpsc;
 
 /// The size of a terminal of `columns` × `rows` cells that reports no pixels.
@@ -30,7 +30,6 @@ const TRUECOLOR: Capabilities = Capabilities {
     kitty_images: false,
 };
 
-use kvik_core::error::caught;
 use kvik_core::{Options, Runtime, ScriptError};
 use kvik_tui::{Display, DisplayInput, DisplayRequest, Tui};
 
@@ -49,11 +48,11 @@ fn folder(name: &str) -> PathBuf {
 
 /// A runtime with the web globals and its cache in `folder`, which sends its faults to `faults`.
 async fn runtime(folder: &Path, faults: mpsc::UnboundedSender<ScriptError>) -> Runtime {
-    let runtime = Runtime::new_with(Options {
+    let runtime = Runtime::new(Options {
         cache: Some(folder.join("cache")),
+        internal_imports: true,
         ..Options::default()
     })
-    .await
     .unwrap();
     kvik_web::install(&runtime).await.unwrap();
     runtime.set_fault_function(move |fault| {
@@ -63,17 +62,47 @@ async fn runtime(folder: &Path, faults: mpsc::UnboundedSender<ScriptError>) -> R
 }
 
 /// Run the body of an async function, and return the value of its promise.
-async fn evaluate<T>(runtime: &Runtime, body: &str) -> Result<T, kvik_core::Error>
-where
-    T: for<'js> FromJs<'js> + 'static,
-{
-    let source = format!("(async () => {{ {body} }})()");
-    runtime
-        .with(async move |ctx: Ctx<'_>| {
-            let promise: Promise<'_> = caught(&ctx, ctx.eval(source))?;
-            caught(&ctx, promise.into_future::<T>().await)
-        })
-        .await
+trait TestFromJs: Sized {
+    fn read<'js>(ctx: Ctx<'js>, value: &Value<'js>) -> Result<Self, kvik_core::Error>;
+}
+
+impl TestFromJs for () {
+    fn read<'js>(_ctx: Ctx<'js>, _value: &Value<'js>) -> Result<Self, kvik_core::Error> {
+        Ok(())
+    }
+}
+macro_rules! test_from_js { ($($type:ty),*) => { $(impl TestFromJs for $type { fn read<'js>(ctx: Ctx<'js>, value: &Value<'js>) -> Result<Self, kvik_core::Error> { kvik_core::error::caught(ctx, <$type as FromJs>::from_js(value)) } })* }; }
+test_from_js!(bool, i32, u32, String);
+impl TestFromJs for Vec<u32> {
+    fn read<'js>(ctx: Ctx<'js>, value: &Value<'js>) -> Result<Self, kvik_core::Error> {
+        let array = kvik_core::error::caught(ctx, kvik_core::engine::Array::from_js(value))?;
+        (0..array.len())
+            .map(|index| kvik_core::error::caught(ctx, array.get(index)))
+            .collect()
+    }
+}
+impl TestFromJs for Vec<Vec<u32>> {
+    fn read<'js>(ctx: Ctx<'js>, value: &Value<'js>) -> Result<Self, kvik_core::Error> {
+        let array = kvik_core::error::caught(ctx, kvik_core::engine::Array::from_js(value))?;
+        (0..array.len())
+            .map(|index| <Vec<u32> as TestFromJs>::read(ctx, &array.get(index).map_err(|_| kvik_core::Error::Stopped)?))
+            .collect()
+    }
+}
+
+async fn evaluate<T: TestFromJs + 'static>(runtime: &Runtime, body: &str) -> Result<T, kvik_core::Error> {
+    let source = format!("globalThis.__kvik_test_value = undefined; globalThis.__kvik_test_error = undefined; Promise.resolve((async () => {{ {body} }})()).then(value => globalThis.__kvik_test_value = value, error => globalThis.__kvik_test_error = error);
+");
+    runtime.with(|ctx| kvik_core::error::caught(ctx, ctx.eval(&source, "test.js")).map(drop))?;
+    kvik_core::wait_for_settled().await;
+    runtime.with(|ctx| {
+        let error: Value<'_> = kvik_core::error::caught(ctx, ctx.globals().get("__kvik_test_error"))?;
+        if !error.is_undefined() {
+            return Err(kvik_core::Error::Script(ScriptError::from_value(ctx, &error)));
+        }
+        let value: Value<'_> = kvik_core::error::caught(ctx, ctx.globals().get("__kvik_test_value"))?;
+        T::read(ctx, &value)
+    })
 }
 
 /// The next fault. A missing fault fails the test after five seconds.
@@ -169,18 +198,9 @@ impl Output {
 /// Put the native module on the global object as `native`, and its frame loop as `term`, whose `run` takes an event and
 /// a draw handler. Only the host imports an internal module.
 async fn global_term(runtime: &Runtime) {
-    runtime
-        .handle()
-        .with(async move |ctx: Ctx<'_>| {
-            let promise = caught(&ctx, Module::import(&ctx, "kvik:internal/tui/native"))?;
-            let native = caught(&ctx, promise.into_future::<Object<'_>>().await)?;
-            caught(&ctx, ctx.globals().set("native", native))
-        })
-        .await
-        .unwrap();
     evaluate::<()>(
         runtime,
-        "globalThis.term = {
+        "globalThis.native = await import('kvik:internal/tui/native'); globalThis.term = {
            run: (handler) => native.termRun((event) => handler.event(event), () => handler.draw()),
            requestFrame: (delay = 0) => native.termRequestFrame(delay),
            text: native.termText,
@@ -707,6 +727,7 @@ async fn term_run_runs_once_and_draws_need_a_display() {
     .await
     .unwrap();
     assert_eq!(second, "Error");
+    runtime.shutdown().await.unwrap();
 
     let without = run_without_display(
         "draws_need_a_display",
@@ -1255,12 +1276,11 @@ async fn the_native_module_declares_the_names_that_it_exports() {
     kvik_tui::install(&runtime, kvik_tui::Terminal::None).await.unwrap();
 
     let exported = runtime
-        .with(async |ctx: Ctx<'_>| {
-            let mut names = kvik_core::native::names(&ctx, NATIVE).unwrap();
+        .with(|ctx| {
+            let mut names = kvik_core::error::caught(ctx, kvik_core::native::names(ctx, NATIVE))?;
             names.sort_unstable();
             Ok(names)
         })
-        .await
         .unwrap();
 
     let declared = kvik_build::declared_names(include_str!("../types/native.d.ts"), NATIVE);

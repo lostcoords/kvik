@@ -10,7 +10,6 @@ publish = false
 
 [dependencies]
 kvik-core.workspace = true
-rquickjs = { workspace = true, features = ["futures", "macro"] }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 
 [dev-dependencies]

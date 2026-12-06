@@ -1,6 +1,6 @@
 //! The engine: one QuickJS runtime with one context, and the state that the runtime keeps for kvik.
 
-use std::any::TypeId;
+use std::any::{Any, TypeId};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fmt;
@@ -53,6 +53,8 @@ pub(crate) struct Shared {
     pub(crate) main: RefCell<Option<String>>,
     /// The interrupt handler.
     pub(crate) interrupt: RefCell<Option<Rc<InterruptFn>>>,
+    /// The data of the host, by its type.
+    pub(crate) userdata: RefCell<HashMap<TypeId, Rc<dyn Any>>>,
     /// The class id of each Rust type that has a class in the runtime.
     pub(crate) classes: RefCell<HashMap<TypeId, u32>>,
     /// The queues and the hooks of the event loop.
@@ -149,6 +151,7 @@ impl Drop for Engine {
         unsafe {
             let shared = qjs::JS_GetRuntimeOpaque(self.runtime.as_ptr()).cast::<Shared>();
             (*shared).event_loop.clear();
+            drop((*shared).userdata.take());
             drop((*shared).loader.take());
             drop((*shared).interrupt.take());
             qjs::JS_FreeContext(self.context.as_ptr());

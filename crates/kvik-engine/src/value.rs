@@ -128,6 +128,12 @@ impl<'js> Value<'js> {
         unsafe { qjs::JS_IsError(self.raw) }
     }
 
+    /// Whether the value is an uncatchable error: the throw of an interrupt, which no `catch` of a script takes.
+    pub fn is_uncatchable(&self) -> bool {
+        // SAFETY: the check reads only the value.
+        unsafe { qjs::JS_IsUncatchableError(self.raw) }
+    }
+
     /// The boolean of the value, or `None` when it is not a boolean.
     pub fn as_bool(&self) -> Option<bool> {
         qjs::JS_IsBool(self.raw).then(|| qjs::JS_VALUE_GET_BOOL(self.raw))

@@ -5,12 +5,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use rquickjs::{
-    CatchResultExt, CaughtError, Coerced, Constructor, Ctx, Exception, FromJs, Function, JobError, Object, Value,
-};
-
-use crate::native::find_state;
-use crate::runtime::Interrupt;
+use kvik_engine::{Ctx, Function, Object, Str, Thrown, Value};
 
 /// The failure of a call into the runtime.
 #[derive(Debug)]
@@ -103,15 +98,6 @@ impl Reporter {
         self.functions.borrow_mut().fault = fault;
     }
 
-    /// End a callback of an event loop: send the throw of `called` as a fault, then run the waiting promise jobs, so
-    /// their reactions settle before the next step, as on the web. An interrupt is no fault.
-    pub fn finish_callback(&self, ctx: &Ctx<'_>, called: Result<(), Error>) {
-        if let Err(Error::Script(error)) = called {
-            self.fault(error);
-        }
-        drain_jobs(ctx, self);
-    }
-
     /// Send `text` at `level` to the console function.
     pub(crate) fn console(&self, level: Level, text: String) {
         let console = Rc::clone(&self.functions.borrow().console);
@@ -161,35 +147,36 @@ pub struct ScriptError {
 impl ScriptError {
     /// Throw this error again in `ctx`: an error of the global class of its name, with its message and its stack. An
     /// error without a name, or with the name of no class, is an `Error`.
-    pub fn rethrow(&self, ctx: &Ctx<'_>) -> rquickjs::Error {
+    pub fn rethrow(&self, ctx: Ctx<'_>) -> Thrown {
         let globals = ctx.globals();
-        let built = self
+        let class = self
             .name
             .as_deref()
-            .and_then(|name| globals.get::<_, Constructor<'_>>(name).ok())
-            .map_or_else(|| globals.get::<_, Constructor<'_>>("Error"), Ok)
-            .and_then(|class| class.construct::<_, Object<'_>>((self.message.as_str(),)))
-            .and_then(|error| {
-                if let Some(stack) = &self.stack {
-                    error.set("stack", stack.as_str())?;
-                }
-                Ok(error)
-            });
+            .and_then(|name| globals.get::<Function<'_>>(name).ok())
+            .map_or_else(|| globals.get::<Function<'_>>("Error"), Ok);
+        let built = class.and_then(|class| {
+            let error = class.construct(&[kvik_engine::IntoJs::into_js(self.message.as_str(), ctx)?])?;
+            if let (Some(stack), Some(object)) = (&self.stack, Object::from_value(error.clone())) {
+                object.set("stack", stack.as_str())?;
+            }
+            Ok(error)
+        });
         match built {
-            Ok(error) => ctx.throw(error.into_value()),
-            Err(error) => error,
+            Ok(error) => ctx.throw(error),
+            Err(thrown) => thrown,
         }
     }
 
     /// Copy the thrown `value` out of the engine.
-    pub fn from_value<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> Self {
-        match value.as_object().cloned().and_then(Exception::from_object) {
-            Some(exception) if text_of(ctx, &exception, "name").as_deref() == Some("SuppressedError") => {
+    pub fn from_value<'js>(ctx: Ctx<'js>, value: &Value<'js>) -> Self {
+        let error = value.is_error().then(|| Object::from_value(value.clone())).flatten();
+        match error {
+            Some(error) if text_of(ctx, &error, "name").as_deref() == Some("SuppressedError") => {
                 let part = |key: &str| {
-                    if let Ok(value) = exception.get::<_, Value<'js>>(key) {
+                    if let Ok(value) = error.get::<Value<'js>>(key) {
                         return Self::from_value(ctx, &value).to_string();
                     }
-                    discard_own_exception(ctx);
+                    drop(ctx.catch());
                     String::new()
                 };
                 Self {
@@ -198,10 +185,10 @@ impl ScriptError {
                     stack: None,
                 }
             }
-            Some(exception) => Self {
-                name: text_of(ctx, &exception, "name"),
-                message: text_of(ctx, &exception, "message").unwrap_or_default(),
-                stack: text_of(ctx, &exception, "stack").filter(|stack| !stack.trim().is_empty()),
+            Some(error) => Self {
+                name: text_of(ctx, &error, "name"),
+                message: text_of(ctx, &error, "message").unwrap_or_default(),
+                stack: text_of(ctx, &error, "stack").filter(|stack| !stack.trim().is_empty()),
             },
             None => Self {
                 name: None,
@@ -211,11 +198,11 @@ impl ScriptError {
         }
     }
 
-    /// An error of the engine that is not a JavaScript throw, for example a failed conversion.
-    pub(crate) fn from_engine(error: &rquickjs::Error) -> Self {
+    /// An error of the host that is no JavaScript throw, such as an engine that did not start.
+    pub(crate) fn from_host(message: impl Into<String>) -> Self {
         Self {
             name: None,
-            message: error.to_string(),
+            message: message.into(),
             stack: None,
         }
     }
@@ -236,79 +223,47 @@ impl fmt::Display for ScriptError {
 
 impl std::error::Error for ScriptError {}
 
-fn discard_own_exception(ctx: &Ctx<'_>) {
+/// The text property `key` of a thrown `Error`. A getter that throws, or a value that is no string, gives no text.
+fn text_of<'js>(ctx: Ctx<'js>, error: &Object<'js>, key: &str) -> Option<String> {
+    error.get::<Option<String>>(key).unwrap_or_else(|_| {
+        drop(ctx.catch());
+        None
+    })
+}
+
+/// The string form of a thrown value that is not an `Error`. A conversion that throws gives the type of the value.
+fn string_form<'js>(ctx: Ctx<'js>, value: &Value<'js>) -> String {
+    if let Ok(text) = Str::of(value) {
+        return text.to_string_lossy().into_owned();
+    }
     drop(ctx.catch());
+    format!("a thrown {}", value.type_of())
 }
 
-/// The text property `key` of a thrown `Error`. A getter that throws gives no text.
-fn text_of<'js>(ctx: &Ctx<'js>, exception: &Exception<'js>, key: &str) -> Option<String> {
-    if let Ok(text) = exception.get::<_, Option<String>>(key) {
-        return text;
-    }
-    discard_own_exception(ctx);
-    None
-}
-
-/// The string form of a thrown value that is not an `Error`. A conversion that throws gives the debug form.
-fn string_form<'js>(ctx: &Ctx<'js>, value: &Value<'js>) -> String {
-    if let Ok(Coerced(text)) = Coerced::<String>::from_js(ctx, value.clone()) {
-        return text;
-    }
-    discard_own_exception(ctx);
-    format!("{value:?}")
-}
-
-/// The message of the throw of the interrupt handler, in `JS_ThrowInterrupted` of the engine.
-const INTERRUPTED: &str = "interrupted";
-
-/// Whether `value` is the throw of the interrupt handler, which stops the JavaScript. A script that throws an equal error is not
-/// the interrupt: the interrupt must also be due.
-fn is_interrupt(ctx: &Ctx<'_>, value: &Value<'_>) -> bool {
-    value.is_uncatchable_error()
-        && value
-            .as_object()
-            .and_then(|error| error.get::<_, String>("message").ok())
-            .is_some_and(|message| message == INTERRUPTED)
-        && find_state::<Interrupt>(ctx).is_some_and(|interrupt| interrupt.due())
-}
-
-/// Turn the result of an engine call into a runtime result. An interrupt, at the shutdown of the runtime or at a
-/// deadline, becomes [`Error::Stopped`].
+/// Turn the result of an engine call into a runtime result: take the exception of a throw. An interrupt, at the
+/// shutdown of the runtime or at a deadline, becomes [`Error::Stopped`].
 ///
 /// # Errors
 ///
 /// Returns the throw of `result` as [`Error::Script`], or an interrupt as [`Error::Stopped`].
-pub fn caught<T>(ctx: &Ctx<'_>, result: rquickjs::Result<T>) -> Result<T, Error> {
-    result.catch(ctx).map_err(|error| match error {
-        CaughtError::Exception(exception) if is_interrupt(ctx, exception.as_value()) => Error::Stopped,
-        CaughtError::Exception(exception) => Error::Script(ScriptError::from_value(ctx, exception.as_value())),
-        CaughtError::Value(value) if is_interrupt(ctx, &value) => Error::Stopped,
-        CaughtError::Value(value) => Error::Script(ScriptError::from_value(ctx, &value)),
-        CaughtError::Error(error) => Error::Script(ScriptError::from_engine(&error)),
-    })
+pub fn caught<T>(ctx: Ctx<'_>, result: Result<T, Thrown>) -> Result<T, Error> {
+    result.map_err(|Thrown { .. }| error_of(ctx, &ctx.catch()))
 }
 
-/// Run each waiting promise job, and send the exception of each failed job as a fault.
-pub(crate) fn drain_jobs(ctx: &Ctx<'_>, reporter: &Reporter) {
-    while let Err(job) = ctx.drain_jobs() {
-        report_job(ctx, &job, reporter);
+/// The runtime error of the thrown `value`: [`Error::Stopped`] for the uncatchable throw of an interrupt.
+pub(crate) fn error_of<'js>(ctx: Ctx<'js>, value: &Value<'js>) -> Error {
+    if value.is_uncatchable() {
+        Error::Stopped
+    } else {
+        Error::Script(ScriptError::from_value(ctx, value))
     }
 }
 
-/// Send the exception of the failed job `job` as a fault. An interrupt is no fault: a stop or a deadline makes it.
-pub(crate) fn report_job(ctx: &Ctx<'_>, job: &JobError, reporter: &Reporter) {
-    let fault = match job.into_value(ctx) {
-        Ok(value) if is_interrupt(ctx, &value) => return,
-        Ok(value) => ScriptError::from_value(ctx, &value),
-        Err(error) => ScriptError::from_engine(&error),
-    };
-    reporter.fault(fault);
-}
-
 /// Add the global `reportError(error)` of the web: it reports `error` as a fault without a throw.
-pub(crate) fn install_report_error<'js>(ctx: &Ctx<'js>, reporter: Reporter) -> rquickjs::Result<()> {
-    let report = Function::new(ctx.clone(), move |ctx: Ctx<'js>, error: Value<'js>| {
-        reporter.fault(ScriptError::from_value(&ctx, &error));
+pub(crate) fn install_report_error(ctx: Ctx<'_>, reporter: Reporter) -> Result<(), Thrown> {
+    let report = Function::new(ctx, "reportError", 1, move |ctx, args| {
+        reporter.fault(ScriptError::from_value(ctx, &args.value(0)));
+        Ok(ctx.undefined())
     })?;
     ctx.globals().set("reportError", report)
 }
@@ -322,28 +277,16 @@ pub enum ErrorClass {
     TypeError,
     /// `SyntaxError`.
     SyntaxError,
+    /// `RangeError`.
+    RangeError,
 }
 
-impl ErrorClass {
-    /// The name of the global constructor of the class.
-    fn name(self) -> &'static str {
-        match self {
-            Self::Error => "Error",
-            Self::TypeError => "TypeError",
-            Self::SyntaxError => "SyntaxError",
-        }
-    }
-}
-
-/// Throw a new error of `class` with `message`. A constructed error keeps the whole message, and a typed throw of the
-/// engine cuts it at 255 bytes.
-pub fn throw(ctx: &Ctx<'_>, class: ErrorClass, message: &str) -> rquickjs::Error {
-    let built = ctx
-        .globals()
-        .get::<_, Constructor<'_>>(class.name())
-        .and_then(|constructor| constructor.construct::<_, Value<'_>>((message,)));
-    match built {
-        Ok(error) => ctx.throw(error),
-        Err(error) => error,
+/// Throw a new error of `class` with `message`, which it keeps whole.
+pub fn throw(ctx: Ctx<'_>, class: ErrorClass, message: &str) -> Thrown {
+    match class {
+        ErrorClass::Error => ctx.throw_error(message),
+        ErrorClass::TypeError => ctx.throw_type_error(message),
+        ErrorClass::SyntaxError => ctx.throw_syntax_error(message),
+        ErrorClass::RangeError => ctx.throw_range_error(message),
     }
 }

@@ -12,8 +12,8 @@ use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::imageops::FilterType as ScaleFilter;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, ImageResult, Rgba};
+use kvik_core::engine::{Ctx, Function, IntoJs, Object, Uint8Array};
 use kvik_term::{Color, Pixels, Rgb, Screen, Style, kitty};
-use rquickjs::{Ctx, Function, IntoJs, Object, Promise, TypedArray};
 use tokio::sync::oneshot;
 
 use super::{Frames, cell, edge, position, whole};
@@ -36,61 +36,52 @@ const END_SYNCHRONIZED_UPDATE: &[u8] = b"\x1b[?2026l";
 /// The next kitty image id. All runtimes share the ids.
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
 
-/// What `termCreateImage` gives: the id of the image, and its size in pixels.
-#[derive(IntoJs)]
-struct Created {
-    id: u32,
-    width: u32,
-    height: u32,
-}
-
-/// The size in pixels of a frame that `termUpdateLiveImage` showed.
-#[derive(IntoJs)]
-struct Shown {
-    width: u32,
-    height: u32,
-}
-
 /// Add the functions of the images to `object`, the export object of the native module.
-pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> rquickjs::Result<()> {
+pub(super) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kvik_core::engine::Result<()> {
     add_live(ctx, object, frames)?;
     let held = Rc::clone(frames);
     object.set(
         "termCreateImage",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, bytes: TypedArray<'js, u8>| -> rquickjs::Result<Promise<'js>> {
-                let bytes = kvik_core::bytes::copy(&bytes)?;
-                let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-                let display = held.image_display();
-                let error_ctx = ctx.clone();
-                Promise::wrap_future(&ctx, async move {
-                    let read = tokio::task::spawn_blocking(move || match size(&bytes) {
-                        Ok((width, height)) => Ok((bytes, width, height)),
-                        Err(error) => Err(error.to_string()),
+        Function::new(ctx, "termCreateImage", 1, move |ctx, args| {
+            let bytes = args.get::<Uint8Array<'_>>(0)?.to_vec()?;
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            let display = held.image_display();
+            Ok(kvik_core::native::spawn_promise(
+                ctx,
+                async move {
+                    tokio::task::spawn_blocking(move || {
+                        size(&bytes)
+                            .map(|(width, height)| (bytes, width, height))
+                            .map_err(|error| error.to_string())
                     })
-                    .await;
-                    let text = |error| format!("the image does not decode: {error}");
-                    let (bytes, width, height) = read
-                        .map_err(|error| error.to_string())
-                        .and_then(|read| read)
-                        .map_err(|error| throw(&error_ctx, ErrorClass::Error, &text(error)))?;
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result)
+                },
+                move |ctx, result| {
+                    let (bytes, width, height) = result.map_err(|error| {
+                        throw(ctx, ErrorClass::Error, &format!("the image does not decode: {error}"))
+                    })?;
                     if let Some(display) = display {
                         lock(&display.images).insert(id, Image::Waiting(bytes));
                     }
-                    rquickjs::Result::Ok(Created { id, width, height })
-                })
-            },
-        )?,
+                    let result = Object::new(ctx)?;
+                    result.set("id", id)?;
+                    result.set("width", width)?;
+                    result.set("height", height)?;
+                    Ok(result.into_value())
+                },
+            )?
+            .into_value())
+        })?,
     )?;
-
     let held = Rc::clone(frames);
     object.set(
         "termDeleteImage",
-        Function::new(ctx.clone(), move |ctx: Ctx<'js>, id: f64| -> rquickjs::Result<()> {
-            let display = held.display(&ctx)?;
-            let Some(id) = image_id(id) else {
-                return Ok(());
+        Function::new(ctx, "termDeleteImage", 1, move |ctx, args| {
+            let display = held.display(ctx)?;
+            let Some(id) = image_id(args.get(0)?) else {
+                return Ok(ctx.undefined());
             };
             let removed = lock(&display.images).remove(&id);
             if let Some(mut image) = removed
@@ -100,38 +91,34 @@ pub(super) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>
                 kitty::delete(&mut out, id);
                 display.write(&out);
             }
-            Ok(())
+            Ok(ctx.undefined())
         })?,
     )?;
-
     let held = Rc::clone(frames);
     object.set(
         "termImage",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>,
-                  x: f64,
-                  y: f64,
-                  id: f64,
-                  columns: f64,
-                  rows: f64,
-                  clip: Vec<f64>|
-                  -> rquickjs::Result<()> {
-                let display = held.display(&ctx)?;
-                let (Some(id), Some(area)) = (image_id(id), Area::of(x, y, columns, rows, &clip)) else {
-                    return Ok(());
-                };
-                draw(&display, id, &area);
-                Ok(())
-            },
-        )?,
+        Function::new(ctx, "termImage", 6, move |ctx, args| {
+            let display = held.display(ctx)?;
+            let mut clip = Vec::new();
+            let clip_array = args.get::<kvik_core::engine::Array<'_>>(5)?;
+            for index in 0..clip_array.len() {
+                clip.push(clip_array.get(index)?);
+            }
+            let (Some(id), Some(area)) = (
+                image_id(args.get(2)?),
+                Area::of(args.get(0)?, args.get(1)?, args.get(3)?, args.get(4)?, &clip),
+            ) else {
+                return Ok(ctx.undefined());
+            };
+            draw(&display, id, &area);
+            Ok(ctx.undefined())
+        })?,
     )?;
-
     let held = Rc::clone(frames);
     object.set(
         "termImages",
-        Function::new(ctx.clone(), move |ctx: Ctx<'js>| -> rquickjs::Result<bool> {
-            Ok(held.display(&ctx)?.image_mode != ImageMode::None)
+        Function::new(ctx, "termImages", 0, move |ctx, _args| {
+            (held.display(ctx)?.image_mode != ImageMode::None).into_js(ctx)
         })?,
     )
 }
@@ -147,41 +134,56 @@ impl Frames {
 }
 
 /// Add the functions of the live images to `object`.
-fn add_live<'js>(ctx: &Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> rquickjs::Result<()> {
+fn add_live<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kvik_core::engine::Result<()> {
     let held = Rc::clone(frames);
     object.set(
         "termCreateLiveImage",
-        Function::new(ctx.clone(), move || -> u32 {
+        Function::new(ctx, "termCreateLiveImage", 0, move |ctx, _args| {
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             if let Some(display) = held.image_display() {
                 lock(&display.images).insert(id, Image::Live(Live::default()));
             }
-            id
+            id.into_js(ctx)
         })?,
     )?;
-
     let held = Rc::clone(frames);
     object.set(
         "termUpdateLiveImage",
-        Function::new(
-            ctx.clone(),
-            move |ctx: Ctx<'js>, id: f64, bytes: TypedArray<'js, u8>| -> rquickjs::Result<Promise<'js>> {
-                let bytes = kvik_core::bytes::copy(&bytes)?;
-                let (width, height) = size(&bytes)
-                    .map_err(|error| throw(&ctx, ErrorClass::Error, &format!("the image does not decode: {error}")))?;
-                let shown = Shown { width, height };
-                let Some(display) = held.image_display() else {
-                    return Promise::wrap_future(&ctx, async move { rquickjs::Result::Ok(Some(shown)) });
-                };
-                let (update, receiver) = oneshot::channel();
-                if let Some(id) = image_id(id) {
-                    update_live(&display, id, bytes, update);
-                }
-                Promise::wrap_future(&ctx, async move {
-                    rquickjs::Result::Ok(receiver.await.is_ok().then_some(shown))
-                })
-            },
-        )?,
+        Function::new(ctx, "termUpdateLiveImage", 2, move |ctx, args| {
+            let bytes = args.get::<Uint8Array<'_>>(1)?.to_vec()?;
+            let (width, height) = size(&bytes)
+                .map_err(|error| throw(ctx, ErrorClass::Error, &format!("the image does not decode: {error}")))?;
+            let shown = (width, height);
+            let Some(display) = held.image_display() else {
+                return Ok(
+                    kvik_core::native::spawn_promise(ctx, async move { shown }, |ctx, (width, height)| {
+                        let o = Object::new(ctx)?;
+                        o.set("width", width)?;
+                        o.set("height", height)?;
+                        Ok(o.into_value())
+                    })?
+                    .into_value(),
+                );
+            };
+            let (update, receiver) = oneshot::channel();
+            if let Some(id) = image_id(args.get(0)?) {
+                update_live(&display, id, bytes, update);
+            }
+            Ok(kvik_core::native::spawn_promise(
+                ctx,
+                async move { receiver.await.is_ok().then_some(shown) },
+                |ctx, shown| match shown {
+                    Some((width, height)) => {
+                        let o = Object::new(ctx)?;
+                        o.set("width", width)?;
+                        o.set("height", height)?;
+                        Ok(o.into_value())
+                    }
+                    None => Ok(ctx.undefined()),
+                },
+            )?
+            .into_value())
+        })?,
     )
 }
 

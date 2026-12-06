@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
+use kvik_core::engine::{Array, FromJs, Object, Thrown, Value};
 use kvik_core::os::OsError;
-use rquickjs::FromJs;
 use rustix::process::{Pid, Signal, kill_process_group};
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 use tokio::sync::watch;
@@ -47,8 +47,6 @@ fn new_session(command: &mut Command) {
 }
 
 /// A program that a script starts, with its arguments and without a shell.
-#[derive(Debug, FromJs)]
-#[qjs(rename_all = "camelCase")]
 pub(crate) struct Program {
     /// The program: a name that the `PATH` finds, or a path.
     pub(crate) command: String,
@@ -63,6 +61,33 @@ pub(crate) struct Program {
     pub(crate) stderr: bool,
 }
 
+impl<'js> FromJs<'js> for Program {
+    fn from_js(value: &Value<'js>) -> Result<Self, Thrown> {
+        let object = Object::from_js(value)?;
+        let command = object.get("command")?;
+        let args = strings(&object.get::<Array<'js>>("args")?)?;
+        let cwd = object.get("cwd")?;
+        let env_object = object.get::<Object<'js>>("env")?;
+        let mut env = BTreeMap::new();
+        for key in env_object.keys()? {
+            env.insert(key.clone(), env_object.get(&key)?);
+        }
+        Ok(Self {
+            command,
+            args,
+            cwd,
+            env,
+            clear_env: object.get("clearEnv")?,
+            stdout: object.get("stdout")?,
+            stderr: object.get("stderr")?,
+        })
+    }
+}
+
+fn strings(array: &Array<'_>) -> Result<Vec<String>, Thrown> {
+    (0..array.len()).map(|index| array.get(index)).collect()
+}
+
 /// How a program ended.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ProgramStatus {
@@ -75,7 +100,7 @@ pub(crate) struct ProgramStatus {
 /// The status of a spawned program, or the failure of its wait. `None` until the leader exits.
 pub(crate) type SpawnedStatus = Option<Result<ProgramStatus, String>>;
 
-/// A spawned program: its process group, which has the id of the program, its output pipes, its status, and its stop.
+/// A spawned program: its process group, its output pipes, its status, and its stop.
 #[derive(Debug)]
 pub(crate) struct Spawned {
     pub(crate) group: Pid,
@@ -87,10 +112,6 @@ pub(crate) struct Spawned {
 }
 
 /// The process group that a child leads.
-///
-/// # Errors
-///
-/// Returns an error when the child has no process id.
 fn group_of(child: &Child) -> io::Result<Pid> {
     child
         .id()
@@ -100,10 +121,6 @@ fn group_of(child: &Child) -> io::Result<Pid> {
 }
 
 /// Send `signal` to `group`. A group with no process left counts as done.
-///
-/// # Errors
-///
-/// Returns the error of the signal, other than a group with no process left.
 pub(crate) fn signal_group(group: Pid, signal: Signal) -> io::Result<()> {
     match kill_process_group(group, signal) {
         Ok(()) => Ok(()),
@@ -112,12 +129,6 @@ pub(crate) fn signal_group(group: Pid, signal: Signal) -> io::Result<()> {
     }
 }
 
-/// Stop `group`: SIGTERM, then SIGKILL to each process that remains after the grace. The grace covers every process of
-/// the group, not only the leader `child`. Answer the status of the leader.
-///
-/// # Errors
-///
-/// Returns the error of a signal or of the wait for the leader.
 async fn stop_group(group: Pid, child: &mut Child) -> io::Result<ExitStatus> {
     signal_group(group, Signal::TERM)?;
     let deadline = tokio::time::Instant::now() + GRACE;
@@ -138,8 +149,7 @@ pub(crate) fn kill_rest_of_group(group: Pid) {
     _ = signal_group(group, Signal::KILL);
 }
 
-/// Whether `group` still holds a process. Only `ESRCH` says that it holds none. A refused check, for example of a
-/// process that changed its user, still counts as a process.
+/// Whether `group` still holds a process.
 pub(crate) fn group_has_processes(group: Pid) -> bool {
     rustix::process::test_kill_process_group(group) != Err(rustix::io::Errno::SRCH)
 }
@@ -203,7 +213,6 @@ pub(crate) fn spawn_program(program: &Program) -> Result<Spawned, OsError> {
     })
 }
 
-/// The status of a reaped leader: its exit code, or 128 and the number of its signal. A reaped process has one of them.
 fn status_of(status: ExitStatus) -> ProgramStatus {
     let signal = std::os::unix::process::ExitStatusExt::signal(&status);
     ProgramStatus {
@@ -245,7 +254,6 @@ const SIGNALS: [(Signal, &str); 29] = [
     (Signal::SYS, "SIGSYS"),
 ];
 
-/// The name of the signal with the number `number` on this system, as Deno names it.
 fn signal_name(number: i32) -> Option<&'static str> {
     SIGNALS
         .iter()

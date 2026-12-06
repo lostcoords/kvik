@@ -11,7 +11,7 @@ publish = false
 [dependencies]
 kvik-build.workspace = true
 rustix.workspace = true
-rquickjs = { workspace = true, features = ["classes", "futures", "loader", "macro"] }
+kvik-engine.workspace = true
 serde = "1.0.229"
 serde_json.workspace = true
 sha2 = { version = "0.11.0", default-features = false }

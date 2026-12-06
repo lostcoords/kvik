@@ -1,57 +1,61 @@
 //! The URL functions of `kvik:internal/web/native` for `URL` and `URLSearchParams`, on the WHATWG parser of the `url`
 //! crate. The text that reaches them is well formed: the classes convert each argument as a `USVString` first.
 
-use rquickjs::convert::List;
-use rquickjs::{Ctx, Function, IntoJs, Object};
+use kvik_core::engine::{Array, Ctx, Function, IntoJs, Object, Thrown, Value};
 use url::{Url, form_urlencoded, quirks};
 
 use kvik_core::error::{ErrorClass, throw};
 
 /// Add `parseUrl`, `updateUrl`, `parseQuery`, and `serializeQuery` to `object`, the export object of the native module.
-pub(crate) fn add<'js>(ctx: &Ctx<'js>, object: &Object<'js>) -> rquickjs::Result<()> {
+pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     object.set(
         "parseUrl",
-        Function::new(ctx.clone(), |input: String, base: Option<String>| {
-            parse(&input, base.as_deref()).map(|url| Parts::of(&url))
+        Function::new(ctx, "parseUrl", 2, |ctx, args| {
+            let base = args.get::<Option<String>>(1)?;
+            parse(&args.get::<String>(0)?, base.as_deref())
+                .map(|url| Parts::of(&url))
+                .into_js(ctx)
         })?,
     )?;
     object.set(
         "updateUrl",
-        Function::new(
-            ctx.clone(),
-            |ctx: Ctx<'js>, href: String, component: String, value: String| {
-                let Ok(mut url) = Url::parse(&href) else {
-                    return Err(throw(&ctx, ErrorClass::TypeError, "the href is not a valid URL"));
-                };
-                match update(&mut url, &component, &value) {
-                    Some(changed) => Ok(changed.then(|| Parts::of(&url))),
-                    None => Err(throw(
-                        &ctx,
-                        ErrorClass::TypeError,
-                        &format!("the URL has no component '{component}'"),
-                    )),
-                }
-            },
-        )?,
+        Function::new(ctx, "updateUrl", 3, |ctx, args| {
+            let Ok(mut url) = Url::parse(&args.get::<String>(0)?) else {
+                return Err(throw(ctx, ErrorClass::TypeError, "the href is not a valid URL"));
+            };
+            let component = args.get::<String>(1)?;
+            match update(&mut url, &component, &args.get::<String>(2)?) {
+                Some(changed) => changed.then(|| Parts::of(&url)).into_js(ctx),
+                None => Err(throw(
+                    ctx,
+                    ErrorClass::TypeError,
+                    &format!("the URL has no component '{component}'"),
+                )),
+            }
+        })?,
     )?;
     object.set(
         "parseQuery",
-        Function::new(ctx.clone(), |text: String| {
-            form_urlencoded::parse(text.as_bytes())
-                .into_owned()
-                .map(List)
-                .collect::<Vec<_>>()
+        Function::new(ctx, "parseQuery", 1, |ctx, args| {
+            let pairs = Array::new(ctx)?;
+            for (index, (key, value)) in (0..).zip(form_urlencoded::parse(args.get::<String>(0)?.as_bytes())) {
+                pairs.set(index, vec![key.into_owned(), value.into_owned()])?;
+            }
+            Ok(pairs.into_value())
         })?,
     )?;
     object.set(
         "serializeQuery",
-        Function::new(ctx.clone(), |pairs: Vec<List<(String, String)>>| {
-            form_urlencoded::Serializer::new(String::new())
-                .extend_pairs(pairs.into_iter().map(|List(pair)| pair))
-                .finish()
+        Function::new(ctx, "serializeQuery", 1, |ctx, args| {
+            let pairs = args.get::<Array<'_>>(0)?;
+            let mut serializer = form_urlencoded::Serializer::new(String::new());
+            for index in 0..pairs.len() {
+                let pair = pairs.get::<Array<'_>>(index)?;
+                serializer.append_pair(&pair.get::<String>(0)?, &pair.get::<String>(1)?);
+            }
+            serializer.finish().into_js(ctx)
         })?,
-    )?;
-    Ok(())
+    )
 }
 
 /// The URL of `input` against `base`, or `None` when `input` or `base` is not valid.
@@ -90,7 +94,6 @@ fn update(url: &mut Url, component: &str, value: &str) -> Option<bool> {
 }
 
 /// The values of the getters of a `URL`.
-#[derive(IntoJs)]
 struct Parts {
     href: String,
     origin: String,
@@ -120,5 +123,27 @@ impl Parts {
             search: quirks::search(url).to_owned(),
             hash: quirks::hash(url).to_owned(),
         }
+    }
+}
+
+impl<'js> IntoJs<'js> for Parts {
+    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
+        let parts = Object::new(ctx)?;
+        for (key, value) in [
+            ("href", self.href),
+            ("origin", self.origin),
+            ("protocol", self.protocol),
+            ("username", self.username),
+            ("password", self.password),
+            ("host", self.host),
+            ("hostname", self.hostname),
+            ("port", self.port),
+            ("pathname", self.pathname),
+            ("search", self.search),
+            ("hash", self.hash),
+        ] {
+            parts.set(key, value)?;
+        }
+        Ok(parts.into_value())
     }
 }

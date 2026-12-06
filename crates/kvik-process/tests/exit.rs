@@ -7,7 +7,7 @@ use std::rc::Rc;
 use kvik_core::Runtime;
 
 async fn runtime(name: &str) -> Runtime {
-    let runtime = kvik_core::testing::runtime(name).await;
+    let runtime = kvik_core::testing::runtime(name);
     kvik_web::install(&runtime).await.unwrap();
     kvik_process::install(&runtime).await.unwrap();
     runtime

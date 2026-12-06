@@ -6,7 +6,7 @@
 
 /// A runtime with `node:fs`.
 pub(crate) async fn runtime(name: &str) -> kvik_core::Runtime {
-    let runtime = kvik_core::testing::runtime(name).await;
+    let runtime = kvik_core::testing::runtime(name);
     kvik_web::install(&runtime).await.unwrap();
     kvik_node::install(&runtime).await.unwrap();
     kvik_fs::install(&runtime).await.unwrap();

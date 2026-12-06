@@ -10,7 +10,6 @@ publish = false
 
 [dependencies]
 kvik-core.workspace = true
-rquickjs = { workspace = true, features = ["classes", "futures", "macro"] }
 rustix = { workspace = true, features = ["process"] }
 tokio = { workspace = true, features = ["io-util", "process", "rt", "sync", "time"] }
 tokio-util.workspace = true

@@ -55,10 +55,10 @@ this work keeps the loop alive:
 
 The loop also runs each pending job of QuickJS, such as a promise reaction, before it ends.
 
-kvik copies LLRT, which also runs on rquickjs: each piece of such work is a future that the engine spawns, and the
-program ends when rquickjs `AsyncRuntime::idle` finds no job and no future. The future that fires the timers starts at
-the first timer and ends when no timer is left (LLRT `modules/llrt_timers/src/lib.rs`, `create_spawn_loop`). So kvik
-needs no count of its own, as the libuv refs of Node and txiki.js are.
+The event loop of `kvik-engine` keeps a count of this work, as the handles of libuv do in Node: a timer that is
+referenced, a native operation until it settles, and a `Hold` that a native takes for a socket, a child program, or a
+terminal. A turn of the loop runs the phases of Node (timers, posted work, immediates, close callbacks), and after each
+callback the ticks and the promise jobs, as Node does; the loop ends when the count is zero and no work waits.
 
 A pending promise with no such work does not keep the loop alive. When the loop ends and the top-level `await` of the
 main module has not settled, `kvik run` writes `kvik: the top-level await of <file> never settled` and ends with exit
@@ -163,11 +163,11 @@ is the one of `node:process`, which Deno also gives.
 - The trailer holds the engine stamp, its length, the length of the payload as a little-endian `u64`, and the magic
   text `KVIKPROG`. A start of `kvik` reads the end of its own file (on macOS, the bytes before the code signature).
   When it finds the trailer, it runs the payload with each argument, and reads no module file.
-- QuickJS bytecode needs the exact engine build. The stamp holds the version of kvik and the version of rquickjs, and
+- QuickJS bytecode needs the exact engine build. The stamp holds the version of kvik and the commit of QuickJS-NG, and
   a wrong stamp stops the start with an error. quickjs-ng `qjs --compile` and `tjs compile` check only their magic
   text; kvik checks more, because a payload can move to another binary.
-- The bytecode keeps its debug data, so a stack has its lines. It drops the source (`strip_source`, not
-  `strip_debug` of rquickjs `WriteOptions`). The byte order is little-endian.
+- The bytecode keeps its debug data, so a stack has its lines. It drops the source (`JS_WRITE_OBJ_STRIP_SOURCE`, not
+  `JS_WRITE_OBJ_STRIP_DEBUG`). The byte order is little-endian.
 - `qjs --compile` and `tjs compile` take one file and leave each import out. kvik follows the graph, as Deno does.
 - An `import()` of a file that is not in the payload throws. Its error names the file and `--include`.
 - On macOS, the output has an ad-hoc signature, as in `deno compile`: `codesign --verify` passes.

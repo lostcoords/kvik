@@ -1,8 +1,9 @@
-//! The core of kvik, a small JavaScript and TypeScript runtime for CLIs and TUIs, on QuickJS (rquickjs) and tokio.
+//! The core of kvik, a small JavaScript and TypeScript runtime for CLIs and TUIs, on QuickJS-NG (kvik-engine) and
+//! tokio.
 //!
-//! A [`Runtime`] runs its engine on a local tokio task. The core gives what rquickjs lacks: the event loop (timers,
-//! promise jobs, rejections), the module loader with the TypeScript strip cache, the general natives of
-//! `kvik:internal/native`, and the console and fault sinks. Everything else is the `Ctx` API of rquickjs:
+//! A [`Runtime`] turns the event loop of its engine on a local tokio task. The core adds the module loader with the
+//! TypeScript strip cache, the timer globals, the general natives of `kvik:internal/native`, the console and fault
+//! sinks, and the futures of the natives ([`native::spawn_promise`]). Everything else is the `Ctx` API of kvik-engine:
 //! [`Runtime::with`] gives the context. A crate adds its built-in modules and its natives as an [`Extension`] with
 //! [`Runtime::install`], and its state with [`Runtime::set_app_data`]. The crates `kvik-web`, `kvik-fetch`, `kvik-fs`,
 //! `kvik-net`, `kvik-process`, and `kvik-tui` add their modules this way, and so does a host.
@@ -35,4 +36,7 @@ pub use extension::Extension;
 pub use loader::BakedModules;
 pub use program::{CompileError, Program};
 pub use runtime::{Handle, NativeGroup, Options, Runtime, THREAD_STACK};
+
+/// The engine API, for the natives of a host.
+pub use kvik_engine as engine;
 pub use settled::wait_for_settled;

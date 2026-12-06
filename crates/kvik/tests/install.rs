@@ -3,7 +3,7 @@
 
 #[tokio::test(flavor = "local")]
 async fn each_feature_gives_its_modules_and_its_globals_only_in_a_build_with_it() {
-    let runtime = kvik_core::testing::runtime("kvik-install").await;
+    let runtime = kvik_core::testing::runtime("kvik-install");
     kvik::install(&runtime).await.unwrap();
 
     for (name, built) in [
@@ -27,14 +27,15 @@ async fn each_feature_gives_its_modules_and_its_globals_only_in_a_build_with_it(
         }
     }
     let globals = runtime
-        .with(async |ctx: rquickjs::Ctx<'_>| {
-            kvik::error::caught(
-                &ctx,
-                ctx.eval::<String, _>("[typeof fetch, typeof Headers, typeof URL].join(' ')"),
-            )
+        .with(|ctx| {
+            let value = kvik::error::caught(
+                ctx,
+                ctx.eval("[typeof fetch, typeof Headers, typeof URL].join(' ')", "test.js"),
+            )?;
+            kvik::error::caught(ctx, kvik::engine::FromJs::from_js(&value))
         })
-        .await
         .unwrap();
+    let globals: String = globals;
     let fetch = if cfg!(feature = "fetch") {
         "function"
     } else {

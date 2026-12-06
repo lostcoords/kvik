@@ -4,7 +4,7 @@
 
 #[tokio::test(flavor = "local")]
 async fn each_assertion_gives_the_outcome_of_std() {
-    let runtime = kvik_core::testing::runtime("kvik-assert").await;
+    let runtime = kvik_core::testing::runtime("kvik-assert");
     kvik_web::install(&runtime).await.unwrap();
     kvik_test::install(&runtime).await.unwrap();
 

@@ -1,31 +1,15 @@
-//! The bytes of a `Uint8Array`: a copy out of the engine, a value that crosses into it, and their UTF-8 decode.
+//! Bytes that cross into the engine as a `Uint8Array`, and their UTF-8 decode.
 
-use rquickjs::{Ctx, IntoJs, TypedArray, Value};
+use kvik_engine::{Ctx, IntoJs, Thrown, Uint8Array, Value};
 
-/// Bytes that JavaScript gets as a `Uint8Array`.
+/// Bytes that JavaScript gets as a `Uint8Array`, with no copy.
 #[derive(Debug)]
 pub struct Bytes(pub Vec<u8>);
 
 impl<'js> IntoJs<'js> for Bytes {
-    fn into_js(self, ctx: &Ctx<'js>) -> rquickjs::Result<Value<'js>> {
-        Ok(TypedArray::<u8>::new(ctx.clone(), self.0)?.into_value())
+    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
+        Uint8Array::from_vec(ctx, self.0).map(Uint8Array::into_value)
     }
-}
-
-/// A copy of the bytes of `array`. A detached buffer fails.
-///
-/// # Errors
-///
-/// Returns an error when the array has no buffer, such as a detached one.
-pub fn copy(array: &TypedArray<'_, u8>) -> rquickjs::Result<Vec<u8>> {
-    #[expect(
-        unsafe_code,
-        reason = "rquickjs reads the bytes of a typed array only through an unsafe borrow"
-    )]
-    // SAFETY: the borrow ends inside this statement, and no JavaScript runs while it lives, so the engine cannot
-    // detach or resize the buffer under it.
-    let bytes = unsafe { array.as_bytes() }.map(<[u8]>::to_vec);
-    bytes.ok_or_else(|| rquickjs::Error::new_from_js("detached Uint8Array", "bytes"))
 }
 
 /// Decode `bytes` as UTF-8. Each invalid sequence becomes U+FFFD, or fails with `None` when `fatal`. With `stream`, an

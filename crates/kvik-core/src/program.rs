@@ -25,13 +25,13 @@ const MAGIC: &[u8; 8] = b"KVIKPROG";
 const VIRTUAL_ROOT: &str = "/kvik-program";
 
 /// The engine that wrote the bytecode. QuickJS reads only bytecode of its own build, so a start checks it.
-const STAMP: &str = concat!(
-    "kvik ",
-    env!("CARGO_PKG_VERSION"),
-    " rquickjs ",
-    env!("KVIK_RQUICKJS_VERSION"),
-    " le"
-);
+fn stamp() -> String {
+    format!(
+        "kvik {} {} le",
+        env!("CARGO_PKG_VERSION"),
+        kvik_engine::QUICKJS_VERSION.trim()
+    )
+}
 
 /// The bytes after the stamp: its length, the length of the payload, and [`MAGIC`].
 const TAIL: usize = 4 + 8 + MAGIC.len();
@@ -128,16 +128,21 @@ impl Program {
         let below = |path: &Path| -> Result<String, CompileError> {
             Ok(text_of(path.strip_prefix(&folder).unwrap_or(path))?.replace('\\', "/"))
         };
-        let mut modules = Vec::with_capacity(sources.len());
+        let mut named = Vec::with_capacity(sources.len());
         for (path, javascript) in &sources {
-            let path_below = below(path)?;
-            let bytecode = kvik_build::bytecode(&virtual_name(&path_below), javascript)
-                .map_err(|error| CompileError(format!("{}: {error}", path.display())))?;
-            modules.push(CompiledModule {
-                path: path_below,
-                bytecode,
-            });
+            named.push((virtual_name(&below(path)?), javascript.clone()));
         }
+        let compiled = kvik_build::compile(&named).map_err(|error| CompileError(error.to_string()))?;
+        let modules = sources
+            .keys()
+            .zip(compiled)
+            .map(|(path, bytecode)| {
+                Ok(CompiledModule {
+                    path: below(path)?,
+                    bytecode,
+                })
+            })
+            .collect::<Result<Vec<_>, CompileError>>()?;
         let aliases = absolute
             .into_iter()
             .map(|(name, path)| Ok((name, below(&path)?)))
@@ -178,11 +183,12 @@ impl Program {
         let mut stamp = vec![0; usize::try_from(stamp_length).map_err(|_| broken())?];
         file.seek(SeekFrom::Start(stamp_start))?;
         file.read_exact(&mut stamp)?;
-        if stamp != STAMP.as_bytes() {
+        let own = self::stamp();
+        if stamp != own.as_bytes() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "the program was compiled by {}, and this is {STAMP}: compile it again",
+                    "the program was compiled by {}, and this is {own}: compile it again",
                     String::from_utf8_lossy(&stamp)
                 ),
             ));
@@ -272,11 +278,12 @@ impl Program {
             put_text(&mut payload, path);
             put_text(&mut payload, module);
         }
-        let end = start + payload.len() + STAMP.len() + TAIL;
+        let stamp = stamp();
+        let end = start + payload.len() + stamp.len() + TAIL;
         let mut block = vec![0; end.next_multiple_of(16) - end];
         block.extend_from_slice(&payload);
-        block.extend_from_slice(STAMP.as_bytes());
-        put_count(&mut block, STAMP.len());
+        block.extend_from_slice(stamp.as_bytes());
+        put_count(&mut block, stamp.len());
         block.extend_from_slice(&(payload.len() as u64).to_le_bytes());
         block.extend_from_slice(MAGIC);
         block

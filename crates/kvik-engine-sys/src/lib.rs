@@ -14,6 +14,9 @@
 #[cfg(not(all(unix, target_pointer_width = "64")))]
 compile_error!("kvik-engine-sys supports only 64-bit Unix targets");
 
+/// The release of QuickJS-NG in `quickjs/`: its commit, with the release that it follows.
+pub const VERSION: &str = include_str!("../quickjs/VERSION");
+
 include!("bindings.rs");
 
 include!("inlines.rs");

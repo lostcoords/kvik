@@ -15,7 +15,7 @@ oxc_ast = "=0.153.0"
 oxc_ast_visit = "=0.153.0"
 oxc_parser = "=0.153.0"
 oxc_span = "=0.153.0"
-rquickjs = { workspace = true, features = ["loader"] }
+kvik-engine.workspace = true
 
 [lints]
 workspace = true

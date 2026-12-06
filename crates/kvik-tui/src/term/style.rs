@@ -1,8 +1,9 @@
 //! The styles of the JavaScript: a style object, or a list of style objects where a later one wins per field. Without
 //! 24-bit color, each `#rrggbb` becomes the nearest of the 256 colors.
 
+use kvik_core::engine::Array;
+use kvik_core::engine::{Ctx, Object, Type, Value};
 use kvik_term::{Attributes, Color, Rgb, Style};
-use rquickjs::{Coerced, Ctx, Object, Value};
 
 use super::whole;
 use kvik_core::error::{ErrorClass, throw};
@@ -26,29 +27,31 @@ pub(super) struct Patch {
 
 impl Patch {
     /// Add `value` on top: a style object, a list of them, `undefined`, or `null`. A flag is on when its value is truthy.
-    pub(super) fn add<'js>(&mut self, ctx: &Ctx<'js>, value: &Value<'js>) -> rquickjs::Result<()> {
-        if value.is_undefined() || value.is_null() {
+    pub(super) fn add<'js>(&mut self, ctx: Ctx<'js>, value: &Value<'js>) -> kvik_core::engine::Result<()> {
+        if value.is_undefined() || value.type_of() == Type::Null {
             return Ok(());
         }
-        if let Some(list) = value.as_array() {
-            for item in list.iter::<Value<'js>>() {
-                self.add(ctx, &item?)?;
+        if let Some(list) = Array::from_value(value.clone()) {
+            for index in 0..list.len() {
+                let item = list.get(index)?;
+                self.add(ctx, &item)?;
             }
             return Ok(());
         }
-        let Some(object) = value.as_object() else {
+        let Some(object) = Object::from_value(value.clone()) else {
             return Err(throw(
                 ctx,
                 ErrorClass::TypeError,
                 "a style is an object or a list of objects",
             ));
         };
-        color(ctx, object, "fg", &mut self.fg)?;
-        color(ctx, object, "bg", &mut self.bg)?;
-        color(ctx, object, "underlineColor", &mut self.underline_color)?;
+        color(ctx, &object, "fg", &mut self.fg)?;
+        color(ctx, &object, "bg", &mut self.bg)?;
+        color(ctx, &object, "underlineColor", &mut self.underline_color)?;
         for ((name, _), flag) in FLAGS.iter().zip(&mut self.flags) {
-            if let Some(value) = object.get::<_, Option<Coerced<bool>>>(*name)? {
-                *flag = Some(value.0);
+            let value: Value<'js> = object.get(name)?;
+            if !value.is_undefined() {
+                *flag = Some(truthy(&value));
             }
         }
         Ok(())
@@ -76,15 +79,32 @@ impl Patch {
 }
 
 /// The cell style of `value`, as [`Patch::add`] reads it.
-pub(super) fn read<'js>(ctx: &Ctx<'js>, value: &Value<'js>, truecolor: bool) -> rquickjs::Result<Style> {
+pub(super) fn read<'js>(ctx: Ctx<'js>, value: &Value<'js>, truecolor: bool) -> kvik_core::engine::Result<Style> {
     let mut patch = Patch::default();
     patch.add(ctx, value)?;
     Ok(patch.style(truecolor))
 }
 
+fn truthy(value: &Value<'_>) -> bool {
+    match value.type_of() {
+        Type::Undefined | Type::Null => false,
+        Type::Bool => value.as_bool().unwrap_or(false),
+        Type::Number => value
+            .as_number()
+            .is_some_and(|number| number != 0.0 && !number.is_nan()),
+        Type::String => kvik_core::engine::Str::of(value).is_ok_and(|text| !text.to_string_lossy().is_empty()),
+        _ => true,
+    }
+}
+
 /// Set `field` to the color of the field `name` of `object`, when it has one: a palette index from 0 to 255,
 /// `#rrggbb`, or `reset`.
-fn color<'js>(ctx: &Ctx<'js>, object: &Object<'js>, name: &str, field: &mut Option<Color>) -> rquickjs::Result<()> {
+fn color<'js>(
+    ctx: Ctx<'js>,
+    object: &Object<'js>,
+    name: &str,
+    field: &mut Option<Color>,
+) -> kvik_core::engine::Result<()> {
     let value: Value<'js> = object.get(name)?;
     if value.is_undefined() {
         return Ok(());
@@ -98,8 +118,8 @@ fn color<'js>(ctx: &Ctx<'js>, object: &Object<'js>, name: &str, field: &mut Opti
         *field = Some(Color::Index(index));
         return Ok(());
     }
-    if let Some(text) = value.as_string() {
-        let text = text.to_string()?;
+    if value.type_of() == Type::String {
+        let text = kvik_core::engine::Str::of(&value)?.to_string_lossy().into_owned();
         if text == "reset" {
             *field = Some(Color::Default);
             return Ok(());

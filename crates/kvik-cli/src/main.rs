@@ -393,7 +393,7 @@ fn inferred_name(file: &str) -> String {
 
 /// A runtime of `options` with every module of kvik, and the arguments of the program.
 async fn start(args: Vec<String>, options: Options) -> Result<Runtime, kvik::Error> {
-    let runtime = Runtime::new_with(options).await?;
+    let runtime = Runtime::new(options)?;
     kvik::install(&runtime).await?;
     kvik::tui::install(&runtime, kvik::tui::Terminal::Auto).await?;
     kvik::process::set_args(&runtime, args);

@@ -42,9 +42,13 @@ pub use error::{Result, Thrown};
 pub use event_loop::{Completion, Hold, ImmediateId, Poster, TimerId, Turn};
 pub use function::Function;
 pub use hooks::JobResult;
-pub use module::{Code, Loader, Source};
+pub use module::{Code, CompileError, Compiler, Loader, Source};
 pub use object::{Array, Object};
 pub use persistent::{Persist, Persistent, Restore};
 pub use promise::{Promise, PromiseState, Resolvers};
 pub use string::Str;
 pub use value::{Type, Value};
+
+/// The release of QuickJS-NG that the engine runs: its commit, with the release that it follows. Bytecode runs only on
+/// the build that wrote it, so a store of bytecode keeps it.
+pub const QUICKJS_VERSION: &str = kvik_engine_sys::VERSION;

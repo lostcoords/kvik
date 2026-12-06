@@ -3,7 +3,7 @@
 
 #[tokio::test(flavor = "local")]
 async fn a_timeout_that_the_runner_cannot_read_throws_at_the_registration() {
-    let runtime = kvik_core::testing::runtime("kvik-test-timeout").await;
+    let runtime = kvik_core::testing::runtime("kvik-test-timeout");
     kvik_web::install(&runtime).await.unwrap();
     kvik_test::install(&runtime).await.unwrap();
 
