@@ -305,6 +305,32 @@ pass for each string. The jobs stay the same, as the engine runs them. `fs-async
 overlapping ranges: its futures now settle through the event loop as macrotasks, where rquickjs resolved them inside its
 own poll.
 
+### After the deletion pass (KVIK-32, 2026-12-06)
+
+After the review round that cut the engine and the natives to what kvik uses (commits 91bdf5aa to 799d028f), against
+the same baseline binary of 8e255e75. Apple arm64, release profile, Node 26.10.0, 5 runs of each script, alternating.
+Median (range).
+
+| case | before ms | after ms | node ms | after / before |
+| --- | --- | --- | --- | --- |
+| calls/encode-empty x3M | 783 (780–787) | 640 (621–682) | 370 (369–376) | 0.82× |
+| calls/performance-now x3M | 267 (260–272) | 210 (202–212) | 68 (68–71) | 0.79× |
+| compute/json-regex-map | 633 (627–645) | 580 (571–587) | 207 (203–211) | 0.92× |
+| fs-async/stat-sequential x50k | 754 (703–764) | 641 (593–648) | 510 (461–511) | 0.85× |
+| fs-async/stat-parallel 10x5000 | 634 (554–678) | 541 (529–563) | 163 (161–166) | 0.85× |
+| fs-sync/statSync x200k | 543 (540–567) | 398 (395–406) | 199 (196–214) | 0.73× |
+| fs-sync/existsSync-missing x200k | 327 (325–329) | 280 (276–286) | 92 (92–99) | 0.86× |
+| fs-sync/readFileSync-utf8 x50k | 731 (707–755) | 699 (689–720) | 529 (525–556) | 0.96× |
+| jobs/await x1M | 287 (286–292) | 270 (268–274) | 24 (23–25) | 0.94× |
+| jobs/then-chain x300k | 192 (190–195) | 205 (202–207) | 35 (35–35) | 1.07× |
+| jobs/timers-at-once x10k | 15 (14–15) | 12 (12–12) | 5 (5–6) | 0.82× |
+| strings/encode-decode-1.2MB x200 | 858 (849–866) | 742 (729–755) | 145 (144–146) | 0.87× |
+| strings/encode-short x300k | 101 (101–108) | 83 (82–87) | 55 (54–56) | 0.82× |
+| strings/buffer-1.2MB x200 | 858 (850–865) | 742 (731–804) | 140 (139–140) | 0.86× |
+
+The flat stat facts make `statSync` 27% faster than the baseline, and the async stats 15%. `jobs/then-chain` is 7%
+slower, with ranges that do not overlap; the jobs run inside QuickJS, so its cause is open.
+
 ## kvik, Node, Bun, and Deno
 
 `mise run bench-runtimes` compares the four runtimes on the work of a CLI. It builds a release kvik, pins Node,
