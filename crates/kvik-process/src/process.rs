@@ -11,7 +11,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use kvik_core::engine::{Class, Ctx, Function, Instance, IntoJs, Object, Uint8Array};
-use kvik_core::native::{reject, spawn_promise, state};
+use kvik_core::native::{Operations, reject, spawn_promise, state};
 use rustix::process::Pid;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::watch;
@@ -59,15 +59,15 @@ impl Child {
 struct Pipe {
     /// `None` without a pipe or after a close.
     reader: Option<Box<dyn AsyncRead + Unpin>>,
-    /// A close cancels it, so a pending read ends.
-    closed: CancellationToken,
+    /// The read in flight. A close aborts it.
+    operations: Operations,
 }
 
 impl Pipe {
     fn of(reader: Option<impl AsyncRead + Unpin + 'static>) -> Self {
         Self {
             reader: reader.map(|reader| Box::new(reader) as Box<dyn AsyncRead + Unpin>),
-            closed: CancellationToken::new(),
+            operations: Operations::default(),
         }
     }
 }
@@ -208,36 +208,47 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
 
 /// Add `processRead` and `processClose`.
 fn add_pipes<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::engine::Thrown> {
-    object.set("processRead", Function::new(ctx, "processRead", 2, |ctx, args| {
-        let child = args.get::<Instance<'_, Child>>(0)?;
-        let stderr = args.get::<bool>(1)?;
-        let state = Rc::clone(&child.data().state);
-        let (reader, closed) = {
-            let mut state = state.borrow_mut();
-            let pipe = &mut state.pipes[usize::from(stderr)];
-            (pipe.reader.take(), pipe.closed.clone())
-        };
-        spawn_promise(
-            ctx,
-            async move {
-                let Some(mut reader) = reader else { return Ok::<_, String>(None); };
-                let mut buffer = vec![0; CHUNK];
-                let count = tokio::select! {
-                    read = reader.read(&mut buffer) => read.map_err(|error| format!("could not read the {}: {error}", if stderr { "stderr" } else { "stdout" }))?,
-                    () = closed.cancelled() => return Ok(None),
-                };
-                if count == 0 || closed.is_cancelled() {
-                    return Ok(None);
-                }
-                state.borrow_mut().pipes[usize::from(stderr)].reader = Some(reader);
-                Ok(Some(buffer[..count].to_vec()))
-            },
-            |ctx, result| match result {
-                Ok(bytes) => bytes.map_or_else(|| Ok(ctx.undefined()), |bytes| Uint8Array::from_vec(ctx, bytes).and_then(|value| value.into_js(ctx))),
-                Err(message) => Err(ctx.throw_error(&message)),
-            },
-        ).and_then(|value| value.into_js(ctx))
-    })?)?;
+    object.set(
+        "processRead",
+        Function::new(ctx, "processRead", 2, |ctx, args| {
+            let child = args.get::<Instance<'_, Child>>(0)?;
+            let stderr = args.get::<bool>(1)?;
+            let state = Rc::clone(&child.data().state);
+            let reader = state.borrow_mut().pipes[usize::from(stderr)].reader.take();
+            let held = Rc::clone(&state);
+            let state = state.borrow();
+            state.pipes[usize::from(stderr)]
+                .operations
+                .promise(
+                    ctx,
+                    async move {
+                        let Some(mut reader) = reader else {
+                            return Ok::<_, String>(None);
+                        };
+                        let mut buffer = vec![0; CHUNK];
+                        let count = reader.read(&mut buffer).await.map_err(|error| {
+                            format!(
+                                "could not read the {}: {error}",
+                                if stderr { "stderr" } else { "stdout" }
+                            )
+                        })?;
+                        if count == 0 {
+                            return Ok(None);
+                        }
+                        held.borrow_mut().pipes[usize::from(stderr)].reader = Some(reader);
+                        Ok(Some(buffer[..count].to_vec()))
+                    },
+                    |ctx, result| match result {
+                        Ok(bytes) => bytes.map_or_else(
+                            || Ok(ctx.undefined()),
+                            |bytes| Uint8Array::from_vec(ctx, bytes).and_then(|value| value.into_js(ctx)),
+                        ),
+                        Err(message) => Err(ctx.throw_error(&message)),
+                    },
+                )
+                .and_then(|value| value.into_js(ctx))
+        })?,
+    )?;
     object.set(
         "processClose",
         Function::new(ctx, "processClose", 2, |ctx, args| {
@@ -246,7 +257,7 @@ fn add_pipes<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::
             let mut state = child.data().state.borrow_mut();
             let pipe = &mut state.pipes[usize::from(stderr)];
             pipe.reader = None;
-            pipe.closed.cancel();
+            pipe.operations.close();
             Ok(ctx.undefined())
         })?,
     )?;

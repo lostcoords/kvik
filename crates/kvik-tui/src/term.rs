@@ -8,7 +8,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use kvik_core::engine::{Ctx, Function, Hold, Int32Array, IntoJs, Object, Persistent, Value};
+use kvik_core::engine::{Ctx, Function, Hold, Int32Array, IntoJs, Object, Persistent, Promise, Value};
 use kvik_term::{
     BACKGROUND_QUERY, Button, Code, Cursor, CursorShape, Direction, Event, Modifiers, MouseKind, Screen, Style,
     graphemes,
@@ -190,9 +190,9 @@ fn add_open<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kv
         Function::new(ctx, "termOpen", 0, move |ctx, _args| {
             if !held.auto {
                 held.display(ctx)?;
-                return Ok(
-                    kvik_core::native::spawn_promise(ctx, async {}, |ctx, ()| Ok(ctx.undefined()))?.into_value(),
-                );
+                let (promise, resolve, _reject) = Promise::new(ctx)?;
+                resolve.call(&[])?;
+                return Ok(promise.into_value());
             }
             if held.closed.get() {
                 return Err(ctx.throw_error("the terminal is closed: a program opens it once"));

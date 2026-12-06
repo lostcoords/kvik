@@ -3,14 +3,20 @@
 //!
 //! A native that waits for the system, such as a read of a file, gives a promise: [`spawn_promise`] runs a future on
 //! the local task set of the runtime, and settles the promise with its output as a macrotask of the event loop. The
-//! future holds no JavaScript value: `settle` turns its output into one on the engine thread.
+//! future holds no JavaScript value: `settle` turns its output into one on the engine thread. A future that drops
+//! before its output, because [`Operations::close`] aborted it or the runtime stopped, rejects its promise with
+//! `Interrupted`.
 
 mod console;
 
-use kvik_engine::{Ctx, FromJs, Function, IntoJs, Object, Persistent, Promise, Thrown, Value};
-/// A cancellation token for native work that can stop at its next await.
-pub use tokio_util::sync::CancellationToken;
+use std::cell::{Cell, RefCell};
+use std::io;
 
+use kvik_engine::{Completion, Ctx, FromJs, Function, IntoJs, Object, Persistent, Promise, Thrown, Value};
+use tokio::task::AbortHandle;
+use tokio_util::sync::CancellationToken;
+
+use crate::os::OsError;
 use crate::runtime::NativeGroup;
 
 /// Throw `record`, the value that the promise of a native rejects with.
@@ -25,10 +31,30 @@ pub fn reject<'js>(ctx: Ctx<'js>, record: impl IntoJs<'js>) -> Thrown {
 #[derive(Debug, Default)]
 pub(crate) struct Stopping(pub(crate) CancellationToken);
 
+/// The completion of a native future. A drop before [`Settle::complete`] completes it with `None`, so the promise
+/// rejects.
+struct Settle<T: 'static>(Option<Completion<Option<T>>>);
+
+impl<T: 'static> Settle<T> {
+    fn complete(mut self, output: T) {
+        if let Some(completion) = self.0.take() {
+            completion.complete(Some(output));
+        }
+    }
+}
+
+impl<T: 'static> Drop for Settle<T> {
+    fn drop(&mut self) {
+        if let Some(completion) = self.0.take() {
+            completion.complete(None);
+        }
+    }
+}
+
 /// Run `future` on the local task set of the runtime, and give the promise of its output: `settle` turns the output
 /// into the value of the promise, as a macrotask of the event loop. An `Err` of `settle` rejects the promise with the
-/// exception, such as the record of [`reject`]. The loop stays alive until the future ends. A runtime that stops drops
-/// the future at its next await.
+/// exception, such as the record of [`reject`]. The loop stays alive until the future ends. A future that drops
+/// before its output rejects the promise with `Interrupted`: a runtime that stops drops it at its next await.
 ///
 /// # Errors
 ///
@@ -43,27 +69,7 @@ where
     T: 'static,
     S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
 {
-    let (promise, resolve, reject) = Promise::new(ctx)?;
-    let (resolve, reject) = (Persistent::save(&resolve), Persistent::save(&reject));
-    let completion = ctx.completion(move |ctx, output| {
-        let (function, value) = match settle(ctx, output) {
-            Ok(value) => (resolve.restore(ctx), value),
-            Err(Thrown { .. }) => (reject.restore(ctx), ctx.catch()),
-        };
-        Function::from_js(&function)?.call(&[value]).map(drop)
-    });
-    let stopping = ctx
-        .userdata::<Stopping>()
-        .map_or_else(CancellationToken::new, |stopping| stopping.0.clone());
-    tokio::task::spawn_local(async move {
-        tokio::select! {
-            output = future => {
-                completion.complete(output);
-            }
-            () = stopping.cancelled() => {}
-        }
-    });
-    Ok(promise)
+    spawn(ctx, future, settle).map(|(promise, _task)| promise)
 }
 
 /// Run `future` as [`spawn_promise`] does, and give its promise: an `Ok` fulfills it with the value, and an `Err`
@@ -78,11 +84,124 @@ where
     T: for<'v> IntoJs<'v> + 'static,
     E: for<'v> IntoJs<'v> + 'static,
 {
-    spawn_promise(ctx, future, |ctx, result| match result {
+    spawn(ctx, future, settle_result).map(|(promise, _task)| promise.into_value())
+}
+
+/// The value of an `Ok`, or the throw of the record of an `Err`.
+fn settle_result<'v, T, E>(ctx: Ctx<'v>, result: Result<T, E>) -> Result<Value<'v>, Thrown>
+where
+    T: for<'a> IntoJs<'a>,
+    E: for<'a> IntoJs<'a>,
+{
+    match result {
         Ok(value) => value.into_js(ctx),
         Err(record) => Err(reject(ctx, record)),
-    })
-    .map(Promise::into_value)
+    }
+}
+
+/// Run `future` as [`spawn_promise`] says, and give its promise and the handle that aborts it.
+fn spawn<'js, T, F, S>(ctx: Ctx<'js>, future: F, settle: S) -> Result<(Promise<'js>, AbortHandle), Thrown>
+where
+    F: Future<Output = T> + 'static,
+    T: 'static,
+    S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
+{
+    let (promise, resolve, reject) = Promise::new(ctx)?;
+    let (resolve, reject) = (Persistent::save(&resolve), Persistent::save(&reject));
+    let completion = ctx.completion(move |ctx, output: Option<T>| {
+        let settled = match output {
+            Some(output) => settle(ctx, output),
+            None => Err(self::reject(ctx, OsError::new(&interrupted()))),
+        };
+        let (function, value) = match settled {
+            Ok(value) => (resolve.restore(ctx), value),
+            Err(Thrown { .. }) => (reject.restore(ctx), ctx.catch()),
+        };
+        Function::from_js(&function)?.call(&[value]).map(drop)
+    });
+    let settle = Settle(Some(completion));
+    let stopping = ctx
+        .userdata::<Stopping>()
+        .map_or_else(CancellationToken::new, |stopping| stopping.0.clone());
+    let task = tokio::task::spawn_local(async move {
+        tokio::select! {
+            output = future => settle.complete(output),
+            () = stopping.cancelled() => {}
+        }
+    });
+    Ok((promise, task.abort_handle()))
+}
+
+/// The error of a native future that dropped before its output.
+fn interrupted() -> io::Error {
+    io::Error::new(io::ErrorKind::Interrupted, "operation canceled")
+}
+
+/// The native futures of one resource, such as a socket. [`Operations::close`] and the drop abort each one in flight
+/// and each later one, and its promise rejects with `Interrupted`.
+#[derive(Debug, Default)]
+pub struct Operations {
+    tasks: RefCell<Vec<AbortHandle>>,
+    closed: Cell<bool>,
+}
+
+impl Operations {
+    /// Run `future` as [`spawn_promise`] does, as an operation of this resource.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Thrown`] when the engine is out of memory.
+    pub fn promise<'js, T, F, S>(&self, ctx: Ctx<'js>, future: F, settle: S) -> Result<Promise<'js>, Thrown>
+    where
+        F: Future<Output = T> + 'static,
+        T: 'static,
+        S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
+    {
+        let (promise, task) = spawn(ctx, future, settle)?;
+        self.track(task);
+        Ok(promise)
+    }
+
+    /// Run `future` as [`spawn_result`] does, as an operation of this resource.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Thrown`] when the engine is out of memory.
+    pub fn result<'js, F, T, E>(&self, ctx: Ctx<'js>, future: F) -> Result<Value<'js>, Thrown>
+    where
+        F: Future<Output = Result<T, E>> + 'static,
+        T: for<'v> IntoJs<'v> + 'static,
+        E: for<'v> IntoJs<'v> + 'static,
+    {
+        let (promise, task) = spawn(ctx, future, settle_result)?;
+        self.track(task);
+        Ok(promise.into_value())
+    }
+
+    /// Abort each operation in flight, and each later one.
+    pub fn close(&self) {
+        self.closed.set(true);
+        for task in self.tasks.take() {
+            task.abort();
+        }
+    }
+
+    /// Keep `task`, and forget the tasks that ended. A closed resource aborts it.
+    fn track(&self, task: AbortHandle) {
+        if self.closed.get() {
+            task.abort();
+            return;
+        }
+        let mut tasks = self.tasks.borrow_mut();
+        tasks.retain(|task| !task.is_finished());
+        tasks.push(task);
+    }
+}
+
+impl Drop for Operations {
+    fn drop(&mut self) {
+        self.close();
+    }
 }
 
 /// The name of the native module of the general natives.

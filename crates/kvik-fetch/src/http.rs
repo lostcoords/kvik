@@ -1,6 +1,6 @@
 //! The HTTP functions of `kvik:internal/fetch/native`, the native module of `fetch`, on the [`kvik_http::Client`] of the consumer. `httpSend` creates
 //! one request and gives an `HttpBody`. `httpHead` reads its head, `httpRead` reads one chunk, and `httpClose` closes it.
-//! A failure rejects with a record `{ code, message }`, and a stop with `{ cancelled: true }`. Header names and values
+//! A failure rejects with a record `{ code, message }`, and a close rejects the work in flight with `Interrupted`. Header names and values
 //! cross as JavaScript strings with one character for each byte, as a Web IDL `ByteString` holds them.
 
 use std::cell::RefCell;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use kvik_core::engine::{Array, Class, Ctx, Function, Instance, IntoJs, Object, Uint8Array, Value};
-use kvik_core::native::{CancellationToken, spawn_result};
+use kvik_core::native::Operations;
 use kvik_http::http::{HeaderMap, HeaderName, HeaderValue, Method};
 
 /// The body of a response. When QuickJS frees the object, the body drops. Its connection closes, unless the whole body
@@ -31,8 +31,8 @@ struct BodyState {
     body: RefCell<Option<kvik_http::Body>>,
     /// The response head future until `httpHead` takes it.
     head: RefCell<Option<HeadFuture>>,
-    /// A close stops the head or body read in flight.
-    stop: CancellationToken,
+    /// The head or body read in flight. A close aborts it.
+    operations: Operations,
 }
 
 /// The future that sends a request and saves its response body.
@@ -52,16 +52,11 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
             let state = Rc::new(BodyState {
                 body: RefCell::new(None),
                 head: RefCell::new(None),
-                stop: CancellationToken::new(),
+                operations: Operations::default(),
             });
             let weak_state = Rc::downgrade(&state);
-            let stop = state.stop.clone();
             let head = Box::pin(async move {
-                let request = request?;
-                let sent: kvik_http::Response = tokio::select! {
-                    sent = client.send(request) => sent.map_err(Failure::Http),
-                    () = stop.cancelled() => return Err(Failure::Cancelled),
-                }?;
+                let sent = client.send(request?).await.map_err(Failure)?;
                 let head = Head::of(&sent);
                 if let Some(state) = weak_state.upgrade() {
                     *state.body.borrow_mut() = Some(sent.body);
@@ -82,12 +77,7 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
                 .borrow_mut()
                 .take()
                 .ok_or_else(|| ctx.throw_error("the response head was already read"))?;
-            spawn_result(ctx, async move {
-                tokio::select! {
-                    head = head => head,
-                    () = state.stop.cancelled() => Err(Failure::Cancelled),
-                }
-            })
+            state.operations.result(ctx, head)
         })?,
     )?;
     object.set(
@@ -95,22 +85,17 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
         Function::new(ctx, "httpRead", 1, |ctx, args| {
             let body = args.get::<Instance<'_, HttpBody>>(0)?;
             let state = Rc::clone(&body.data().state);
-            spawn_result(ctx, async move {
-                let chunk = tokio::select! {
-                    chunk = std::future::poll_fn(|cx| {
-                        let mut body = state.body.borrow_mut();
-                        match body.as_mut() {
-                            Some(body) => body.poll_chunk(cx),
-                            None => Poll::Ready(None),
-                        }
-                    }) => chunk,
-                    () = state.stop.cancelled() => return Err(Failure::Cancelled),
-                };
-                let chunk = match chunk {
-                    Some(result) => Some(result.map_err(Failure::Http)?.to_vec()),
-                    None => None,
-                };
-                Ok(chunk)
+            let held = Rc::clone(&state);
+            state.operations.result(ctx, async move {
+                let chunk = std::future::poll_fn(|cx| {
+                    let mut body = held.body.borrow_mut();
+                    match body.as_mut() {
+                        Some(body) => body.poll_chunk(cx),
+                        None => Poll::Ready(None),
+                    }
+                })
+                .await;
+                Ok::<_, Failure>(chunk.transpose().map_err(Failure)?.map(|bytes| bytes.to_vec()))
             })
         })?,
     )?;
@@ -119,7 +104,7 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
         Function::new(ctx, "httpClose", 1, |ctx, args| {
             let body = args.get::<Instance<'_, HttpBody>>(0)?;
             let state = &body.data().state;
-            state.stop.cancel();
+            state.operations.close();
             drop(state.body.borrow_mut().take());
             Ok(ctx.undefined())
         })?,
@@ -168,7 +153,7 @@ impl<'js> IntoJs<'js> for Head {
 
 /// The request of the arguments of `httpSend`. A method or a header that HTTP does not allow fails.
 fn request(method: &str, url: String, headers: &Array<'_>, body: Vec<u8>) -> Result<kvik_http::Request, Failure> {
-    let invalid = || Failure::Http(kvik_http::Error::InvalidRequest);
+    let invalid = || Failure(kvik_http::Error::InvalidRequest);
     let mut request = kvik_http::Request::new(Method::from_bytes(method.as_bytes()).map_err(|_| invalid())?, url);
     let mut map = HeaderMap::new();
     for index in 0..headers.len() {
@@ -194,45 +179,15 @@ fn latin1(bytes: &[u8]) -> String {
     bytes.iter().copied().map(char::from).collect()
 }
 
-/// Why a request or a read failed.
+/// A failure of the HTTP client, which rejects with the record `{ code, message }`.
 #[derive(Clone, Copy)]
-enum Failure {
-    /// The HTTP client failed.
-    Http(kvik_http::Error),
-    /// The body was closed while work was pending.
-    Cancelled,
-}
+struct Failure(kvik_http::Error);
 
 impl<'js> IntoJs<'js> for Failure {
     fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, kvik_core::engine::Thrown> {
-        match self {
-            Self::Http(error) => HttpError {
-                code: code(error),
-                message: error.to_string(),
-            }
-            .into_js(ctx),
-            Self::Cancelled => {
-                let record = Object::new(ctx)?;
-                record.set("cancelled", true)?;
-                Ok(record.into_value())
-            }
-        }
-    }
-}
-
-/// The error record of an HTTP failure.
-struct HttpError {
-    /// The stable error code.
-    code: &'static str,
-    /// The user-facing error message.
-    message: String,
-}
-
-impl<'js> IntoJs<'js> for HttpError {
-    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, kvik_core::engine::Thrown> {
         let record = Object::new(ctx)?;
-        record.set("code", self.code)?;
-        record.set("message", self.message)?;
+        record.set("code", code(self.0))?;
+        record.set("message", self.0.to_string())?;
         Ok(record.into_value())
     }
 }

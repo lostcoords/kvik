@@ -10,12 +10,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use kvik_core::engine::{Class, Ctx, Function, Instance, IntoJs, Object, Uint8Array};
-use kvik_core::native::{reject, spawn_result};
+use kvik_core::native::{Operations, reject, spawn_result};
 use kvik_core::os::OsError;
 use rustix::io::Errno;
 use rustix::net::{Shutdown, shutdown};
 use tokio::net::{UnixListener, UnixStream};
-use tokio_util::sync::CancellationToken;
 
 /// The most bytes of one read.
 const CHUNK: usize = 64 * 1024;
@@ -24,8 +23,8 @@ const CHUNK: usize = 64 * 1024;
 pub(crate) struct Connection {
     /// The socket stays open until the last operation drops its share.
     stream: Rc<UnixStream>,
-    /// A close cancels it, so each pending read and write ends.
-    stop: CancellationToken,
+    /// The reads and writes in flight. A close aborts them.
+    operations: Operations,
 }
 
 impl<'js> IntoJs<'js> for Connection {
@@ -43,7 +42,7 @@ impl Connection {
     fn of(stream: UnixStream) -> Self {
         Self {
             stream: Rc::new(stream),
-            stop: CancellationToken::new(),
+            operations: Operations::default(),
         }
     }
 }
@@ -52,8 +51,8 @@ impl Connection {
 pub(crate) struct Listener {
     /// An accept shares the listener across its wait.
     socket: Rc<RefCell<Option<Rc<UnixListener>>>>,
-    /// A close cancels it, so each pending accept ends and drops its share of the listener.
-    stop: CancellationToken,
+    /// The accepts in flight. A close aborts them, so each one drops its share of the listener.
+    operations: Operations,
     /// The socket file. The close of the listener removes it.
     path: PathBuf,
     /// Keep the runtime alive while this listener exists.
@@ -66,7 +65,6 @@ impl Class for Listener {
 
 impl Drop for Listener {
     fn drop(&mut self) {
-        self.stop.cancel();
         if self.socket.borrow_mut().take().is_some() {
             _ = std::fs::remove_file(&self.path);
         }
@@ -98,24 +96,18 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
         Function::new(ctx, "netRead", 1, |ctx, args| {
             let connection = args.get::<Instance<'_, Connection>>(0)?;
             let stream = Rc::clone(&connection.data().stream);
-            let stop = connection.data().stop.clone();
-            spawn_result(ctx, async move {
+            connection.data().operations.result(ctx, async move {
                 let mut buffer = vec![0; CHUNK];
-                let read = match tokio::select! {
-                    read = async {
-                        loop {
-                            stream.readable().await?;
-                            match stream.try_read(&mut buffer) {
-                                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                                read => break read,
-                            }
+                let read = async {
+                    loop {
+                        stream.readable().await?;
+                        match stream.try_read(&mut buffer) {
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                            read => return read,
                         }
-                    } => read,
-                    () = stop.cancelled() => Err(cancelled()),
-                } {
-                    Err(_) if stop.is_cancelled() => Err(cancelled()),
-                    read => read,
+                    }
                 }
+                .await
                 .map_err(|error| OsError::new(&error))?;
                 Ok::<Option<Vec<u8>>, OsError>(match read {
                     0 => None,
@@ -130,27 +122,21 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
             let connection = args.get::<Instance<'_, Connection>>(0)?;
             let bytes = args.get::<Uint8Array<'_>>(1)?.to_vec()?;
             let stream = Rc::clone(&connection.data().stream);
-            let stop = connection.data().stop.clone();
-            spawn_result(ctx, async move {
-                let written = match tokio::select! {
-                    written = async {
-                        let mut written = 0;
-                        while written < bytes.len() {
-                            stream.writable().await?;
-                            match stream.try_write(&bytes[written..]) {
-                                Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
-                                Ok(count) => written += count,
-                                Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                                Err(error) => return Err(error),
-                            }
+            connection.data().operations.result(ctx, async move {
+                let written = async {
+                    let mut written = 0;
+                    while written < bytes.len() {
+                        stream.writable().await?;
+                        match stream.try_write(&bytes[written..]) {
+                            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
+                            Ok(count) => written += count,
+                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
+                            Err(error) => return Err(error),
                         }
-                        Ok(written)
-                    } => written,
-                    () = stop.cancelled() => Err(cancelled()),
-                } {
-                    Err(_) if stop.is_cancelled() => Err(cancelled()),
-                    written => written,
+                    }
+                    Ok(written)
                 }
+                .await
                 .map_err(|error| OsError::new(&error))?;
                 Ok::<usize, OsError>(written)
             })
@@ -160,7 +146,7 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
         "netClose",
         Function::new(ctx, "netClose", 1, |ctx, args| {
             let connection = args.get::<Instance<'_, Connection>>(0)?;
-            connection.data().stop.cancel();
+            connection.data().operations.close();
             match shutdown(&connection.data().stream, Shutdown::Both) {
                 Ok(()) | Err(Errno::NOTCONN) => {}
                 Err(error) => return Err(failure(ctx, &error.into())),
@@ -182,7 +168,7 @@ fn add_listeners<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_co
                 ctx,
                 Listener {
                     socket: Rc::new(RefCell::new(Some(Rc::new(listener)))),
-                    stop: CancellationToken::new(),
+                    operations: Operations::default(),
                     path: path.into(),
                     _hold: ctx.hold(),
                 },
@@ -196,16 +182,11 @@ fn add_listeners<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_co
             let listener = args.get::<Instance<'_, Listener>>(0)?;
             let state = listener.data();
             let socket = state.socket.borrow().clone();
-            let stop = state.stop.clone();
             let Some(socket) = socket else {
                 return Err(ctx.throw_error("listener is closed"));
             };
-            spawn_result(ctx, async move {
-                let accepted = tokio::select! {
-                    accepted = socket.accept() => accepted,
-                    () = stop.cancelled() => Err(cancelled()),
-                }
-                .map_err(|error| OsError::new(&error))?;
+            state.operations.result(ctx, async move {
+                let accepted = socket.accept().await.map_err(|error| OsError::new(&error))?;
                 Ok::<Connection, OsError>(Connection::of(accepted.0))
             })
         })?,
@@ -218,7 +199,7 @@ fn add_listeners<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_co
             if state.socket.borrow_mut().take().is_none() {
                 return Ok(ctx.undefined());
             }
-            state.stop.cancel();
+            state.operations.close();
             match std::fs::remove_file(&state.path) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => Err(failure(ctx, &error)),
                 _ => Ok(ctx.undefined()),
@@ -226,11 +207,6 @@ fn add_listeners<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_co
         })?,
     )?;
     Ok(())
-}
-
-/// Make the interruption returned when a pending socket operation is closed.
-fn cancelled() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, "operation canceled")
 }
 
 /// Throw the record of `error`, as Deno gives it: a network error names no operation.
