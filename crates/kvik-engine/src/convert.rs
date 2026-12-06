@@ -159,24 +159,6 @@ impl<'js> IntoJs<'js> for Value<'js> {
     }
 }
 
-impl<'js> IntoJs<'js> for Object<'js> {
-    fn into_js(self, _ctx: Ctx<'js>) -> Result<Value<'js>> {
-        Ok(self.into_value())
-    }
-}
-
-impl<'js> IntoJs<'js> for Array<'js> {
-    fn into_js(self, _ctx: Ctx<'js>) -> Result<Value<'js>> {
-        Ok(self.into_value())
-    }
-}
-
-impl<'js> IntoJs<'js> for Function<'js> {
-    fn into_js(self, _ctx: Ctx<'js>) -> Result<Value<'js>> {
-        Ok(self.into_value())
-    }
-}
-
 impl<'js> IntoJs<'js> for () {
     fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>> {
         Ok(ctx.undefined())
@@ -200,13 +182,7 @@ impl<'js> IntoJs<'js> for f64 {
 impl<'js> IntoJs<'js> for &str {
     fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>> {
         // SAFETY: QuickJS copies `self.len()` bytes of UTF-8, and gives a new string or the exception marker.
-        unsafe {
-            ctx.check(qjs::JS_NewStringLen(
-                ctx.as_ptr(),
-                self.as_ptr().cast(),
-                self.len() as u64,
-            ))
-        }
+        unsafe { ctx.check(qjs::JS_NewStringLen(ctx.as_ptr(), self.as_ptr().cast(), self.len())) }
     }
 }
 

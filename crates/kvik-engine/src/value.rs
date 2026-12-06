@@ -95,34 +95,31 @@ impl<'js> Value<'js> {
 
     /// The type of the value.
     pub fn type_of(&self) -> Type {
-        // SAFETY: the tag and the checks read only the value.
-        unsafe {
-            match qjs::JS_VALUE_GET_NORM_TAG(self.raw) {
-                qjs::JS_TAG_UNDEFINED => Type::Undefined,
-                qjs::JS_TAG_NULL => Type::Null,
-                qjs::JS_TAG_BOOL => Type::Bool,
-                qjs::JS_TAG_INT | qjs::JS_TAG_FLOAT64 => Type::Number,
-                qjs::JS_TAG_BIG_INT | qjs::JS_TAG_SHORT_BIG_INT => Type::BigInt,
-                qjs::JS_TAG_STRING | qjs::JS_TAG_STRING_ROPE => Type::String,
-                qjs::JS_TAG_SYMBOL => Type::Symbol,
-                qjs::JS_TAG_OBJECT if qjs::JS_IsFunction(self.ctx.as_ptr(), self.raw) => Type::Function,
-                qjs::JS_TAG_OBJECT if qjs::JS_IsArray(self.raw) => Type::Array,
-                qjs::JS_TAG_OBJECT => Type::Object,
-                _ => Type::Other,
-            }
+        match qjs::JS_VALUE_GET_NORM_TAG(self.raw) {
+            qjs::JS_TAG_UNDEFINED => Type::Undefined,
+            qjs::JS_TAG_NULL => Type::Null,
+            qjs::JS_TAG_BOOL => Type::Bool,
+            qjs::JS_TAG_INT | qjs::JS_TAG_FLOAT64 => Type::Number,
+            qjs::JS_TAG_BIG_INT | qjs::JS_TAG_SHORT_BIG_INT => Type::BigInt,
+            qjs::JS_TAG_STRING | qjs::JS_TAG_STRING_ROPE => Type::String,
+            qjs::JS_TAG_SYMBOL => Type::Symbol,
+            // SAFETY: the check reads the live object of this context.
+            qjs::JS_TAG_OBJECT if unsafe { qjs::JS_IsFunction(self.ctx.as_ptr(), self.raw) } => Type::Function,
+            // SAFETY: the check reads the live object.
+            qjs::JS_TAG_OBJECT if unsafe { qjs::JS_IsArray(self.raw) } => Type::Array,
+            qjs::JS_TAG_OBJECT => Type::Object,
+            _ => Type::Other,
         }
     }
 
     /// Whether the value is `undefined`.
     pub fn is_undefined(&self) -> bool {
-        // SAFETY: the check reads only the tag.
-        unsafe { qjs::JS_IsUndefined(self.raw) }
+        qjs::JS_IsUndefined(self.raw)
     }
 
     /// Whether the value is an object, a function included.
     pub fn is_object(&self) -> bool {
-        // SAFETY: the check reads only the tag.
-        unsafe { qjs::JS_IsObject(self.raw) }
+        qjs::JS_IsObject(self.raw)
     }
 
     /// Whether the value is an `Error`.
@@ -133,19 +130,15 @@ impl<'js> Value<'js> {
 
     /// The boolean of the value, or `None` when it is not a boolean.
     pub fn as_bool(&self) -> Option<bool> {
-        // SAFETY: the tag says that the value holds a boolean.
-        unsafe { qjs::JS_IsBool(self.raw).then(|| qjs::JS_VALUE_GET_BOOL(self.raw)) }
+        qjs::JS_IsBool(self.raw).then(|| qjs::JS_VALUE_GET_BOOL(self.raw))
     }
 
     /// The number of the value, or `None` when it is not a number.
     pub fn as_number(&self) -> Option<f64> {
-        // SAFETY: the tag says which field holds the number.
-        unsafe {
-            match qjs::JS_VALUE_GET_NORM_TAG(self.raw) {
-                qjs::JS_TAG_INT => Some(f64::from(qjs::JS_VALUE_GET_INT(self.raw))),
-                qjs::JS_TAG_FLOAT64 => Some(qjs::JS_VALUE_GET_FLOAT64(self.raw)),
-                _ => None,
-            }
+        match qjs::JS_VALUE_GET_NORM_TAG(self.raw) {
+            qjs::JS_TAG_INT => Some(f64::from(qjs::JS_VALUE_GET_INT(self.raw))),
+            qjs::JS_TAG_FLOAT64 => Some(qjs::JS_VALUE_GET_FLOAT64(self.raw)),
+            _ => None,
         }
     }
 
@@ -153,6 +146,12 @@ impl<'js> Value<'js> {
     pub fn is_same(&self, other: &Value<'js>) -> bool {
         // SAFETY: the check reads both values of this context.
         unsafe { qjs::JS_IsSameValue(self.ctx.as_ptr(), self.raw, other.raw) }
+    }
+}
+
+impl AsRef<Self> for Value<'_> {
+    fn as_ref(&self) -> &Self {
+        self
     }
 }
 

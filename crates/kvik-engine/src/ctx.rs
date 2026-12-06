@@ -14,8 +14,8 @@ use crate::value::Value;
 #[derive(Clone, Copy)]
 pub struct Ctx<'js> {
     raw: NonNull<qjs::JSContext>,
-    /// Makes `'js` invariant. It ties a value to a borrow of an engine; it does not keep the values of two engines on one
-    /// thread apart, so a host keeps one engine per thread, as kvik does.
+    /// Makes `'js` invariant. It ties a value to a borrow of an engine. It cannot tell two engines apart, so
+    /// [`Engine::new`](crate::Engine::new) refuses a second live engine on a thread, and `Ctx` is not `Send`.
     _scope: PhantomData<fn(&'js ()) -> &'js ()>,
 }
 
@@ -59,13 +59,11 @@ impl<'js> Ctx<'js> {
     ///
     /// `raw` is the owned result of a call of QuickJS in this context.
     pub(crate) unsafe fn check(self, raw: qjs::JSValue) -> Result<Value<'js>> {
-        // SAFETY: the caller gives a result of QuickJS.
-        unsafe {
-            if qjs::JS_IsException(raw) {
-                Err(Thrown)
-            } else {
-                Ok(self.value(raw))
-            }
+        if qjs::JS_IsException(raw) {
+            Err(Thrown)
+        } else {
+            // SAFETY: the caller gives an owned value of this context.
+            Ok(unsafe { self.value(raw) })
         }
     }
 
@@ -87,17 +85,23 @@ impl<'js> Ctx<'js> {
     ///
     /// Returns [`Thrown`] when the script does not parse or throws.
     pub fn eval(self, source: &str, file: &str) -> Result<Value<'js>> {
-        let terminated = [source.as_bytes(), b"\0"].concat();
+        self.eval_flags(source.to_owned(), file, qjs::JS_EVAL_TYPE_GLOBAL)
+    }
+
+    /// Run or compile `source` with the name `file`, as the `JS_EVAL_*` `flags` say.
+    pub(crate) fn eval_flags(self, source: String, file: &str, flags: u32) -> Result<Value<'js>> {
+        let mut bytes = source.into_bytes();
+        let length = bytes.len();
+        bytes.push(0);
         let file = c_string(file);
-        // SAFETY: QuickJS reads `source.len()` bytes of the source, which `terminated` ends with the zero byte that
-        // QuickJS needs.
+        // SAFETY: QuickJS reads `length` bytes of the source, which ends with the zero byte that QuickJS needs.
         unsafe {
             self.check(qjs::JS_Eval(
                 self.as_ptr(),
-                terminated.as_ptr().cast(),
-                source.len() as u64,
+                bytes.as_ptr().cast(),
+                length,
                 file.as_ptr(),
-                qjs::JS_EVAL_TYPE_GLOBAL.cast_signed(),
+                flags.cast_signed(),
             ))
         }
     }
@@ -147,8 +151,7 @@ impl<'js> Ctx<'js> {
         // SAFETY: QuickJS gives the exception with its reference, and `JS_UNINITIALIZED`, which holds none, when none
         // waits.
         let raw = unsafe { qjs::JS_GetException(self.as_ptr()) };
-        // SAFETY: the tag reads only the value.
-        if unsafe { qjs::JS_VALUE_GET_TAG(raw) } == qjs::JS_TAG_UNINITIALIZED {
+        if qjs::JS_VALUE_GET_TAG(raw) == qjs::JS_TAG_UNINITIALIZED {
             return self.undefined();
         }
         // SAFETY: the exception is a value of this context with its reference.

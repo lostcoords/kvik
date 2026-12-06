@@ -32,6 +32,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use crate::convert::{FromJs, IntoJs};
 use crate::ctx::Ctx;
 use crate::engine::Engine;
 use crate::error::Result;
@@ -181,15 +182,18 @@ impl Hold {
         Self { inbox, refed: true }
     }
 
-    /// Make the hold keep the loop alive, or not, as `ref` and `unref` do in Node.
-    pub fn set_ref(&mut self, refed: bool) {
-        if refed == self.refed {
-            return;
-        }
-        self.refed = refed;
-        if refed {
+    /// Make the hold keep the loop alive again, as `ref` does in Node.
+    pub fn reference(&mut self) {
+        if !self.refed {
+            self.refed = true;
             self.inbox.acquire();
-        } else {
+        }
+    }
+
+    /// Let the loop end while the hold lives, as `unref` does in Node.
+    pub fn unreference(&mut self) {
+        if self.refed {
+            self.refed = false;
             self.inbox.release();
         }
     }
@@ -214,7 +218,6 @@ impl fmt::Debug for Hold {
 /// What a [`Completion`] needs to finish: its closure, and the hold that keeps the loop alive until then.
 struct Armed {
     id: u64,
-    poster: Poster,
     hold: Hold,
 }
 
@@ -244,14 +247,15 @@ impl<T> Completion<T> {
         let Some(armed) = self.armed.take() else {
             return false;
         };
-        armed.poster.post(move |ctx| {
+        let inbox = Arc::clone(&armed.hold.inbox);
+        inbox.post(Box::new(move |ctx| {
             let _hold = armed.hold;
             let finish = state(ctx).completions.borrow_mut().pending.remove(&armed.id);
             match finish.zip(value) {
                 Some((finish, value)) => finish(ctx, value),
                 None => Ok(()),
             }
-        })
+        }))
     }
 }
 
@@ -279,9 +283,36 @@ struct Completions {
     pending: HashMap<u64, Finish>,
 }
 
+/// The id of a timer, which JavaScript holds as a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct TimerId(u64);
+
+/// The id of an immediate, which JavaScript holds as a number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ImmediateId(u64);
+
+/// Convert an id to a JavaScript number and back: a whole number below 2^53.
+macro_rules! id_number {
+    ($($id:ident),*) => {$(
+        impl<'js> IntoJs<'js> for $id {
+            fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>> {
+                self.0.into_js(ctx)
+            }
+        }
+
+        impl<'js> FromJs<'js> for $id {
+            fn from_js(value: &Value<'js>) -> Result<Self> {
+                u64::from_js(value).map(Self)
+            }
+        }
+    )*};
+}
+
+id_number!(TimerId, ImmediateId);
+
 /// A timer that waits or runs.
 struct Timer {
-    callback: Persistent,
+    callback: Persistent<Function<'static>>,
     delay: Duration,
     repeat: bool,
     refed: bool,
@@ -302,7 +333,7 @@ struct Timers {
 }
 
 impl Timers {
-    fn insert(&mut self, callback: Persistent, delay: Duration, repeat: bool) -> u64 {
+    fn insert(&mut self, callback: Persistent<Function<'static>>, delay: Duration, repeat: bool) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         let timer = Timer {
@@ -340,7 +371,7 @@ impl Timers {
         Some(timer)
     }
 
-    fn set_ref(&mut self, id: u64, refed: bool) {
+    fn set_refed(&mut self, id: u64, refed: bool) {
         let Some(timer) = self.entries.get_mut(&id) else {
             return;
         };
@@ -387,12 +418,12 @@ impl Timers {
 #[derive(Default)]
 struct Immediates {
     next: u64,
-    queue: BTreeMap<u64, Persistent>,
+    queue: BTreeMap<u64, Persistent<Function<'static>>>,
 }
 
 impl Immediates {
     /// Take the first immediate that was set before `barrier`.
-    fn pop_before(&mut self, barrier: u64) -> Option<Persistent> {
+    fn pop_before(&mut self, barrier: u64) -> Option<Persistent<Function<'static>>> {
         let entry = self.queue.first_entry()?;
         (*entry.key() < barrier).then(|| entry.remove())
     }
@@ -413,7 +444,7 @@ pub(crate) struct EventLoop {
     depth: Cell<u32>,
     ticks_requested: Cell<bool>,
     stopped: Cell<bool>,
-    tick_hook: RefCell<Option<Persistent>>,
+    tick_hook: RefCell<Option<Persistent<Function<'static>>>>,
     uncaught: RefCell<Option<Rc<UncaughtFn>>>,
     unhandled: RefCell<Option<Rc<UnhandledFn>>>,
     timers: RefCell<Timers>,
@@ -525,7 +556,7 @@ impl Drop for Entry<'_> {
 
 fn run_tick_hook(ctx: Ctx<'_>) {
     let hook = state(ctx).tick_hook.borrow().as_ref().map(|hook| hook.restore(ctx));
-    if let Some(hook) = hook.and_then(Function::from_value)
+    if let Some(hook) = hook
         && hook.call(&[]).is_err()
     {
         report_thrown(ctx);
@@ -603,7 +634,7 @@ fn run_timers(ctx: Ctx<'_>) {
             let timer = timers.entries.get(&id).filter(|timer| timer.seq == seq);
             timer.map(|timer| timer.callback.restore(ctx))
         };
-        let Some(callback) = callback.and_then(Function::from_value) else {
+        let Some(callback) = callback else {
             continue;
         };
         ctx.macrotask(|| {
@@ -626,9 +657,8 @@ fn run_immediates(ctx: Ctx<'_>) {
         let Some(callback) = state.immediates.borrow_mut().pop_before(barrier) else {
             return;
         };
-        if let Some(function) = Function::from_value(callback.restore(ctx)) {
-            ctx.macrotask(|| function.call(&[]).map(drop));
-        }
+        let function = callback.restore(ctx);
+        ctx.macrotask(|| function.call(&[]).map(drop));
     }
 }
 
@@ -690,7 +720,7 @@ impl<'js> Ctx<'js> {
         }
     }
 
-    /// A new referenced hold of the loop: the loop stays alive until the hold drops or [`Hold::set_ref`] unreferences
+    /// A new referenced hold of the loop: the loop stays alive until the hold drops or [`Hold::unreference`] unreferences
     /// it.
     pub fn hold(self) -> Hold {
         Hold::new(Arc::clone(&state(self).inbox))
@@ -757,44 +787,62 @@ impl<'js> Ctx<'js> {
         });
     }
 
-    /// Call `callback` with no argument after `delay`, as a macrotask in the timers phase, and every `delay` after
-    /// that when `repeat` is true. The timer is referenced. The caller clamps the delay as its API says, as Node
-    /// does: a delay that overflows the clock panics.
-    pub fn set_timer(self, callback: &Function<'js>, delay: Duration, repeat: bool) -> u64 {
-        let callback = Persistent::save(callback);
-        state(self).timers.borrow_mut().insert(callback, delay, repeat)
+    /// Call `callback` with no argument after `delay`, as a macrotask in the timers phase. The timer is referenced.
+    /// The caller clamps the delay as its API says, as Node does: a delay that overflows the clock panics.
+    pub fn start_timer(self, callback: &Function<'js>, delay: Duration) -> TimerId {
+        TimerId(
+            state(self)
+                .timers
+                .borrow_mut()
+                .insert(Persistent::save(callback), delay, false),
+        )
+    }
+
+    /// Call `callback` with no argument every `delay`, as [`Ctx::start_timer`] does once.
+    pub fn start_interval(self, callback: &Function<'js>, delay: Duration) -> TimerId {
+        TimerId(
+            state(self)
+                .timers
+                .borrow_mut()
+                .insert(Persistent::save(callback), delay, true),
+        )
     }
 
     /// Cancel the timer `id`. A timer that ran or was cleared before does nothing.
-    pub fn clear_timer(self, id: u64) {
-        let removed = state(self).timers.borrow_mut().remove(id);
+    pub fn clear_timer(self, id: TimerId) {
+        let removed = state(self).timers.borrow_mut().remove(id.0);
         drop(removed);
     }
 
-    /// Make the timer `id` keep the loop alive, or not.
-    pub fn set_timer_ref(self, id: u64, refed: bool) {
-        state(self).timers.borrow_mut().set_ref(id, refed);
+    /// Make the timer `id` keep the loop alive again, as `ref` does in Node.
+    pub fn reference_timer(self, id: TimerId) {
+        state(self).timers.borrow_mut().set_refed(id.0, true);
+    }
+
+    /// Let the loop end while the timer `id` waits, as `unref` does in Node.
+    pub fn unreference_timer(self, id: TimerId) {
+        state(self).timers.borrow_mut().set_refed(id.0, false);
     }
 
     /// Start the delay of the timer `id` again. A timer that finished and left the loop does nothing.
-    pub fn refresh_timer(self, id: u64) {
-        state(self).timers.borrow_mut().arm(id);
+    pub fn refresh_timer(self, id: TimerId) {
+        state(self).timers.borrow_mut().arm(id.0);
     }
 
     /// Call `callback` with no argument as a macrotask in the immediates phase of the next turn that has not
     /// begun, after the tasks.
-    pub fn set_immediate(self, callback: &Function<'js>) -> u64 {
+    pub fn set_immediate(self, callback: &Function<'js>) -> ImmediateId {
         let callback = Persistent::save(callback);
         let mut immediates = state(self).immediates.borrow_mut();
         let id = immediates.next;
         immediates.next += 1;
         immediates.queue.insert(id, callback);
-        id
+        ImmediateId(id)
     }
 
     /// Cancel the immediate `id`. An immediate that ran or was cleared before does nothing.
-    pub fn clear_immediate(self, id: u64) {
-        let removed = state(self).immediates.borrow_mut().queue.remove(&id);
+    pub fn clear_immediate(self, id: ImmediateId) {
+        let removed = state(self).immediates.borrow_mut().queue.remove(&id.0);
         drop(removed);
     }
 
@@ -824,11 +872,7 @@ impl<'js> Ctx<'js> {
         let id = completions.next;
         completions.pending.insert(id, finish);
         Completion {
-            armed: Some(Armed {
-                id,
-                poster: self.poster(),
-                hold: self.hold(),
-            }),
+            armed: Some(Armed { id, hold: self.hold() }),
             _value: PhantomData,
         }
     }

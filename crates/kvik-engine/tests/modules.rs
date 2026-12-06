@@ -12,7 +12,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use kvik_engine::{Ctx, Engine, FromJs, Function, IntoJs, JobResult, Loader, Object, Result, Source, Thrown, Value};
+use kvik_engine::{
+    Code, Ctx, Engine, FromJs, Function, IntoJs, JobResult, Loader, Object, Result, Source, Thrown, Value,
+};
 
 const STACK: usize = 1 << 20;
 
@@ -75,11 +77,11 @@ fn join(base: &str, name: &str) -> String {
     segments.join("/")
 }
 
-/// The bytecode source of `bytes`.
+/// The module of `bytes`, compiled with the name `name`.
 #[expect(unsafe_code, reason = "bytecode comes with a promise of its origin")]
-fn bytecode_source<'js>(bytes: Vec<u8>) -> Source<'js> {
+fn bytecode_code<'js>(ctx: Ctx<'js>, bytes: &[u8], name: &str) -> Result<Code<'js>> {
     // SAFETY: the bytes come from `compile_module` of this build in the same test.
-    unsafe { Source::bytecode(bytes) }
+    unsafe { Code::bytecode(ctx, bytes, name) }
 }
 
 impl Loader for Host {
@@ -120,19 +122,19 @@ impl Loader for Host {
                 })?,
             )?;
             exports.set("answer", 42)?;
-            return Ok(Source::native(exports));
+            return Ok(Source::Native(exports));
         }
         if let Some(bytes) = self.bytecode.get(name) {
-            return Ok(bytecode_source(bytes.clone()));
+            return bytecode_code(ctx, bytes, name).map(Source::from);
         }
         let Some(text) = self.files.get(name) else {
             return Err(coded(ctx, "EIO", &format!("cannot read {name}")));
         };
-        let source = Source::text(*text);
+        let code = Code::text(ctx, *text, name)?;
         if name.starts_with('/') {
-            source.meta(ctx, "url", format!("file://{name}"))
+            code.meta("url", format!("file://{name}")).map(Source::from)
         } else {
-            Ok(source)
+            Ok(code.into())
         }
     }
 }
@@ -324,10 +326,10 @@ fn bytecode_compiled_on_one_engine_runs_on_another() {
         let compiler = Engine::new(STACK).unwrap();
         let ctx = compiler.ctx();
         (
-            ctx.compile_module("/app/base.js", "export const base = 41;").unwrap(),
+            ctx.compile_module("export const base = 41;", "/app/base.js").unwrap(),
             ctx.compile_module(
-                "/app/lib.js",
                 "import { base } from './base.js'; export const answer = base + 1;",
+                "/app/lib.js",
             )
             .unwrap(),
         )
@@ -351,7 +353,7 @@ fn compiled_bytecode_has_no_source_text() {
     let bytes = Engine::new(STACK)
         .unwrap()
         .ctx()
-        .compile_module("/app/compiled.js", source)
+        .compile_module(source, "/app/compiled.js")
         .unwrap();
     let mut host = Host::new(&[
         ("/app/text.js", source),
@@ -375,7 +377,7 @@ fn bytecode_loaded_under_another_name_is_refused() {
     let bytes = Engine::new(STACK)
         .unwrap()
         .ctx()
-        .compile_module("/app/original.js", "export const value = 1;")
+        .compile_module("export const value = 1;", "/app/original.js")
         .unwrap();
     let mut host = Host::new(&[]);
     host.bytecode.insert("/app/renamed.js", bytes);
@@ -394,7 +396,7 @@ fn a_syntax_error_fails_the_compile_and_the_load() {
     let engine = engine_with(Host::new(&[("/app/bad.js", "export const = ;")]));
     let ctx = engine.ctx();
 
-    assert!(ctx.compile_module("/app/bad.js", "export const = ;").is_err());
+    assert!(ctx.compile_module("export const = ;", "/app/bad.js").is_err());
     assert_eq!(field(&ctx.catch(), "name"), "SyntaxError");
 
     let reason = import(&engine, "/app/bad.js").unwrap_err();
@@ -510,9 +512,9 @@ impl Loader for Failing {
     fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
         if name == "fails" {
             let exports = Object::from_value(ctx.eval("({ get broken() { throw new Error('getter') } })", "e.js")?);
-            return Ok(Source::native(exports.unwrap()));
+            return Ok(Source::Native(exports.unwrap()));
         }
-        Ok(Source::text(self.0[name]))
+        Code::text(ctx, self.0[name], name).map(Source::from)
     }
 }
 
@@ -541,7 +543,7 @@ fn an_import_with_attributes_throws_in_place_of_a_second_load() {
 
 /// A loader that keeps a persistent, as a loader that caches a module value does.
 struct Keeping {
-    _kept: kvik_engine::Persistent,
+    _kept: kvik_engine::Persistent<Object<'static>>,
 }
 
 impl Loader for Keeping {
@@ -549,8 +551,8 @@ impl Loader for Keeping {
         Ok(name.to_owned())
     }
 
-    fn load<'js>(&self, _ctx: Ctx<'js>, _name: &str) -> Result<Source<'js>> {
-        Ok(Source::text("export {};"))
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+        Code::text(ctx, "export {};", name).map(Source::from)
     }
 }
 

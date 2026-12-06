@@ -6,12 +6,11 @@
 
 use std::ffi::c_void;
 use std::fmt;
-use std::ops::Deref;
 use std::ptr;
 
 use kvik_engine_sys as qjs;
 
-use crate::convert::{FromJs, IntoJs, wrong_type};
+use crate::convert::{FromJs, wrong_type};
 use crate::ctx::Ctx;
 use crate::error::{Result, Thrown};
 use crate::object::Object;
@@ -23,7 +22,7 @@ unsafe extern "C" fn release(
     _runtime: *mut qjs::JSRuntime,
     opaque: *mut c_void,
     data: *mut c_void,
-    size: qjs::size_t,
+    size: usize,
 ) -> *mut c_void {
     if size == 0 {
         // SAFETY: `adopt` gave a leaked `Box<[u8]>` of `opaque.addr()` bytes at `data`, and QuickJS frees it once.
@@ -43,7 +42,7 @@ fn adopt(ctx: Ctx<'_>, bytes: Vec<u8>) -> Result<Value<'_>> {
         ctx.check(qjs::JS_NewArrayBuffer(
             ctx.as_ptr(),
             data,
-            length as qjs::size_t,
+            length,
             0,
             Some(release),
             ptr::without_provenance_mut(length),
@@ -89,13 +88,7 @@ impl<'js> Uint8Array<'js> {
     /// Throws a `RangeError` when `bytes` is longer than 2 GiB, and fails when the engine is out of memory.
     pub fn copy_from(ctx: Ctx<'js>, bytes: &[u8]) -> Result<Self> {
         // SAFETY: QuickJS copies `bytes.len()` bytes, and gives a new array or the exception marker.
-        let value = unsafe {
-            ctx.check(qjs::JS_NewUint8ArrayCopy(
-                ctx.as_ptr(),
-                bytes.as_ptr(),
-                bytes.len() as qjs::size_t,
-            ))?
-        };
+        let value = unsafe { ctx.check(qjs::JS_NewUint8ArrayCopy(ctx.as_ptr(), bytes.as_ptr(), bytes.len()))? };
         Ok(Self(Object::from_value_unchecked(value)))
     }
 
@@ -112,26 +105,19 @@ impl<'js> Uint8Array<'js> {
     /// # Errors
     ///
     /// Throws a `TypeError` when the buffer of the array is detached or out of bounds.
-    #[expect(clippy::cast_possible_truncation, reason = "the targets of the engine are 64-bit")]
     pub fn to_vec(&self) -> Result<Vec<u8>> {
         let mut length = 0;
         // SAFETY: QuickJS writes the length, and gives the block or null, with a `TypeError` for a detached buffer.
-        let data = unsafe { qjs::JS_GetUint8Array(self.ctx().as_ptr(), &raw mut length, self.as_raw()) };
+        let data = unsafe { qjs::JS_GetUint8Array(self.ctx().as_ptr(), &raw mut length, self.0.as_raw()) };
         if data.is_null() {
             return Err(Thrown);
         }
         // SAFETY: the block holds `length` bytes, and no JavaScript runs during the copy.
-        Ok(unsafe { std::slice::from_raw_parts(data, length as usize) }.to_vec())
+        Ok(unsafe { std::slice::from_raw_parts(data, length) }.to_vec())
     }
 }
 
-impl<'js> Deref for Uint8Array<'js> {
-    type Target = Object<'js>;
-
-    fn deref(&self) -> &Object<'js> {
-        &self.0
-    }
-}
+crate::object::object_type!(Uint8Array);
 
 impl fmt::Debug for Uint8Array<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -142,12 +128,6 @@ impl fmt::Debug for Uint8Array<'_> {
 impl<'js> FromJs<'js> for Uint8Array<'js> {
     fn from_js(value: &Value<'js>) -> Result<Self> {
         Self::from_value(value.clone()).ok_or_else(|| wrong_type(value, "a Uint8Array"))
-    }
-}
-
-impl<'js> IntoJs<'js> for Uint8Array<'js> {
-    fn into_js(self, _ctx: Ctx<'js>) -> Result<Value<'js>> {
-        Ok(self.0.into_value())
     }
 }
 
@@ -167,29 +147,17 @@ impl<'js> Int32Array<'js> {
             ctx.check(qjs::JS_NewArrayBufferCopy(
                 ctx.as_ptr(),
                 numbers.as_ptr().cast(),
-                size_of_val(numbers) as qjs::size_t,
+                size_of_val(numbers),
             ))?
         };
         typed_array(ctx, &buffer, qjs::JSTypedArrayEnum_JS_TYPED_ARRAY_INT32).map(Self)
     }
 }
 
-impl<'js> Deref for Int32Array<'js> {
-    type Target = Object<'js>;
-
-    fn deref(&self) -> &Object<'js> {
-        &self.0
-    }
-}
+crate::object::object_type!(Int32Array);
 
 impl fmt::Debug for Int32Array<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Int32Array").finish_non_exhaustive()
-    }
-}
-
-impl<'js> IntoJs<'js> for Int32Array<'js> {
-    fn into_js(self, _ctx: Ctx<'js>) -> Result<Value<'js>> {
-        Ok(self.0.into_value())
     }
 }

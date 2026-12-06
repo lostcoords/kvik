@@ -1,7 +1,6 @@
 //! Objects and arrays.
 
 use std::fmt;
-use std::ops::Deref;
 
 use kvik_engine_sys as qjs;
 
@@ -24,7 +23,7 @@ struct Atom<'js> {
 impl<'js> Atom<'js> {
     fn new(ctx: Ctx<'js>, key: &str) -> Result<Self> {
         // SAFETY: QuickJS reads `key.len()` bytes, and gives the null atom when it is out of memory.
-        let raw = unsafe { qjs::JS_NewAtomLen(ctx.as_ptr(), key.as_ptr().cast(), key.len() as u64) };
+        let raw = unsafe { qjs::JS_NewAtomLen(ctx.as_ptr(), key.as_ptr().cast(), key.len()) };
         if raw == qjs::JS_ATOM_NULL {
             Err(Thrown)
         } else {
@@ -66,9 +65,24 @@ impl<'js> Object<'js> {
         Self(value)
     }
 
+    /// The handle of the context of the object.
+    pub fn ctx(&self) -> Ctx<'js> {
+        self.0.ctx()
+    }
+
     /// The value of the object.
+    pub fn as_value(&self) -> &Value<'js> {
+        &self.0
+    }
+
+    /// The value of the object, which takes its reference.
     pub fn into_value(self) -> Value<'js> {
         self.0
+    }
+
+    /// The raw value, still owned by `self`.
+    pub(crate) fn as_raw(&self) -> qjs::JSValue {
+        self.0.as_raw()
     }
 
     /// The property `key`, as `T`.
@@ -121,13 +135,76 @@ impl<'js> Object<'js> {
     }
 }
 
-impl<'js> Deref for Object<'js> {
-    type Target = Value<'js>;
-
-    fn deref(&self) -> &Value<'js> {
+impl<'js> AsRef<Value<'js>> for Object<'js> {
+    fn as_ref(&self) -> &Value<'js> {
         &self.0
     }
 }
+
+impl<'js> From<Object<'js>> for Value<'js> {
+    fn from(object: Object<'js>) -> Self {
+        object.0
+    }
+}
+
+impl<'js> IntoJs<'js> for Object<'js> {
+    fn into_js(self, _ctx: Ctx<'js>) -> Result<Value<'js>> {
+        Ok(self.0)
+    }
+}
+
+/// Give the object type `$name`, a newtype of [`Object`], the methods and the conversions of a value: `ctx`,
+/// `as_value`, `as_object`, `into_value`, `AsRef<Value>`, `From<$name> for Value`, and `IntoJs`.
+macro_rules! object_type {
+    ($name:ident) => {
+        impl<'js> $name<'js> {
+            /// The value of `value`, which has the type.
+            pub(crate) fn from_value_unchecked(value: $crate::Value<'js>) -> Self {
+                Self($crate::Object::from_value_unchecked(value))
+            }
+
+            /// The handle of the context of the value.
+            pub fn ctx(&self) -> $crate::Ctx<'js> {
+                self.0.ctx()
+            }
+
+            /// The value.
+            pub fn as_value(&self) -> &$crate::Value<'js> {
+                self.0.as_value()
+            }
+
+            /// The value as an object, for its properties.
+            pub fn as_object(&self) -> &$crate::Object<'js> {
+                &self.0
+            }
+
+            /// The value, which takes its reference.
+            pub fn into_value(self) -> $crate::Value<'js> {
+                self.0.into_value()
+            }
+        }
+
+        impl<'js> AsRef<$crate::Value<'js>> for $name<'js> {
+            fn as_ref(&self) -> &$crate::Value<'js> {
+                self.0.as_value()
+            }
+        }
+
+        impl<'js> From<$name<'js>> for $crate::Value<'js> {
+            fn from(value: $name<'js>) -> Self {
+                value.into_value()
+            }
+        }
+
+        impl<'js> $crate::IntoJs<'js> for $name<'js> {
+            fn into_js(self, _ctx: $crate::Ctx<'js>) -> $crate::Result<$crate::Value<'js>> {
+                Ok(self.into_value())
+            }
+        }
+    };
+}
+
+pub(crate) use object_type;
 
 impl fmt::Debug for Object<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -162,7 +239,7 @@ impl<'js> Array<'js> {
     pub fn len(&self) -> u32 {
         let mut length = 0;
         // SAFETY: QuickJS writes the length of the array, which fits a `u32`.
-        unsafe { qjs::JS_GetLength(self.ctx().as_ptr(), self.as_raw(), &raw mut length) };
+        unsafe { qjs::JS_GetLength(self.ctx().as_ptr(), self.0.as_raw(), &raw mut length) };
         u32::try_from(length).unwrap_or(u32::MAX)
     }
 
@@ -179,7 +256,7 @@ impl<'js> Array<'js> {
     pub fn get<T: FromJs<'js>>(&self, index: u32) -> Result<T> {
         let ctx = self.ctx();
         // SAFETY: QuickJS gives the element with a new reference, or the exception marker.
-        let value = unsafe { ctx.check(qjs::JS_GetPropertyUint32(ctx.as_ptr(), self.as_raw(), index))? };
+        let value = unsafe { ctx.check(qjs::JS_GetPropertyUint32(ctx.as_ptr(), self.0.as_raw(), index))? };
         T::from_js(&value)
     }
 
@@ -192,23 +269,12 @@ impl<'js> Array<'js> {
         let ctx = self.ctx();
         let value = value.into_js(ctx)?;
         // SAFETY: `JS_SetPropertyUint32` takes the reference of the value.
-        let status = unsafe { qjs::JS_SetPropertyUint32(ctx.as_ptr(), self.as_raw(), index, value.into_raw()) };
+        let status = unsafe { qjs::JS_SetPropertyUint32(ctx.as_ptr(), self.0.as_raw(), index, value.into_raw()) };
         succeeded(status)
     }
-
-    /// The value of the array.
-    pub fn into_value(self) -> Value<'js> {
-        self.0.into_value()
-    }
 }
 
-impl<'js> Deref for Array<'js> {
-    type Target = Object<'js>;
-
-    fn deref(&self) -> &Object<'js> {
-        &self.0
-    }
-}
+object_type!(Array);
 
 impl fmt::Debug for Array<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

@@ -86,8 +86,6 @@ pub const JS_DEF_OBJECT: u32 = 8;
 pub const JS_DEF_ALIAS: u32 = 9;
 pub const JS_DEF_PROP_SYMBOL: u32 = 10;
 pub const JS_DEF_PROP_BOOL: u32 = 11;
-pub type __darwin_size_t = ::core::ffi::c_ulong;
-pub type size_t = __darwin_size_t;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct JSRuntime {
@@ -135,13 +133,10 @@ pub union JSValueUnion {
 const _: () = {
     ["Size of JSValueUnion"][::core::mem::size_of::<JSValueUnion>() - 8usize];
     ["Alignment of JSValueUnion"][::core::mem::align_of::<JSValueUnion>() - 8usize];
-    ["Offset of field: JSValueUnion::uint64"]
-        [::core::mem::offset_of!(JSValueUnion, uint64) - 0usize];
-    ["Offset of field: JSValueUnion::float64"]
-        [::core::mem::offset_of!(JSValueUnion, float64) - 0usize];
+    ["Offset of field: JSValueUnion::uint64"][::core::mem::offset_of!(JSValueUnion, uint64) - 0usize];
+    ["Offset of field: JSValueUnion::float64"][::core::mem::offset_of!(JSValueUnion, float64) - 0usize];
     ["Offset of field: JSValueUnion::ptr"][::core::mem::offset_of!(JSValueUnion, ptr) - 0usize];
-    ["Offset of field: JSValueUnion::short_big_int"]
-        [::core::mem::offset_of!(JSValueUnion, short_big_int) - 0usize];
+    ["Offset of field: JSValueUnion::short_big_int"][::core::mem::offset_of!(JSValueUnion, short_big_int) - 0usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -197,52 +192,36 @@ pub type JSCClosure = ::core::option::Option<
 #[derive(Debug, Copy, Clone)]
 pub struct JSMallocFunctions {
     pub js_calloc: ::core::option::Option<
-        unsafe extern "C" fn(
-            opaque: *mut ::core::ffi::c_void,
-            count: size_t,
-            size: size_t,
-        ) -> *mut ::core::ffi::c_void,
+        unsafe extern "C" fn(opaque: *mut ::core::ffi::c_void, count: usize, size: usize) -> *mut ::core::ffi::c_void,
     >,
     pub js_malloc: ::core::option::Option<
-        unsafe extern "C" fn(
-            opaque: *mut ::core::ffi::c_void,
-            size: size_t,
-        ) -> *mut ::core::ffi::c_void,
+        unsafe extern "C" fn(opaque: *mut ::core::ffi::c_void, size: usize) -> *mut ::core::ffi::c_void,
     >,
-    pub js_free: ::core::option::Option<
-        unsafe extern "C" fn(opaque: *mut ::core::ffi::c_void, ptr: *mut ::core::ffi::c_void),
-    >,
+    pub js_free:
+        ::core::option::Option<unsafe extern "C" fn(opaque: *mut ::core::ffi::c_void, ptr: *mut ::core::ffi::c_void)>,
     pub js_realloc: ::core::option::Option<
         unsafe extern "C" fn(
             opaque: *mut ::core::ffi::c_void,
             ptr: *mut ::core::ffi::c_void,
-            size: size_t,
+            size: usize,
         ) -> *mut ::core::ffi::c_void,
     >,
-    pub js_malloc_usable_size:
-        ::core::option::Option<unsafe extern "C" fn(ptr: *const ::core::ffi::c_void) -> size_t>,
+    pub js_malloc_usable_size: ::core::option::Option<unsafe extern "C" fn(ptr: *const ::core::ffi::c_void) -> usize>,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
     ["Size of JSMallocFunctions"][::core::mem::size_of::<JSMallocFunctions>() - 40usize];
     ["Alignment of JSMallocFunctions"][::core::mem::align_of::<JSMallocFunctions>() - 8usize];
-    ["Offset of field: JSMallocFunctions::js_calloc"]
-        [::core::mem::offset_of!(JSMallocFunctions, js_calloc) - 0usize];
-    ["Offset of field: JSMallocFunctions::js_malloc"]
-        [::core::mem::offset_of!(JSMallocFunctions, js_malloc) - 8usize];
-    ["Offset of field: JSMallocFunctions::js_free"]
-        [::core::mem::offset_of!(JSMallocFunctions, js_free) - 16usize];
+    ["Offset of field: JSMallocFunctions::js_calloc"][::core::mem::offset_of!(JSMallocFunctions, js_calloc) - 0usize];
+    ["Offset of field: JSMallocFunctions::js_malloc"][::core::mem::offset_of!(JSMallocFunctions, js_malloc) - 8usize];
+    ["Offset of field: JSMallocFunctions::js_free"][::core::mem::offset_of!(JSMallocFunctions, js_free) - 16usize];
     ["Offset of field: JSMallocFunctions::js_realloc"]
         [::core::mem::offset_of!(JSMallocFunctions, js_realloc) - 24usize];
     ["Offset of field: JSMallocFunctions::js_malloc_usable_size"]
         [::core::mem::offset_of!(JSMallocFunctions, js_malloc_usable_size) - 32usize];
 };
 pub type JSRandomBytesFunc = ::core::option::Option<
-    unsafe extern "C" fn(
-        opaque: *mut ::core::ffi::c_void,
-        buf: *mut u8,
-        len: size_t,
-    ) -> ::core::ffi::c_int,
+    unsafe extern "C" fn(opaque: *mut ::core::ffi::c_void, buf: *mut u8, len: usize) -> ::core::ffi::c_int,
 >;
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -257,8 +236,7 @@ pub struct JSRuntimeOptions {
 const _: () = {
     ["Size of JSRuntimeOptions"][::core::mem::size_of::<JSRuntimeOptions>() - 40usize];
     ["Alignment of JSRuntimeOptions"][::core::mem::align_of::<JSRuntimeOptions>() - 8usize];
-    ["Offset of field: JSRuntimeOptions::version"]
-        [::core::mem::offset_of!(JSRuntimeOptions, version) - 0usize];
+    ["Offset of field: JSRuntimeOptions::version"][::core::mem::offset_of!(JSRuntimeOptions, version) - 0usize];
     ["Offset of field: JSRuntimeOptions::malloc_functions"]
         [::core::mem::offset_of!(JSRuntimeOptions, malloc_functions) - 8usize];
     ["Offset of field: JSRuntimeOptions::malloc_opaque"]
@@ -282,7 +260,7 @@ unsafe extern "C" {
     pub fn JS_SetRuntimeInfo(rt: *mut JSRuntime, info: *const ::core::ffi::c_char);
 }
 unsafe extern "C" {
-    pub fn JS_SetMemoryLimit(rt: *mut JSRuntime, limit: size_t);
+    pub fn JS_SetMemoryLimit(rt: *mut JSRuntime, limit: usize);
 }
 unsafe extern "C" {
     pub fn JS_SetDumpFlags(rt: *mut JSRuntime, flags: u64);
@@ -291,22 +269,19 @@ unsafe extern "C" {
     pub fn JS_GetDumpFlags(rt: *mut JSRuntime) -> u64;
 }
 unsafe extern "C" {
-    pub fn JS_GetGCThreshold(rt: *mut JSRuntime) -> size_t;
+    pub fn JS_GetGCThreshold(rt: *mut JSRuntime) -> usize;
 }
 unsafe extern "C" {
-    pub fn JS_SetGCThreshold(rt: *mut JSRuntime, gc_threshold: size_t);
+    pub fn JS_SetGCThreshold(rt: *mut JSRuntime, gc_threshold: usize);
 }
 unsafe extern "C" {
-    pub fn JS_SetMaxStackSize(rt: *mut JSRuntime, stack_size: size_t);
+    pub fn JS_SetMaxStackSize(rt: *mut JSRuntime, stack_size: usize);
 }
 unsafe extern "C" {
     pub fn JS_UpdateStackTop(rt: *mut JSRuntime);
 }
 unsafe extern "C" {
-    pub fn JS_NewRuntime2(
-        mf: *const JSMallocFunctions,
-        opaque: *mut ::core::ffi::c_void,
-    ) -> *mut JSRuntime;
+    pub fn JS_NewRuntime2(mf: *const JSMallocFunctions, opaque: *mut ::core::ffi::c_void) -> *mut JSRuntime;
 }
 unsafe extern "C" {
     pub fn JS_NewRuntime3(options: *const JSRuntimeOptions) -> *mut JSRuntime;
@@ -327,8 +302,7 @@ unsafe extern "C" {
         arg: *mut ::core::ffi::c_void,
     ) -> ::core::ffi::c_int;
 }
-pub type JS_MarkFunc =
-    ::core::option::Option<unsafe extern "C" fn(rt: *mut JSRuntime, gp: *mut JSGCObjectHeader)>;
+pub type JS_MarkFunc = ::core::option::Option<unsafe extern "C" fn(rt: *mut JSRuntime, gp: *mut JSGCObjectHeader)>;
 unsafe extern "C" {
     pub fn JS_MarkValue(rt: *mut JSRuntime, val: JSValue, mark_func: JS_MarkFunc);
 }
@@ -434,65 +408,46 @@ unsafe extern "C" {
     ) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn js_calloc_rt(
-        rt: *mut JSRuntime,
-        count: size_t,
-        size: size_t,
-    ) -> *mut ::core::ffi::c_void;
+    pub fn js_calloc_rt(rt: *mut JSRuntime, count: usize, size: usize) -> *mut ::core::ffi::c_void;
 }
 unsafe extern "C" {
-    pub fn js_malloc_rt(rt: *mut JSRuntime, size: size_t) -> *mut ::core::ffi::c_void;
+    pub fn js_malloc_rt(rt: *mut JSRuntime, size: usize) -> *mut ::core::ffi::c_void;
 }
 unsafe extern "C" {
     pub fn js_free_rt(rt: *mut JSRuntime, ptr: *mut ::core::ffi::c_void);
 }
 unsafe extern "C" {
-    pub fn js_realloc_rt(
-        rt: *mut JSRuntime,
-        ptr: *mut ::core::ffi::c_void,
-        size: size_t,
-    ) -> *mut ::core::ffi::c_void;
+    pub fn js_realloc_rt(rt: *mut JSRuntime, ptr: *mut ::core::ffi::c_void, size: usize) -> *mut ::core::ffi::c_void;
 }
 unsafe extern "C" {
-    pub fn js_malloc_usable_size_rt(rt: *mut JSRuntime, ptr: *const ::core::ffi::c_void) -> size_t;
+    pub fn js_malloc_usable_size_rt(rt: *mut JSRuntime, ptr: *const ::core::ffi::c_void) -> usize;
 }
 unsafe extern "C" {
-    pub fn js_mallocz_rt(rt: *mut JSRuntime, size: size_t) -> *mut ::core::ffi::c_void;
+    pub fn js_mallocz_rt(rt: *mut JSRuntime, size: usize) -> *mut ::core::ffi::c_void;
 }
 unsafe extern "C" {
-    pub fn js_calloc(ctx: *mut JSContext, count: size_t, size: size_t) -> *mut ::core::ffi::c_void;
+    pub fn js_calloc(ctx: *mut JSContext, count: usize, size: usize) -> *mut ::core::ffi::c_void;
 }
 unsafe extern "C" {
-    pub fn js_malloc(ctx: *mut JSContext, size: size_t) -> *mut ::core::ffi::c_void;
+    pub fn js_malloc(ctx: *mut JSContext, size: usize) -> *mut ::core::ffi::c_void;
 }
 unsafe extern "C" {
     pub fn js_free(ctx: *mut JSContext, ptr: *mut ::core::ffi::c_void);
 }
 unsafe extern "C" {
-    pub fn js_realloc(
-        ctx: *mut JSContext,
-        ptr: *mut ::core::ffi::c_void,
-        size: size_t,
-    ) -> *mut ::core::ffi::c_void;
+    pub fn js_realloc(ctx: *mut JSContext, ptr: *mut ::core::ffi::c_void, size: usize) -> *mut ::core::ffi::c_void;
 }
 unsafe extern "C" {
-    pub fn js_malloc_usable_size(ctx: *mut JSContext, ptr: *const ::core::ffi::c_void) -> size_t;
+    pub fn js_malloc_usable_size(ctx: *mut JSContext, ptr: *const ::core::ffi::c_void) -> usize;
 }
 unsafe extern "C" {
-    pub fn js_mallocz(ctx: *mut JSContext, size: size_t) -> *mut ::core::ffi::c_void;
+    pub fn js_mallocz(ctx: *mut JSContext, size: usize) -> *mut ::core::ffi::c_void;
 }
 unsafe extern "C" {
-    pub fn js_strdup(
-        ctx: *mut JSContext,
-        str_: *const ::core::ffi::c_char,
-    ) -> *mut ::core::ffi::c_char;
+    pub fn js_strdup(ctx: *mut JSContext, str_: *const ::core::ffi::c_char) -> *mut ::core::ffi::c_char;
 }
 unsafe extern "C" {
-    pub fn js_strndup(
-        ctx: *mut JSContext,
-        s: *const ::core::ffi::c_char,
-        n: size_t,
-    ) -> *mut ::core::ffi::c_char;
+    pub fn js_strndup(ctx: *mut JSContext, s: *const ::core::ffi::c_char, n: usize) -> *mut ::core::ffi::c_char;
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -528,50 +483,33 @@ pub struct JSMemoryUsage {
 const _: () = {
     ["Size of JSMemoryUsage"][::core::mem::size_of::<JSMemoryUsage>() - 208usize];
     ["Alignment of JSMemoryUsage"][::core::mem::align_of::<JSMemoryUsage>() - 8usize];
-    ["Offset of field: JSMemoryUsage::malloc_size"]
-        [::core::mem::offset_of!(JSMemoryUsage, malloc_size) - 0usize];
-    ["Offset of field: JSMemoryUsage::malloc_limit"]
-        [::core::mem::offset_of!(JSMemoryUsage, malloc_limit) - 8usize];
+    ["Offset of field: JSMemoryUsage::malloc_size"][::core::mem::offset_of!(JSMemoryUsage, malloc_size) - 0usize];
+    ["Offset of field: JSMemoryUsage::malloc_limit"][::core::mem::offset_of!(JSMemoryUsage, malloc_limit) - 8usize];
     ["Offset of field: JSMemoryUsage::memory_used_size"]
         [::core::mem::offset_of!(JSMemoryUsage, memory_used_size) - 16usize];
-    ["Offset of field: JSMemoryUsage::malloc_count"]
-        [::core::mem::offset_of!(JSMemoryUsage, malloc_count) - 24usize];
+    ["Offset of field: JSMemoryUsage::malloc_count"][::core::mem::offset_of!(JSMemoryUsage, malloc_count) - 24usize];
     ["Offset of field: JSMemoryUsage::memory_used_count"]
         [::core::mem::offset_of!(JSMemoryUsage, memory_used_count) - 32usize];
-    ["Offset of field: JSMemoryUsage::atom_count"]
-        [::core::mem::offset_of!(JSMemoryUsage, atom_count) - 40usize];
-    ["Offset of field: JSMemoryUsage::atom_size"]
-        [::core::mem::offset_of!(JSMemoryUsage, atom_size) - 48usize];
-    ["Offset of field: JSMemoryUsage::str_count"]
-        [::core::mem::offset_of!(JSMemoryUsage, str_count) - 56usize];
-    ["Offset of field: JSMemoryUsage::str_size"]
-        [::core::mem::offset_of!(JSMemoryUsage, str_size) - 64usize];
-    ["Offset of field: JSMemoryUsage::obj_count"]
-        [::core::mem::offset_of!(JSMemoryUsage, obj_count) - 72usize];
-    ["Offset of field: JSMemoryUsage::obj_size"]
-        [::core::mem::offset_of!(JSMemoryUsage, obj_size) - 80usize];
-    ["Offset of field: JSMemoryUsage::prop_count"]
-        [::core::mem::offset_of!(JSMemoryUsage, prop_count) - 88usize];
-    ["Offset of field: JSMemoryUsage::prop_size"]
-        [::core::mem::offset_of!(JSMemoryUsage, prop_size) - 96usize];
-    ["Offset of field: JSMemoryUsage::shape_count"]
-        [::core::mem::offset_of!(JSMemoryUsage, shape_count) - 104usize];
-    ["Offset of field: JSMemoryUsage::shape_size"]
-        [::core::mem::offset_of!(JSMemoryUsage, shape_size) - 112usize];
-    ["Offset of field: JSMemoryUsage::js_func_count"]
-        [::core::mem::offset_of!(JSMemoryUsage, js_func_count) - 120usize];
-    ["Offset of field: JSMemoryUsage::js_func_size"]
-        [::core::mem::offset_of!(JSMemoryUsage, js_func_size) - 128usize];
+    ["Offset of field: JSMemoryUsage::atom_count"][::core::mem::offset_of!(JSMemoryUsage, atom_count) - 40usize];
+    ["Offset of field: JSMemoryUsage::atom_size"][::core::mem::offset_of!(JSMemoryUsage, atom_size) - 48usize];
+    ["Offset of field: JSMemoryUsage::str_count"][::core::mem::offset_of!(JSMemoryUsage, str_count) - 56usize];
+    ["Offset of field: JSMemoryUsage::str_size"][::core::mem::offset_of!(JSMemoryUsage, str_size) - 64usize];
+    ["Offset of field: JSMemoryUsage::obj_count"][::core::mem::offset_of!(JSMemoryUsage, obj_count) - 72usize];
+    ["Offset of field: JSMemoryUsage::obj_size"][::core::mem::offset_of!(JSMemoryUsage, obj_size) - 80usize];
+    ["Offset of field: JSMemoryUsage::prop_count"][::core::mem::offset_of!(JSMemoryUsage, prop_count) - 88usize];
+    ["Offset of field: JSMemoryUsage::prop_size"][::core::mem::offset_of!(JSMemoryUsage, prop_size) - 96usize];
+    ["Offset of field: JSMemoryUsage::shape_count"][::core::mem::offset_of!(JSMemoryUsage, shape_count) - 104usize];
+    ["Offset of field: JSMemoryUsage::shape_size"][::core::mem::offset_of!(JSMemoryUsage, shape_size) - 112usize];
+    ["Offset of field: JSMemoryUsage::js_func_count"][::core::mem::offset_of!(JSMemoryUsage, js_func_count) - 120usize];
+    ["Offset of field: JSMemoryUsage::js_func_size"][::core::mem::offset_of!(JSMemoryUsage, js_func_size) - 128usize];
     ["Offset of field: JSMemoryUsage::js_func_code_size"]
         [::core::mem::offset_of!(JSMemoryUsage, js_func_code_size) - 136usize];
     ["Offset of field: JSMemoryUsage::js_func_pc2line_count"]
         [::core::mem::offset_of!(JSMemoryUsage, js_func_pc2line_count) - 144usize];
     ["Offset of field: JSMemoryUsage::js_func_pc2line_size"]
         [::core::mem::offset_of!(JSMemoryUsage, js_func_pc2line_size) - 152usize];
-    ["Offset of field: JSMemoryUsage::c_func_count"]
-        [::core::mem::offset_of!(JSMemoryUsage, c_func_count) - 160usize];
-    ["Offset of field: JSMemoryUsage::array_count"]
-        [::core::mem::offset_of!(JSMemoryUsage, array_count) - 168usize];
+    ["Offset of field: JSMemoryUsage::c_func_count"][::core::mem::offset_of!(JSMemoryUsage, c_func_count) - 160usize];
+    ["Offset of field: JSMemoryUsage::array_count"][::core::mem::offset_of!(JSMemoryUsage, array_count) - 168usize];
     ["Offset of field: JSMemoryUsage::fast_array_count"]
         [::core::mem::offset_of!(JSMemoryUsage, fast_array_count) - 176usize];
     ["Offset of field: JSMemoryUsage::fast_array_elements"]
@@ -585,11 +523,7 @@ unsafe extern "C" {
     pub fn JS_ComputeMemoryUsage(rt: *mut JSRuntime, s: *mut JSMemoryUsage);
 }
 unsafe extern "C" {
-    pub fn JS_NewAtomLen(
-        ctx: *mut JSContext,
-        str_: *const ::core::ffi::c_char,
-        len: size_t,
-    ) -> JSAtom;
+    pub fn JS_NewAtomLen(ctx: *mut JSContext, str_: *const ::core::ffi::c_char, len: usize) -> JSAtom;
 }
 unsafe extern "C" {
     pub fn JS_NewAtom(ctx: *mut JSContext, str_: *const ::core::ffi::c_char) -> JSAtom;
@@ -616,11 +550,7 @@ unsafe extern "C" {
     pub fn JS_AtomToString(ctx: *mut JSContext, atom: JSAtom) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_AtomToCStringLen(
-        ctx: *mut JSContext,
-        plen: *mut size_t,
-        atom: JSAtom,
-    ) -> *const ::core::ffi::c_char;
+    pub fn JS_AtomToCStringLen(ctx: *mut JSContext, plen: *mut usize, atom: JSAtom) -> *const ::core::ffi::c_char;
 }
 unsafe extern "C" {
     pub fn JS_ValueToAtom(ctx: *mut JSContext, val: JSValue) -> JSAtom;
@@ -635,10 +565,8 @@ pub struct JSPropertyEnum {
 const _: () = {
     ["Size of JSPropertyEnum"][::core::mem::size_of::<JSPropertyEnum>() - 8usize];
     ["Alignment of JSPropertyEnum"][::core::mem::align_of::<JSPropertyEnum>() - 4usize];
-    ["Offset of field: JSPropertyEnum::is_enumerable"]
-        [::core::mem::offset_of!(JSPropertyEnum, is_enumerable) - 0usize];
-    ["Offset of field: JSPropertyEnum::atom"]
-        [::core::mem::offset_of!(JSPropertyEnum, atom) - 4usize];
+    ["Offset of field: JSPropertyEnum::is_enumerable"][::core::mem::offset_of!(JSPropertyEnum, is_enumerable) - 0usize];
+    ["Offset of field: JSPropertyEnum::atom"][::core::mem::offset_of!(JSPropertyEnum, atom) - 4usize];
 };
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -652,14 +580,10 @@ pub struct JSPropertyDescriptor {
 const _: () = {
     ["Size of JSPropertyDescriptor"][::core::mem::size_of::<JSPropertyDescriptor>() - 56usize];
     ["Alignment of JSPropertyDescriptor"][::core::mem::align_of::<JSPropertyDescriptor>() - 8usize];
-    ["Offset of field: JSPropertyDescriptor::flags"]
-        [::core::mem::offset_of!(JSPropertyDescriptor, flags) - 0usize];
-    ["Offset of field: JSPropertyDescriptor::value"]
-        [::core::mem::offset_of!(JSPropertyDescriptor, value) - 8usize];
-    ["Offset of field: JSPropertyDescriptor::getter"]
-        [::core::mem::offset_of!(JSPropertyDescriptor, getter) - 24usize];
-    ["Offset of field: JSPropertyDescriptor::setter"]
-        [::core::mem::offset_of!(JSPropertyDescriptor, setter) - 40usize];
+    ["Offset of field: JSPropertyDescriptor::flags"][::core::mem::offset_of!(JSPropertyDescriptor, flags) - 0usize];
+    ["Offset of field: JSPropertyDescriptor::value"][::core::mem::offset_of!(JSPropertyDescriptor, value) - 8usize];
+    ["Offset of field: JSPropertyDescriptor::getter"][::core::mem::offset_of!(JSPropertyDescriptor, getter) - 24usize];
+    ["Offset of field: JSPropertyDescriptor::setter"][::core::mem::offset_of!(JSPropertyDescriptor, setter) - 40usize];
 };
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
@@ -698,12 +622,7 @@ pub struct JSClassExoticMethods {
         unsafe extern "C" fn(ctx: *mut JSContext, obj: JSValue, atom: JSAtom) -> ::core::ffi::c_int,
     >,
     pub get_property: ::core::option::Option<
-        unsafe extern "C" fn(
-            ctx: *mut JSContext,
-            obj: JSValue,
-            atom: JSAtom,
-            receiver: JSValue,
-        ) -> JSValue,
+        unsafe extern "C" fn(ctx: *mut JSContext, obj: JSValue, atom: JSAtom, receiver: JSValue) -> JSValue,
     >,
     pub set_property: ::core::option::Option<
         unsafe extern "C" fn(
@@ -735,11 +654,9 @@ const _: () = {
     ["Offset of field: JSClassExoticMethods::set_property"]
         [::core::mem::offset_of!(JSClassExoticMethods, set_property) - 48usize];
 };
-pub type JSClassFinalizer =
-    ::core::option::Option<unsafe extern "C" fn(rt: *mut JSRuntime, val: JSValue)>;
-pub type JSClassGCMark = ::core::option::Option<
-    unsafe extern "C" fn(rt: *mut JSRuntime, val: JSValue, mark_func: JS_MarkFunc),
->;
+pub type JSClassFinalizer = ::core::option::Option<unsafe extern "C" fn(rt: *mut JSRuntime, val: JSValue)>;
+pub type JSClassGCMark =
+    ::core::option::Option<unsafe extern "C" fn(rt: *mut JSRuntime, val: JSValue, mark_func: JS_MarkFunc)>;
 pub type JSClassCall = ::core::option::Option<
     unsafe extern "C" fn(
         ctx: *mut JSContext,
@@ -763,12 +680,9 @@ pub struct JSClassDef {
 const _: () = {
     ["Size of JSClassDef"][::core::mem::size_of::<JSClassDef>() - 40usize];
     ["Alignment of JSClassDef"][::core::mem::align_of::<JSClassDef>() - 8usize];
-    ["Offset of field: JSClassDef::class_name"]
-        [::core::mem::offset_of!(JSClassDef, class_name) - 0usize];
-    ["Offset of field: JSClassDef::finalizer"]
-        [::core::mem::offset_of!(JSClassDef, finalizer) - 8usize];
-    ["Offset of field: JSClassDef::gc_mark"]
-        [::core::mem::offset_of!(JSClassDef, gc_mark) - 16usize];
+    ["Offset of field: JSClassDef::class_name"][::core::mem::offset_of!(JSClassDef, class_name) - 0usize];
+    ["Offset of field: JSClassDef::finalizer"][::core::mem::offset_of!(JSClassDef, finalizer) - 8usize];
+    ["Offset of field: JSClassDef::gc_mark"][::core::mem::offset_of!(JSClassDef, gc_mark) - 16usize];
     ["Offset of field: JSClassDef::call"][::core::mem::offset_of!(JSClassDef, call) - 24usize];
     ["Offset of field: JSClassDef::exotic"][::core::mem::offset_of!(JSClassDef, exotic) - 32usize];
 };
@@ -784,14 +698,10 @@ pub struct JSEvalOptions {
 const _: () = {
     ["Size of JSEvalOptions"][::core::mem::size_of::<JSEvalOptions>() - 24usize];
     ["Alignment of JSEvalOptions"][::core::mem::align_of::<JSEvalOptions>() - 8usize];
-    ["Offset of field: JSEvalOptions::version"]
-        [::core::mem::offset_of!(JSEvalOptions, version) - 0usize];
-    ["Offset of field: JSEvalOptions::eval_flags"]
-        [::core::mem::offset_of!(JSEvalOptions, eval_flags) - 4usize];
-    ["Offset of field: JSEvalOptions::filename"]
-        [::core::mem::offset_of!(JSEvalOptions, filename) - 8usize];
-    ["Offset of field: JSEvalOptions::line_num"]
-        [::core::mem::offset_of!(JSEvalOptions, line_num) - 16usize];
+    ["Offset of field: JSEvalOptions::version"][::core::mem::offset_of!(JSEvalOptions, version) - 0usize];
+    ["Offset of field: JSEvalOptions::eval_flags"][::core::mem::offset_of!(JSEvalOptions, eval_flags) - 4usize];
+    ["Offset of field: JSEvalOptions::filename"][::core::mem::offset_of!(JSEvalOptions, filename) - 8usize];
+    ["Offset of field: JSEvalOptions::line_num"][::core::mem::offset_of!(JSEvalOptions, line_num) - 16usize];
 };
 unsafe extern "C" {
     pub fn JS_NewClassID(rt: *mut JSRuntime, pclass_id: *mut JSClassID) -> JSClassID;
@@ -800,11 +710,7 @@ unsafe extern "C" {
     pub fn JS_GetClassID(v: JSValue) -> JSClassID;
 }
 unsafe extern "C" {
-    pub fn JS_NewClass(
-        rt: *mut JSRuntime,
-        class_id: JSClassID,
-        class_def: *const JSClassDef,
-    ) -> ::core::ffi::c_int;
+    pub fn JS_NewClass(rt: *mut JSRuntime, class_id: JSClassID, class_def: *const JSClassDef) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
     pub fn JS_IsRegisteredClass(rt: *mut JSRuntime, class_id: JSClassID) -> bool;
@@ -849,11 +755,7 @@ unsafe extern "C" {
     pub fn JS_NewError(ctx: *mut JSContext) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_NewInternalError(
-        ctx: *mut JSContext,
-        fmt: *const ::core::ffi::c_char,
-        ...
-    ) -> JSValue;
+    pub fn JS_NewInternalError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...) -> JSValue;
 }
 unsafe extern "C" {
     pub fn JS_NewPlainError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...) -> JSValue;
@@ -862,11 +764,7 @@ unsafe extern "C" {
     pub fn JS_NewRangeError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_NewReferenceError(
-        ctx: *mut JSContext,
-        fmt: *const ::core::ffi::c_char,
-        ...
-    ) -> JSValue;
+    pub fn JS_NewReferenceError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...) -> JSValue;
 }
 unsafe extern "C" {
     pub fn JS_NewSyntaxError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...) -> JSValue;
@@ -875,33 +773,19 @@ unsafe extern "C" {
     pub fn JS_NewTypeError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_ThrowInternalError(
-        ctx: *mut JSContext,
-        fmt: *const ::core::ffi::c_char,
-        ...
-    ) -> JSValue;
+    pub fn JS_ThrowInternalError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_ThrowPlainError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...)
-    -> JSValue;
+    pub fn JS_ThrowPlainError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_ThrowRangeError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...)
-    -> JSValue;
+    pub fn JS_ThrowRangeError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_ThrowReferenceError(
-        ctx: *mut JSContext,
-        fmt: *const ::core::ffi::c_char,
-        ...
-    ) -> JSValue;
+    pub fn JS_ThrowReferenceError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_ThrowSyntaxError(
-        ctx: *mut JSContext,
-        fmt: *const ::core::ffi::c_char,
-        ...
-    ) -> JSValue;
+    pub fn JS_ThrowSyntaxError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...) -> JSValue;
 }
 unsafe extern "C" {
     pub fn JS_ThrowTypeError(ctx: *mut JSContext, fmt: *const ::core::ffi::c_char, ...) -> JSValue;
@@ -957,14 +841,10 @@ unsafe extern "C" {
     pub fn JS_ToInt64Ext(ctx: *mut JSContext, pres: *mut i64, val: JSValue) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
-    pub fn JS_NewStringLen(
-        ctx: *mut JSContext,
-        str1: *const ::core::ffi::c_char,
-        len1: size_t,
-    ) -> JSValue;
+    pub fn JS_NewStringLen(ctx: *mut JSContext, str1: *const ::core::ffi::c_char, len1: usize) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_NewStringUTF16(ctx: *mut JSContext, buf: *const u16, len: size_t) -> JSValue;
+    pub fn JS_NewStringUTF16(ctx: *mut JSContext, buf: *const u16, len: usize) -> JSValue;
 }
 unsafe extern "C" {
     pub fn JS_NewAtomString(ctx: *mut JSContext, str_: *const ::core::ffi::c_char) -> JSValue;
@@ -978,17 +858,13 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn JS_ToCStringLen2(
         ctx: *mut JSContext,
-        plen: *mut size_t,
+        plen: *mut usize,
         val1: JSValue,
         cesu8: bool,
     ) -> *const ::core::ffi::c_char;
 }
 unsafe extern "C" {
-    pub fn JS_ToCStringLenUTF16(
-        ctx: *mut JSContext,
-        plen: *mut size_t,
-        val1: JSValue,
-    ) -> *const u16;
+    pub fn JS_ToCStringLenUTF16(ctx: *mut JSContext, plen: *mut usize, val1: JSValue) -> *const u16;
 }
 unsafe extern "C" {
     pub fn JS_FreeCString(ctx: *mut JSContext, ptr: *const ::core::ffi::c_char);
@@ -1003,11 +879,7 @@ unsafe extern "C" {
     pub fn JS_FreeCStringRT_UTF16(rt: *mut JSRuntime, ptr: *const u16);
 }
 unsafe extern "C" {
-    pub fn JS_NewObjectProtoClass(
-        ctx: *mut JSContext,
-        proto: JSValue,
-        class_id: JSClassID,
-    ) -> JSValue;
+    pub fn JS_NewObjectProtoClass(ctx: *mut JSContext, proto: JSValue, class_id: JSClassID) -> JSValue;
 }
 unsafe extern "C" {
     pub fn JS_NewObjectClass(ctx: *mut JSContext, class_id: JSClassID) -> JSValue;
@@ -1077,11 +949,7 @@ unsafe extern "C" {
     pub fn JS_NewArray(ctx: *mut JSContext) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_NewArrayFrom(
-        ctx: *mut JSContext,
-        count: ::core::ffi::c_int,
-        values: *const JSValue,
-    ) -> JSValue;
+    pub fn JS_NewArrayFrom(ctx: *mut JSContext, count: ::core::ffi::c_int, values: *const JSValue) -> JSValue;
 }
 unsafe extern "C" {
     pub fn JS_IsArray(val: JSValue) -> bool;
@@ -1114,38 +982,19 @@ unsafe extern "C" {
     pub fn JS_GetPropertyInt64(ctx: *mut JSContext, this_obj: JSValue, idx: i64) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_GetPropertyStr(
-        ctx: *mut JSContext,
-        this_obj: JSValue,
-        prop: *const ::core::ffi::c_char,
-    ) -> JSValue;
+    pub fn JS_GetPropertyStr(ctx: *mut JSContext, this_obj: JSValue, prop: *const ::core::ffi::c_char) -> JSValue;
 }
 unsafe extern "C" {
     pub fn JS_GetPropertyValue(ctx: *mut JSContext, this_obj: JSValue, prop: JSValue) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_SetProperty(
-        ctx: *mut JSContext,
-        this_obj: JSValue,
-        prop: JSAtom,
-        val: JSValue,
-    ) -> ::core::ffi::c_int;
+    pub fn JS_SetProperty(ctx: *mut JSContext, this_obj: JSValue, prop: JSAtom, val: JSValue) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
-    pub fn JS_SetPropertyUint32(
-        ctx: *mut JSContext,
-        this_obj: JSValue,
-        idx: u32,
-        val: JSValue,
-    ) -> ::core::ffi::c_int;
+    pub fn JS_SetPropertyUint32(ctx: *mut JSContext, this_obj: JSValue, idx: u32, val: JSValue) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
-    pub fn JS_SetPropertyInt64(
-        ctx: *mut JSContext,
-        this_obj: JSValue,
-        idx: i64,
-        val: JSValue,
-    ) -> ::core::ffi::c_int;
+    pub fn JS_SetPropertyInt64(ctx: *mut JSContext, this_obj: JSValue, idx: i64, val: JSValue) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
     pub fn JS_SetPropertyStr(
@@ -1165,11 +1014,7 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
-    pub fn JS_HasProperty(
-        ctx: *mut JSContext,
-        this_obj: JSValue,
-        prop: JSAtom,
-    ) -> ::core::ffi::c_int;
+    pub fn JS_HasProperty(ctx: *mut JSContext, this_obj: JSValue, prop: JSAtom) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
     pub fn JS_IsExtensible(ctx: *mut JSContext, obj: JSValue) -> ::core::ffi::c_int;
@@ -1186,11 +1031,7 @@ unsafe extern "C" {
     ) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
-    pub fn JS_SetPrototype(
-        ctx: *mut JSContext,
-        obj: JSValue,
-        proto_val: JSValue,
-    ) -> ::core::ffi::c_int;
+    pub fn JS_SetPrototype(ctx: *mut JSContext, obj: JSValue, proto_val: JSValue) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
     pub fn JS_GetPrototype(ctx: *mut JSContext, val: JSValue) -> JSValue;
@@ -1263,13 +1104,13 @@ unsafe extern "C" {
     ) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_DetectModule(input: *const ::core::ffi::c_char, input_len: size_t) -> bool;
+    pub fn JS_DetectModule(input: *const ::core::ffi::c_char, input_len: usize) -> bool;
 }
 unsafe extern "C" {
     pub fn JS_Eval(
         ctx: *mut JSContext,
         input: *const ::core::ffi::c_char,
-        input_len: size_t,
+        input_len: usize,
         filename: *const ::core::ffi::c_char,
         eval_flags: ::core::ffi::c_int,
     ) -> JSValue;
@@ -1278,7 +1119,7 @@ unsafe extern "C" {
     pub fn JS_Eval2(
         ctx: *mut JSContext,
         input: *const ::core::ffi::c_char,
-        input_len: size_t,
+        input_len: usize,
         options: *mut JSEvalOptions,
     ) -> JSValue;
 }
@@ -1287,7 +1128,7 @@ unsafe extern "C" {
         ctx: *mut JSContext,
         this_obj: JSValue,
         input: *const ::core::ffi::c_char,
-        input_len: size_t,
+        input_len: usize,
         filename: *const ::core::ffi::c_char,
         eval_flags: ::core::ffi::c_int,
     ) -> JSValue;
@@ -1297,7 +1138,7 @@ unsafe extern "C" {
         ctx: *mut JSContext,
         this_obj: JSValue,
         input: *const ::core::ffi::c_char,
-        input_len: size_t,
+        input_len: usize,
         options: *mut JSEvalOptions,
     ) -> JSValue;
 }
@@ -1362,11 +1203,7 @@ unsafe extern "C" {
     pub fn JS_GetOpaque(obj: JSValue, class_id: JSClassID) -> *mut ::core::ffi::c_void;
 }
 unsafe extern "C" {
-    pub fn JS_GetOpaque2(
-        ctx: *mut JSContext,
-        obj: JSValue,
-        class_id: JSClassID,
-    ) -> *mut ::core::ffi::c_void;
+    pub fn JS_GetOpaque2(ctx: *mut JSContext, obj: JSValue, class_id: JSClassID) -> *mut ::core::ffi::c_void;
 }
 unsafe extern "C" {
     pub fn JS_GetAnyOpaque(obj: JSValue, class_id: *mut JSClassID) -> *mut ::core::ffi::c_void;
@@ -1375,45 +1212,40 @@ unsafe extern "C" {
     pub fn JS_ParseJSON(
         ctx: *mut JSContext,
         buf: *const ::core::ffi::c_char,
-        buf_len: size_t,
+        buf_len: usize,
         filename: *const ::core::ffi::c_char,
     ) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_JSONStringify(
-        ctx: *mut JSContext,
-        obj: JSValue,
-        replacer: JSValue,
-        space0: JSValue,
-    ) -> JSValue;
+    pub fn JS_JSONStringify(ctx: *mut JSContext, obj: JSValue, replacer: JSValue, space0: JSValue) -> JSValue;
 }
 pub type JSReallocArrayBufferDataFunc = ::core::option::Option<
     unsafe extern "C" fn(
         rt: *mut JSRuntime,
         opaque: *mut ::core::ffi::c_void,
         ptr: *mut ::core::ffi::c_void,
-        size: size_t,
+        size: usize,
     ) -> *mut ::core::ffi::c_void,
 >;
 unsafe extern "C" {
     pub fn JS_NewArrayBuffer(
         ctx: *mut JSContext,
         buf: *mut u8,
-        len: size_t,
-        max_len: size_t,
+        len: usize,
+        max_len: usize,
         realloc_func: JSReallocArrayBufferDataFunc,
         opaque: *mut ::core::ffi::c_void,
         is_shared: bool,
     ) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_NewArrayBufferCopy(ctx: *mut JSContext, buf: *const u8, len: size_t) -> JSValue;
+    pub fn JS_NewArrayBufferCopy(ctx: *mut JSContext, buf: *const u8, len: usize) -> JSValue;
 }
 unsafe extern "C" {
     pub fn JS_DetachArrayBuffer(ctx: *mut JSContext, obj: JSValue);
 }
 unsafe extern "C" {
-    pub fn JS_GetArrayBuffer(ctx: *mut JSContext, psize: *mut size_t, obj: JSValue) -> *mut u8;
+    pub fn JS_GetArrayBuffer(ctx: *mut JSContext, psize: *mut usize, obj: JSValue) -> *mut u8;
 }
 unsafe extern "C" {
     pub fn JS_IsArrayBuffer(obj: JSValue) -> bool;
@@ -1425,7 +1257,7 @@ unsafe extern "C" {
     pub fn JS_SetImmutableArrayBuffer(obj: JSValue, immutable: bool) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
-    pub fn JS_GetUint8Array(ctx: *mut JSContext, psize: *mut size_t, obj: JSValue) -> *mut u8;
+    pub fn JS_GetUint8Array(ctx: *mut JSContext, psize: *mut usize, obj: JSValue) -> *mut u8;
 }
 pub const JSTypedArrayEnum_JS_TYPED_ARRAY_UINT8C: JSTypedArrayEnum = 0;
 pub const JSTypedArrayEnum_JS_TYPED_ARRAY_INT8: JSTypedArrayEnum = 1;
@@ -1452,16 +1284,16 @@ unsafe extern "C" {
     pub fn JS_GetTypedArrayBuffer(
         ctx: *mut JSContext,
         obj: JSValue,
-        pbyte_offset: *mut size_t,
-        pbyte_length: *mut size_t,
-        pbytes_per_element: *mut size_t,
+        pbyte_offset: *mut usize,
+        pbyte_length: *mut usize,
+        pbytes_per_element: *mut usize,
     ) -> JSValue;
 }
 unsafe extern "C" {
     pub fn JS_NewUint8Array(
         ctx: *mut JSContext,
         buf: *mut u8,
-        len: size_t,
+        len: usize,
         realloc_func: JSReallocArrayBufferDataFunc,
         opaque: *mut ::core::ffi::c_void,
         is_shared: bool,
@@ -1471,31 +1303,24 @@ unsafe extern "C" {
     pub fn JS_GetTypedArrayType(obj: JSValue) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
-    pub fn JS_NewUint8ArrayCopy(ctx: *mut JSContext, buf: *const u8, len: size_t) -> JSValue;
+    pub fn JS_NewUint8ArrayCopy(ctx: *mut JSContext, buf: *const u8, len: usize) -> JSValue;
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct JSSharedArrayBufferFunctions {
     pub sab_alloc: ::core::option::Option<
-        unsafe extern "C" fn(
-            opaque: *mut ::core::ffi::c_void,
-            size: size_t,
-        ) -> *mut ::core::ffi::c_void,
+        unsafe extern "C" fn(opaque: *mut ::core::ffi::c_void, size: usize) -> *mut ::core::ffi::c_void,
     >,
-    pub sab_free: ::core::option::Option<
-        unsafe extern "C" fn(opaque: *mut ::core::ffi::c_void, ptr: *mut ::core::ffi::c_void),
-    >,
-    pub sab_dup: ::core::option::Option<
-        unsafe extern "C" fn(opaque: *mut ::core::ffi::c_void, ptr: *mut ::core::ffi::c_void),
-    >,
+    pub sab_free:
+        ::core::option::Option<unsafe extern "C" fn(opaque: *mut ::core::ffi::c_void, ptr: *mut ::core::ffi::c_void)>,
+    pub sab_dup:
+        ::core::option::Option<unsafe extern "C" fn(opaque: *mut ::core::ffi::c_void, ptr: *mut ::core::ffi::c_void)>,
     pub sab_opaque: *mut ::core::ffi::c_void,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
-    ["Size of JSSharedArrayBufferFunctions"]
-        [::core::mem::size_of::<JSSharedArrayBufferFunctions>() - 32usize];
-    ["Alignment of JSSharedArrayBufferFunctions"]
-        [::core::mem::align_of::<JSSharedArrayBufferFunctions>() - 8usize];
+    ["Size of JSSharedArrayBufferFunctions"][::core::mem::size_of::<JSSharedArrayBufferFunctions>() - 32usize];
+    ["Alignment of JSSharedArrayBufferFunctions"][::core::mem::align_of::<JSSharedArrayBufferFunctions>() - 8usize];
     ["Offset of field: JSSharedArrayBufferFunctions::sab_alloc"]
         [::core::mem::offset_of!(JSSharedArrayBufferFunctions, sab_alloc) - 0usize];
     ["Offset of field: JSSharedArrayBufferFunctions::sab_free"]
@@ -1506,10 +1331,7 @@ const _: () = {
         [::core::mem::offset_of!(JSSharedArrayBufferFunctions, sab_opaque) - 24usize];
 };
 unsafe extern "C" {
-    pub fn JS_SetSharedArrayBufferFunctions(
-        rt: *mut JSRuntime,
-        sf: *const JSSharedArrayBufferFunctions,
-    );
+    pub fn JS_SetSharedArrayBufferFunctions(rt: *mut JSRuntime, sf: *const JSSharedArrayBufferFunctions);
 }
 pub const JSPromiseStateEnum_JS_PROMISE_NOT_A_PROMISE: JSPromiseStateEnum = -1;
 pub const JSPromiseStateEnum_JS_PROMISE_PENDING: JSPromiseStateEnum = 0;
@@ -1543,17 +1365,10 @@ unsafe extern "C" {
     pub fn JS_NewSettledPromise(ctx: *mut JSContext, is_reject: bool, value: JSValue) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_NewSymbol(
-        ctx: *mut JSContext,
-        description: *const ::core::ffi::c_char,
-        is_global: bool,
-    ) -> JSValue;
+    pub fn JS_NewSymbol(ctx: *mut JSContext, description: *const ::core::ffi::c_char, is_global: bool) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_NewPrivateSymbol(
-        ctx: *mut JSContext,
-        description: *const ::core::ffi::c_char,
-    ) -> JSValue;
+    pub fn JS_NewPrivateSymbol(ctx: *mut JSContext, description: *const ::core::ffi::c_char) -> JSValue;
 }
 pub const JSPromiseHookType_JS_PROMISE_HOOK_INIT: JSPromiseHookType = 0;
 pub const JSPromiseHookType_JS_PROMISE_HOOK_BEFORE: JSPromiseHookType = 1;
@@ -1570,11 +1385,7 @@ pub type JSPromiseHook = ::core::option::Option<
     ),
 >;
 unsafe extern "C" {
-    pub fn JS_SetPromiseHook(
-        rt: *mut JSRuntime,
-        promise_hook: JSPromiseHook,
-        opaque: *mut ::core::ffi::c_void,
-    );
+    pub fn JS_SetPromiseHook(rt: *mut JSRuntime, promise_hook: JSPromiseHook, opaque: *mut ::core::ffi::c_void);
 }
 pub type JSHostPromiseRejectionTracker = ::core::option::Option<
     unsafe extern "C" fn(
@@ -1593,17 +1404,10 @@ unsafe extern "C" {
     );
 }
 pub type JSInterruptHandler = ::core::option::Option<
-    unsafe extern "C" fn(
-        ctx: *mut JSContext,
-        opaque: *mut ::core::ffi::c_void,
-    ) -> ::core::ffi::c_int,
+    unsafe extern "C" fn(ctx: *mut JSContext, opaque: *mut ::core::ffi::c_void) -> ::core::ffi::c_int,
 >;
 unsafe extern "C" {
-    pub fn JS_SetInterruptHandler(
-        rt: *mut JSRuntime,
-        cb: JSInterruptHandler,
-        opaque: *mut ::core::ffi::c_void,
-    );
+    pub fn JS_SetInterruptHandler(rt: *mut JSRuntime, cb: JSInterruptHandler, opaque: *mut ::core::ffi::c_void);
 }
 unsafe extern "C" {
     pub fn JS_SetCanBlock(rt: *mut JSRuntime, can_block: bool);
@@ -1683,11 +1487,7 @@ unsafe extern "C" {
     );
 }
 unsafe extern "C" {
-    pub fn JS_SetDynamicImportFunc(
-        rt: *mut JSRuntime,
-        func: JSDynamicImportFunc,
-        opaque: *mut ::core::ffi::c_void,
-    );
+    pub fn JS_SetDynamicImportFunc(rt: *mut JSRuntime, func: JSDynamicImportFunc, opaque: *mut ::core::ffi::c_void);
 }
 unsafe extern "C" {
     pub fn JS_SetModuleNormalizeFunc2(rt: *mut JSRuntime, module_normalize: JSModuleNormalizeFunc2);
@@ -1710,21 +1510,13 @@ unsafe extern "C" {
     pub fn JS_GetModuleNamespace(ctx: *mut JSContext, m: *mut JSModuleDef) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_SetModulePrivateValue(
-        ctx: *mut JSContext,
-        m: *mut JSModuleDef,
-        val: JSValue,
-    ) -> ::core::ffi::c_int;
+    pub fn JS_SetModulePrivateValue(ctx: *mut JSContext, m: *mut JSModuleDef, val: JSValue) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
     pub fn JS_GetModulePrivateValue(ctx: *mut JSContext, m: *mut JSModuleDef) -> JSValue;
 }
 pub type JSJobFunc = ::core::option::Option<
-    unsafe extern "C" fn(
-        ctx: *mut JSContext,
-        argc: ::core::ffi::c_int,
-        argv: *mut JSValue,
-    ) -> JSValue,
+    unsafe extern "C" fn(ctx: *mut JSContext, argc: ::core::ffi::c_int, argv: *mut JSValue) -> JSValue,
 >;
 unsafe extern "C" {
     pub fn JS_EnqueueJob(
@@ -1741,16 +1533,13 @@ unsafe extern "C" {
     pub fn JS_GetPendingJobContext(rt: *mut JSRuntime) -> *mut JSContext;
 }
 unsafe extern "C" {
-    pub fn JS_ExecutePendingJob(
-        rt: *mut JSRuntime,
-        pctx: *mut *mut JSContext,
-    ) -> ::core::ffi::c_int;
+    pub fn JS_ExecutePendingJob(rt: *mut JSRuntime, pctx: *mut *mut JSContext) -> ::core::ffi::c_int;
 }
 #[repr(C)]
 #[derive(Debug, Copy, Clone)]
 pub struct JSSABTab {
     pub tab: *mut *mut u8,
-    pub len: size_t,
+    pub len: usize,
 }
 #[allow(clippy::unnecessary_operation, clippy::identity_op)]
 const _: () = {
@@ -1760,35 +1549,25 @@ const _: () = {
     ["Offset of field: JSSABTab::len"][::core::mem::offset_of!(JSSABTab, len) - 8usize];
 };
 unsafe extern "C" {
-    pub fn JS_WriteObject(
-        ctx: *mut JSContext,
-        psize: *mut size_t,
-        obj: JSValue,
-        flags: ::core::ffi::c_int,
-    ) -> *mut u8;
+    pub fn JS_WriteObject(ctx: *mut JSContext, psize: *mut usize, obj: JSValue, flags: ::core::ffi::c_int) -> *mut u8;
 }
 unsafe extern "C" {
     pub fn JS_WriteObject2(
         ctx: *mut JSContext,
-        psize: *mut size_t,
+        psize: *mut usize,
         obj: JSValue,
         flags: ::core::ffi::c_int,
         psab_tab: *mut JSSABTab,
     ) -> *mut u8;
 }
 unsafe extern "C" {
-    pub fn JS_ReadObject(
-        ctx: *mut JSContext,
-        buf: *const u8,
-        buf_len: size_t,
-        flags: ::core::ffi::c_int,
-    ) -> JSValue;
+    pub fn JS_ReadObject(ctx: *mut JSContext, buf: *const u8, buf_len: usize, flags: ::core::ffi::c_int) -> JSValue;
 }
 unsafe extern "C" {
     pub fn JS_ReadObject2(
         ctx: *mut JSContext,
         buf: *const u8,
-        buf_len: size_t,
+        buf_len: usize,
         flags: ::core::ffi::c_int,
         psab_tab: *mut JSSABTab,
     ) -> JSValue;
@@ -1800,10 +1579,7 @@ unsafe extern "C" {
     pub fn JS_ResolveModule(ctx: *mut JSContext, obj: JSValue) -> ::core::ffi::c_int;
 }
 unsafe extern "C" {
-    pub fn JS_GetScriptOrModuleName(
-        ctx: *mut JSContext,
-        n_stack_levels: ::core::ffi::c_int,
-    ) -> JSAtom;
+    pub fn JS_GetScriptOrModuleName(ctx: *mut JSContext, n_stack_levels: ::core::ffi::c_int) -> JSAtom;
 }
 unsafe extern "C" {
     pub fn JS_LoadModule(
@@ -1853,18 +1629,11 @@ pub union JSCFunctionType {
     pub constructor_or_func: JSCFunction,
     pub f_f: ::core::option::Option<unsafe extern "C" fn(arg1: f64) -> f64>,
     pub f_f_f: ::core::option::Option<unsafe extern "C" fn(arg1: f64, arg2: f64) -> f64>,
-    pub getter: ::core::option::Option<
-        unsafe extern "C" fn(ctx: *mut JSContext, this_val: JSValue) -> JSValue,
-    >,
-    pub setter: ::core::option::Option<
-        unsafe extern "C" fn(ctx: *mut JSContext, this_val: JSValue, val: JSValue) -> JSValue,
-    >,
+    pub getter: ::core::option::Option<unsafe extern "C" fn(ctx: *mut JSContext, this_val: JSValue) -> JSValue>,
+    pub setter:
+        ::core::option::Option<unsafe extern "C" fn(ctx: *mut JSContext, this_val: JSValue, val: JSValue) -> JSValue>,
     pub getter_magic: ::core::option::Option<
-        unsafe extern "C" fn(
-            ctx: *mut JSContext,
-            this_val: JSValue,
-            magic: ::core::ffi::c_int,
-        ) -> JSValue,
+        unsafe extern "C" fn(ctx: *mut JSContext, this_val: JSValue, magic: ::core::ffi::c_int) -> JSValue,
     >,
     pub setter_magic: ::core::option::Option<
         unsafe extern "C" fn(
@@ -1889,28 +1658,20 @@ pub union JSCFunctionType {
 const _: () = {
     ["Size of JSCFunctionType"][::core::mem::size_of::<JSCFunctionType>() - 8usize];
     ["Alignment of JSCFunctionType"][::core::mem::align_of::<JSCFunctionType>() - 8usize];
-    ["Offset of field: JSCFunctionType::generic"]
-        [::core::mem::offset_of!(JSCFunctionType, generic) - 0usize];
+    ["Offset of field: JSCFunctionType::generic"][::core::mem::offset_of!(JSCFunctionType, generic) - 0usize];
     ["Offset of field: JSCFunctionType::generic_magic"]
         [::core::mem::offset_of!(JSCFunctionType, generic_magic) - 0usize];
-    ["Offset of field: JSCFunctionType::constructor"]
-        [::core::mem::offset_of!(JSCFunctionType, constructor) - 0usize];
+    ["Offset of field: JSCFunctionType::constructor"][::core::mem::offset_of!(JSCFunctionType, constructor) - 0usize];
     ["Offset of field: JSCFunctionType::constructor_magic"]
         [::core::mem::offset_of!(JSCFunctionType, constructor_magic) - 0usize];
     ["Offset of field: JSCFunctionType::constructor_or_func"]
         [::core::mem::offset_of!(JSCFunctionType, constructor_or_func) - 0usize];
-    ["Offset of field: JSCFunctionType::f_f"]
-        [::core::mem::offset_of!(JSCFunctionType, f_f) - 0usize];
-    ["Offset of field: JSCFunctionType::f_f_f"]
-        [::core::mem::offset_of!(JSCFunctionType, f_f_f) - 0usize];
-    ["Offset of field: JSCFunctionType::getter"]
-        [::core::mem::offset_of!(JSCFunctionType, getter) - 0usize];
-    ["Offset of field: JSCFunctionType::setter"]
-        [::core::mem::offset_of!(JSCFunctionType, setter) - 0usize];
-    ["Offset of field: JSCFunctionType::getter_magic"]
-        [::core::mem::offset_of!(JSCFunctionType, getter_magic) - 0usize];
-    ["Offset of field: JSCFunctionType::setter_magic"]
-        [::core::mem::offset_of!(JSCFunctionType, setter_magic) - 0usize];
+    ["Offset of field: JSCFunctionType::f_f"][::core::mem::offset_of!(JSCFunctionType, f_f) - 0usize];
+    ["Offset of field: JSCFunctionType::f_f_f"][::core::mem::offset_of!(JSCFunctionType, f_f_f) - 0usize];
+    ["Offset of field: JSCFunctionType::getter"][::core::mem::offset_of!(JSCFunctionType, getter) - 0usize];
+    ["Offset of field: JSCFunctionType::setter"][::core::mem::offset_of!(JSCFunctionType, setter) - 0usize];
+    ["Offset of field: JSCFunctionType::getter_magic"][::core::mem::offset_of!(JSCFunctionType, getter_magic) - 0usize];
+    ["Offset of field: JSCFunctionType::setter_magic"][::core::mem::offset_of!(JSCFunctionType, setter_magic) - 0usize];
     ["Offset of field: JSCFunctionType::iterator_next"]
         [::core::mem::offset_of!(JSCFunctionType, iterator_next) - 0usize];
 };
@@ -1957,8 +1718,7 @@ unsafe extern "C" {
         data: *mut JSValue,
     ) -> JSValue;
 }
-pub type JSCClosureFinalizerFunc =
-    ::core::option::Option<unsafe extern "C" fn(arg1: *mut ::core::ffi::c_void)>;
+pub type JSCClosureFinalizerFunc = ::core::option::Option<unsafe extern "C" fn(arg1: *mut ::core::ffi::c_void)>;
 unsafe extern "C" {
     pub fn JS_NewCClosure(
         ctx: *mut JSContext,
@@ -1971,11 +1731,7 @@ unsafe extern "C" {
     ) -> JSValue;
 }
 unsafe extern "C" {
-    pub fn JS_SetConstructor(
-        ctx: *mut JSContext,
-        func_obj: JSValue,
-        proto: JSValue,
-    ) -> ::core::ffi::c_int;
+    pub fn JS_SetConstructor(ctx: *mut JSContext, func_obj: JSValue, proto: JSValue) -> ::core::ffi::c_int;
 }
 #[repr(C)]
 #[derive(Copy, Clone)]
@@ -2012,14 +1768,10 @@ const _: () = {
         [::core::mem::size_of::<JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1>() - 16usize];
     ["Alignment of JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1"]
         [::core::mem::align_of::<JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1>() - 8usize];
-    ["Offset of field: JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1::length"][::core::mem::offset_of!(
-        JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1,
-        length
-    ) - 0usize];
-    ["Offset of field: JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1::cproto"][::core::mem::offset_of!(
-        JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1,
-        cproto
-    ) - 1usize];
+    ["Offset of field: JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1::length"]
+        [::core::mem::offset_of!(JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1, length) - 0usize];
+    ["Offset of field: JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1::cproto"]
+        [::core::mem::offset_of!(JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1, cproto) - 1usize];
     ["Offset of field: JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1::cfunc"]
         [::core::mem::offset_of!(JSCFunctionListEntry__bindgen_ty_1__bindgen_ty_1, cfunc) - 8usize];
 };
@@ -2103,16 +1855,13 @@ const _: () = {
 const _: () = {
     ["Size of JSCFunctionListEntry"][::core::mem::size_of::<JSCFunctionListEntry>() - 32usize];
     ["Alignment of JSCFunctionListEntry"][::core::mem::align_of::<JSCFunctionListEntry>() - 8usize];
-    ["Offset of field: JSCFunctionListEntry::name"]
-        [::core::mem::offset_of!(JSCFunctionListEntry, name) - 0usize];
+    ["Offset of field: JSCFunctionListEntry::name"][::core::mem::offset_of!(JSCFunctionListEntry, name) - 0usize];
     ["Offset of field: JSCFunctionListEntry::prop_flags"]
         [::core::mem::offset_of!(JSCFunctionListEntry, prop_flags) - 8usize];
     ["Offset of field: JSCFunctionListEntry::def_type"]
         [::core::mem::offset_of!(JSCFunctionListEntry, def_type) - 9usize];
-    ["Offset of field: JSCFunctionListEntry::magic"]
-        [::core::mem::offset_of!(JSCFunctionListEntry, magic) - 10usize];
-    ["Offset of field: JSCFunctionListEntry::u"]
-        [::core::mem::offset_of!(JSCFunctionListEntry, u) - 16usize];
+    ["Offset of field: JSCFunctionListEntry::magic"][::core::mem::offset_of!(JSCFunctionListEntry, magic) - 10usize];
+    ["Offset of field: JSCFunctionListEntry::u"][::core::mem::offset_of!(JSCFunctionListEntry, u) - 16usize];
 };
 unsafe extern "C" {
     pub fn JS_SetPropertyFunctionList(
@@ -2122,9 +1871,8 @@ unsafe extern "C" {
         len: ::core::ffi::c_int,
     ) -> ::core::ffi::c_int;
 }
-pub type JSModuleInitFunc = ::core::option::Option<
-    unsafe extern "C" fn(ctx: *mut JSContext, m: *mut JSModuleDef) -> ::core::ffi::c_int,
->;
+pub type JSModuleInitFunc =
+    ::core::option::Option<unsafe extern "C" fn(ctx: *mut JSContext, m: *mut JSModuleDef) -> ::core::ffi::c_int>;
 unsafe extern "C" {
     pub fn JS_NewCModule(
         ctx: *mut JSContext,

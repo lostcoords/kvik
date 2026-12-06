@@ -1,7 +1,6 @@
 //! Promises: a promise that Rust settles, and the state of a promise.
 
 use std::fmt;
-use std::ops::Deref;
 
 use kvik_engine_sys as qjs;
 
@@ -54,7 +53,7 @@ impl<'js> Promise<'js> {
     /// Where the promise stands.
     pub fn state(&self) -> PromiseState {
         // SAFETY: the call reads only the promise, which is one.
-        let state = unsafe { qjs::JS_PromiseState(self.ctx().as_ptr(), self.as_raw()) };
+        let state = unsafe { qjs::JS_PromiseState(self.ctx().as_ptr(), self.0.as_raw()) };
         match state {
             qjs::JSPromiseStateEnum_JS_PROMISE_FULFILLED => PromiseState::Fulfilled,
             qjs::JSPromiseStateEnum_JS_PROMISE_REJECTED => PromiseState::Rejected,
@@ -66,17 +65,11 @@ impl<'js> Promise<'js> {
     pub fn result(&self) -> Value<'js> {
         let ctx = self.ctx();
         // SAFETY: QuickJS gives the result with a new reference.
-        unsafe { ctx.value(qjs::JS_PromiseResult(ctx.as_ptr(), self.as_raw())) }
+        unsafe { ctx.value(qjs::JS_PromiseResult(ctx.as_ptr(), self.0.as_raw())) }
     }
 }
 
-impl<'js> Deref for Promise<'js> {
-    type Target = Object<'js>;
-
-    fn deref(&self) -> &Object<'js> {
-        &self.0
-    }
-}
+crate::object::object_type!(Promise);
 
 impl fmt::Debug for Promise<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -87,12 +80,6 @@ impl fmt::Debug for Promise<'_> {
 impl<'js> FromJs<'js> for Promise<'js> {
     fn from_js(value: &Value<'js>) -> Result<Self> {
         Self::from_value(value.clone()).ok_or_else(|| wrong_type(value, "a promise"))
-    }
-}
-
-impl<'js> IntoJs<'js> for Promise<'js> {
-    fn into_js(self, _ctx: Ctx<'js>) -> Result<Value<'js>> {
-        Ok(self.0.into_value())
     }
 }
 

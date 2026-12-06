@@ -2,7 +2,6 @@
 
 use std::ffi::{c_int, c_void};
 use std::fmt;
-use std::ops::Deref;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 
@@ -50,11 +49,6 @@ impl<'js> Function<'js> {
         }
     }
 
-    /// The function of `value`, which can be called.
-    pub(crate) fn from_value_unchecked(value: Value<'js>) -> Self {
-        Self(Object::from_value_unchecked(value))
-    }
-
     /// The function of `value`, or `None` when `value` cannot be called.
     pub fn from_value(value: Value<'js>) -> Option<Self> {
         (value.type_of() == Type::Function).then(|| Self(Object::from_value_unchecked(value)))
@@ -82,7 +76,7 @@ impl<'js> Function<'js> {
         unsafe {
             ctx.check(qjs::JS_Call(
                 ctx.as_ptr(),
-                self.as_raw(),
+                self.0.as_raw(),
                 this.as_raw(),
                 count,
                 raw.as_mut_ptr(),
@@ -103,26 +97,15 @@ impl<'js> Function<'js> {
         unsafe {
             ctx.check(qjs::JS_CallConstructor(
                 ctx.as_ptr(),
-                self.as_raw(),
+                self.0.as_raw(),
                 count,
                 raw.as_mut_ptr(),
             ))
         }
     }
-
-    /// The value of the function.
-    pub fn into_value(self) -> Value<'js> {
-        self.0.into_value()
-    }
 }
 
-impl<'js> Deref for Function<'js> {
-    type Target = Object<'js>;
-
-    fn deref(&self) -> &Object<'js> {
-        &self.0
-    }
-}
+crate::object::object_type!(Function);
 
 impl fmt::Debug for Function<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

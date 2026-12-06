@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use kvik_engine::{Ctx, Engine, Function, IntoJs, Loader, Result, Source, Turn};
+use kvik_engine::{Code, Ctx, Engine, Function, IntoJs, Loader, Result, Source, Turn};
 
 const STACK: usize = 1 << 20;
 
@@ -41,8 +41,8 @@ impl Loader for Main {
         Ok(name.to_owned())
     }
 
-    fn load<'js>(&self, _ctx: Ctx<'js>, _name: &str) -> Result<Source<'js>> {
-        Ok(Source::text(JOBS))
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+        Code::text(ctx, JOBS, name).map(Source::from)
     }
 }
 
@@ -109,7 +109,7 @@ fn main() {
     globals.set("print", print).unwrap();
     let set_timeout = Function::new(ctx, "setTimeout", 2, |ctx, args| {
         let callback: Function<'_> = args.get(0)?;
-        ctx.set_timer(&callback, Duration::from_millis(1), false).into_js(ctx)
+        ctx.start_timer(&callback, Duration::from_millis(1)).into_js(ctx)
     })
     .unwrap();
     globals.set("setTimeout", set_timeout).unwrap();

@@ -1,6 +1,8 @@
 //! The engine: one QuickJS runtime with one context, and the state that the runtime keeps for kvik.
 
+use std::any::TypeId;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::ptr::NonNull;
@@ -13,14 +15,28 @@ use crate::event_loop::EventLoop;
 use crate::hooks::{InterruptFn, track_rejection};
 use crate::module::Loader;
 
-/// The engine did not start: QuickJS could not allocate its runtime or its context.
+/// Why an engine did not start.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EngineError;
+pub enum EngineError {
+    /// QuickJS could not allocate the runtime or the context.
+    OutOfMemory,
+    /// Another engine is alive on this thread.
+    ThreadTaken,
+}
 
 impl fmt::Display for EngineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("the JavaScript engine could not start")
+        f.write_str(match self {
+            Self::OutOfMemory => "the JavaScript engine could not start: out of memory",
+            Self::ThreadTaken => "the JavaScript engine could not start: another engine is alive on this thread",
+        })
     }
+}
+
+thread_local! {
+    /// Whether an engine is alive on this thread. The lifetime `'js` keeps a value inside the borrow of its engine,
+    /// but cannot tell two engines apart: one engine for each thread keeps their values apart.
+    static TAKEN: Cell<bool> = const { Cell::new(false) };
 }
 
 impl std::error::Error for EngineError {}
@@ -35,15 +51,16 @@ pub(crate) struct Shared {
     pub(crate) loader: RefCell<Option<Rc<dyn Loader>>>,
     /// The name of the main module: its `import.meta.main` is `true`.
     pub(crate) main: RefCell<Option<String>>,
-    /// The next resolve of a name from no module is the main module.
-    pub(crate) main_requested: Cell<bool>,
     /// The interrupt handler.
     pub(crate) interrupt: RefCell<Option<Rc<InterruptFn>>>,
+    /// The class id of each Rust type that has a class in the runtime.
+    pub(crate) classes: RefCell<HashMap<TypeId, u32>>,
     /// The queues and the hooks of the event loop.
     pub(crate) event_loop: EventLoop,
 }
 
-/// One QuickJS runtime with one context. It is neither `Send` nor `Sync`: the engine runs on the thread that made it.
+/// One QuickJS runtime with one context. It is neither `Send` nor `Sync`: the engine runs on the thread that made it,
+/// and it is the only engine of that thread while it lives.
 pub struct Engine {
     runtime: NonNull<qjs::JSRuntime>,
     context: NonNull<qjs::JSContext>,
@@ -62,22 +79,40 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// Returns [`EngineError`] when QuickJS cannot allocate the runtime or the context.
+    /// Returns [`EngineError::ThreadTaken`] when another engine is alive on this thread, and
+    /// [`EngineError::OutOfMemory`] when QuickJS cannot allocate the runtime or the context.
     pub fn new(stack: usize) -> Result<Self, EngineError> {
+        if TAKEN.replace(true) {
+            return Err(EngineError::ThreadTaken);
+        }
+        // SAFETY: the flag says that no other engine is alive on this thread.
+        let made = unsafe { Self::start(stack) };
+        if made.is_err() {
+            TAKEN.set(false);
+        }
+        made
+    }
+
+    /// Make the runtime and the context.
+    ///
+    /// # Safety
+    ///
+    /// No other engine is alive on this thread.
+    unsafe fn start(stack: usize) -> Result<Self, EngineError> {
         // SAFETY: each call gets the runtime that the first call made, on this thread.
         unsafe {
-            let runtime = NonNull::new(qjs::JS_NewRuntime()).ok_or(EngineError)?;
+            let runtime = NonNull::new(qjs::JS_NewRuntime()).ok_or(EngineError::OutOfMemory)?;
             let shared = Box::into_raw(Box::new(Shared {
                 alive: Rc::new(Cell::new(true)),
                 ..Shared::default()
             }));
             qjs::JS_SetRuntimeOpaque(runtime.as_ptr(), shared.cast());
-            qjs::JS_SetMaxStackSize(runtime.as_ptr(), stack as u64);
+            qjs::JS_SetMaxStackSize(runtime.as_ptr(), stack);
             qjs::JS_SetHostPromiseRejectionTracker(runtime.as_ptr(), Some(track_rejection), std::ptr::null_mut());
             let Some(context) = NonNull::new(qjs::JS_NewContext(runtime.as_ptr())) else {
                 qjs::JS_FreeRuntime(runtime.as_ptr());
                 drop(Box::from_raw(shared));
-                return Err(EngineError);
+                return Err(EngineError::OutOfMemory);
             };
             Ok(Self {
                 runtime,
@@ -121,6 +156,7 @@ impl Drop for Engine {
             (*shared).alive.set(false);
             drop(Box::from_raw(shared));
         }
+        TAKEN.set(false);
     }
 }
 

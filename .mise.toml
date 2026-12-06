@@ -38,6 +38,16 @@ run = [
 description = "Test the umbrella crate kvik with only its default features"
 run = "cargo test --package kvik"
 
+[tasks.bindgen]
+description = "Generate the bindings of kvik-engine-sys from quickjs.h, with stub C headers, so one file serves each 64-bit Unix target"
+dir = "crates/kvik-engine-sys"
+run = '''
+mise exec cargo:bindgen-cli@0.72.1 -- bindgen quickjs.bind.h -o src/bindings.rs --use-core \
+  --allowlist-type 'JS.*' --allowlist-function 'js.*' --allowlist-function 'JS.*' --allowlist-function '__JS.*' \
+  --allowlist-var 'JS.*' --opaque-type FILE --blocklist-type FILE --blocklist-function JS_DumpMemoryUsage \
+  -- -xc -nostdlibinc -Ibindgen-libc -Iquickjs
+'''
+
 [tasks.bench-runtimes]
 description = "Compare kvik with Node, Bun, and Deno: start, files, processes, fetch, computation, and size (needs hyperfine 2)"
 run = [

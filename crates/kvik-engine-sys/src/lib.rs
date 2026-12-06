@@ -2,23 +2,18 @@
 //! `static inline` functions of the header, which bindgen cannot translate, written in Rust for a 64-bit target.
 //!
 //! - `quickjs/` holds the C source of QuickJS-NG, unchanged, at the commit that `quickjs/VERSION` names.
-//! - `src/bindings/` holds the output of bindgen 0.72 for `quickjs.bind.h`: one file for macOS and one for Linux.
-//! - `src/inlines.rs` holds the inline functions.
+//! - `src/bindings.rs` holds the output of `mise run bindgen` for `quickjs.bind.h`. bindgen reads the stub C headers of
+//!   `bindgen-libc/` in place of a C library, so the output is the same for each 64-bit Unix target.
+//! - `src/inlines.rs` holds the inline functions. Each one that reads a field of the union of a `JSValue` is safe: a
+//!   value of QuickJS has all 8 bytes of the union set, and each bit pattern is valid for each field.
 //!
-//! The bindings and the inline functions come from rquickjs-sys 0.15 (MIT); `NOTICE` holds its license.
+//! The inline functions and the bindgen options come from rquickjs-sys 0.15 (MIT); `NOTICE` holds its license.
 
 #![no_std]
 
-#[cfg(not(target_pointer_width = "64"))]
-compile_error!("kvik-engine-sys supports only 64-bit targets");
+#[cfg(not(all(unix, target_pointer_width = "64")))]
+compile_error!("kvik-engine-sys supports only 64-bit Unix targets");
 
-#[cfg(not(any(target_os = "macos", target_os = "linux")))]
-compile_error!("kvik-engine-sys has bindings only for macOS and Linux");
-
-#[cfg(target_os = "macos")]
-include!("bindings/macos.rs");
-
-#[cfg(target_os = "linux")]
-include!("bindings/linux.rs");
+include!("bindings.rs");
 
 include!("inlines.rs");

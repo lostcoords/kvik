@@ -14,7 +14,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kvik_engine::{
-    Args, Ctx, Engine, Function, IntoJs, Loader, Object, Persistent, Result, Source, Str, Turn, Type, Value,
+    Args, Code, Ctx, Engine, Function, IntoJs, Loader, Object, Persistent, Result, Source, Str, Turn, Type, Value,
 };
 
 const STACK: usize = 1 << 20;
@@ -132,9 +132,10 @@ where
 }
 
 /// Add the native `name` to `natives`, which gives the number `f` returns.
-fn native_id<'js, F>(ctx: Ctx<'js>, natives: &Object<'js>, name: &str, length: u16, f: F)
+fn native_id<'js, F, I>(ctx: Ctx<'js>, natives: &Object<'js>, name: &str, length: u16, f: F)
 where
-    F: for<'a, 'v> Fn(Ctx<'v>, &Args<'a, 'v>) -> Result<u64> + 'static,
+    F: for<'a, 'v> Fn(Ctx<'v>, &Args<'a, 'v>) -> Result<I> + 'static,
+    I: for<'v> IntoJs<'v>,
 {
     let function = Function::new(ctx, name, length, move |ctx, args| f(ctx, args)?.into_js(ctx));
     natives.set(name, function.unwrap()).unwrap();
@@ -200,14 +201,23 @@ impl Rig {
         });
         native_id(ctx, &natives, "setTimer", 3, |ctx, args| {
             let delay = Duration::from_millis(u64::from(args.get::<u32>(1)?));
-            Ok(ctx.set_timer(&args.get(0)?, delay, args.get(2)?))
+            let callback = args.get(0)?;
+            Ok(if args.get(2)? {
+                ctx.start_interval(&callback, delay)
+            } else {
+                ctx.start_timer(&callback, delay)
+            })
         });
         native(ctx, &natives, "clearTimer", 1, |ctx, args| {
             ctx.clear_timer(args.get(0)?);
             Ok(())
         });
         native(ctx, &natives, "timerRef", 2, |ctx, args| {
-            ctx.set_timer_ref(args.get(0)?, args.get(1)?);
+            if args.get(1)? {
+                ctx.reference_timer(args.get(0)?);
+            } else {
+                ctx.unreference_timer(args.get(0)?);
+            }
             Ok(())
         });
         native(ctx, &natives, "timerRefresh", 1, |ctx, args| {
@@ -225,9 +235,8 @@ impl Rig {
             ctx.enqueue_job(&args.get(0)?)
         });
         native(ctx, &natives, "readFile", 1, |ctx, args| {
-            let callback = Persistent::save(&args.value(0));
-            let completion =
-                ctx.completion(move |ctx, ()| Function::from_value(callback.restore(ctx)).unwrap().call(&[]).map(drop));
+            let callback: Persistent<Function<'static>> = Persistent::save(&args.get::<Function<'_>>(0)?);
+            let completion = ctx.completion(move |ctx, ()| callback.restore(ctx).call(&[]).map(drop));
             thread::spawn(move || {
                 thread::sleep(IO);
                 completion.complete(());
@@ -301,8 +310,8 @@ impl Loader for Files {
         }
     }
 
-    fn load<'js>(&self, _ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
-        Ok(Source::text(self.0[name].clone()))
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+        Code::text(ctx, self.0[name].clone(), name).map(Source::from)
     }
 }
 
@@ -397,6 +406,7 @@ fn an_unreferenced_timer_does_not_keep_the_loop_alive_and_a_referenced_one_does(
     );
     assert_eq!(alone.events(), Vec::<String>::new());
 
+    drop(alone);
     let rig = Rig::new();
     rig.run_script(
         r#"setTimeout(() => emit("short"), 5).unref();
@@ -451,7 +461,7 @@ fn the_phases_of_a_turn_run_timers_then_posts_then_tasks_then_immediates_then_cl
         Ok(())
     });
     assert!(ctx.poster().post(|ctx| ctx.eval("emit('post')", "post.js").map(drop)));
-    ctx.set_timer(&emit("timer"), Duration::from_millis(1), false);
+    ctx.start_timer(&emit("timer"), Duration::from_millis(1));
     thread::sleep(Duration::from_millis(10));
 
     assert_eq!(rig.engine.turn(), Turn::Ready);
@@ -546,6 +556,7 @@ fn a_throwing_timer_reaches_the_uncaught_hook_and_the_loop_goes_on_unless_the_ho
         "without a stop, the loop keeps running its timers, after the throw"
     );
 
+    drop(going);
     let stopped = Rig::new();
     stopped.stop_on_uncaught.set(true);
     stopped.run_script(script);
@@ -656,6 +667,7 @@ fn a_main_module_that_fails_is_an_uncaught_exception_and_not_an_unhandled_reject
     thrown.run_module(r#"emit("start"); await null; throw new Error("boom");"#);
     assert_eq!(thrown.events(), ["start", "uncaught:boom"]);
 
+    drop(thrown);
     let broken = Rig::new();
     broken.run_module(r#"import "./missing.js"; emit("never");"#);
     assert_eq!(
@@ -685,6 +697,7 @@ fn a_native_that_calls_back_into_javascript_does_not_run_a_checkpoint_under_the_
         "the checkpoint comes at the end of the script"
     );
 
+    drop(nested);
     let outermost = Rig::new();
     outermost.run_script(scenario);
     let ctx = outermost.engine.ctx();
@@ -702,10 +715,10 @@ fn a_hold_keeps_the_loop_alive_until_it_drops_or_unreferences_and_a_release_wake
     let rig = Rig::new();
     let mut hold = rig.engine.ctx().hold();
     assert_eq!(rig.engine.turn(), Turn::Wait(None));
-    hold.set_ref(false);
+    hold.unreference();
     assert_eq!(rig.wake.calls(), 1, "the last referenced hold released");
     assert_eq!(rig.engine.turn(), Turn::Done);
-    hold.set_ref(true);
+    hold.reference();
     assert_eq!(rig.engine.turn(), Turn::Wait(None));
     thread::spawn(move || drop(hold)).join().unwrap();
     assert_eq!(

@@ -18,8 +18,8 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use kvik_engine::{
-    Args, Class, Ctx, Engine, Function, Instance, Int32Array, IntoJs, JobResult, Object, Persistent, Promise,
-    PromiseState, Result, Str, Tracer, Uint8Array, Value,
+    Args, Class, Ctx, Engine, EngineError, Function, Instance, Int32Array, IntoJs, JobResult, Object, Persistent,
+    Promise, PromiseState, Result, Str, Tracer, Uint8Array, Value,
 };
 
 /// The size of the vec that the test of the lifetime of a vec gives to JavaScript.
@@ -282,8 +282,8 @@ fn a_persistent_keeps_its_object_alive_until_the_last_one_drops() {
     drop(kept.clone());
     engine.run_gc();
     assert_eq!(drops.get(), 0);
-    assert!(kept.restore(ctx).is_same(&cloned.restore(ctx)));
-    assert!(Instance::<Counted>::from_value(cloned.restore(ctx)).is_some());
+    assert!(kept.restore(ctx).as_value().is_same(cloned.restore(ctx).as_value()));
+    assert!(Instance::<Counted>::from_value(cloned.restore(ctx).into_value()).is_some());
 
     drop(kept);
     engine.run_gc();
@@ -293,13 +293,12 @@ fn a_persistent_keeps_its_object_alive_until_the_last_one_drops() {
 }
 
 #[test]
-fn a_persistent_restores_only_in_its_own_engine() {
+fn a_thread_has_one_live_engine_at_a_time() {
     let first = engine();
-    let second = engine();
-    let kept = Persistent::save(&first.ctx().eval("({})", "test.js").unwrap());
-
-    assert!(restore_panics(&kept, second.ctx()));
-    assert!(kept.restore(first.ctx()).is_object());
+    assert_eq!(Engine::new(1 << 20).unwrap_err(), EngineError::ThreadTaken);
+    std::thread::spawn(|| drop(engine())).join().unwrap();
+    drop(first);
+    drop(engine());
 }
 
 #[test]
@@ -319,9 +318,12 @@ fn a_persistent_that_outlives_its_engine_frees_nothing() {
     drop((kept, copy));
 }
 
+/// The slot of the persistent that a [`Holder`] keeps.
+type Target = Rc<RefCell<Option<Persistent<Object<'static>>>>>;
+
 /// Holds the persistent of an object, and traces it or not.
 struct Holder {
-    target: Rc<RefCell<Option<Persistent>>>,
+    target: Target,
     traced: bool,
     _counted: Counted,
 }
@@ -345,7 +347,7 @@ impl Class for Holder {
 
 /// Make a cycle: an object that holds an instance of `Holder`, which holds the object in a persistent. Forget both
 /// handles, and give the count of the drops of the holder and the persistent that the holder keeps.
-fn forget_a_cycle(engine: &Engine, traced: bool) -> (Rc<Cell<u32>>, Rc<RefCell<Option<Persistent>>>) {
+fn forget_a_cycle(engine: &Engine, traced: bool) -> (Rc<Cell<u32>>, Target) {
     let drops = Rc::new(Cell::new(0));
     let target = Rc::new(RefCell::new(None));
     let ctx = engine.ctx();
@@ -404,7 +406,7 @@ fn a_class_finalizer_drops_its_data_with_the_object() {
 
     let instance = Instance::new(ctx, Counted(Rc::clone(&drops))).unwrap();
     ctx.globals().set("counted", instance.clone()).unwrap();
-    assert!(Rc::ptr_eq(&instance.get().0, &drops));
+    assert!(Rc::ptr_eq(&instance.data().0, &drops));
     drop(instance);
     assert_eq!(drops.get(), 0);
     ctx.eval("delete globalThis.counted", "test.js").unwrap();
@@ -439,8 +441,8 @@ impl Class for Other {
 /// Add one to the counter in the first argument, and give its count.
 fn bump<'js>(ctx: Ctx<'js>, args: &Args<'_, 'js>) -> Result<Value<'js>> {
     let counter = args.get::<Instance<'js, Counter>>(0)?;
-    counter.get().0.set(counter.get().0.get() + 1);
-    counter.get().0.get().into_js(ctx)
+    counter.data().0.set(counter.data().0.get() + 1);
+    counter.data().0.get().into_js(ctx)
 }
 
 #[test]
@@ -476,20 +478,24 @@ fn a_native_takes_an_instance_and_refuses_another_class() {
 fn each_engine_registers_the_class_it_uses() {
     let drops = Rc::new(Cell::new(0));
     let first = engine();
-    let second = engine();
+    drop(Instance::new(first.ctx(), Other).unwrap());
     let in_first = Instance::new(first.ctx(), Counted(Rc::clone(&drops))).unwrap();
-    let in_second = Instance::new(second.ctx(), Counted(Rc::clone(&drops))).unwrap();
-    assert!(Instance::<Counted>::from_value(in_second.clone().into_js(second.ctx()).unwrap()).is_some());
-    drop((in_first, in_second));
-    assert_eq!(drops.get(), 2);
+    assert!(Instance::<Counted>::from_value(in_first.clone().into_value()).is_some());
+    drop(in_first);
+    drop(first);
+    assert_eq!(drops.get(), 1);
 
-    std::thread::spawn(|| {
-        let engine = engine();
-        let instance = Instance::new(engine.ctx(), Other).unwrap();
-        assert!(Instance::<Other>::from_value(instance.into_js(engine.ctx()).unwrap()).is_some());
-    })
-    .join()
-    .unwrap();
+    let second = engine();
+    let plain = Object::new(second.ctx()).unwrap().into_value();
+    assert!(
+        Instance::<Counted>::from_value(plain).is_none(),
+        "a class that the engine has not registered yet has no instance"
+    );
+    let in_second = Instance::new(second.ctx(), Counted(Rc::clone(&drops))).unwrap();
+    assert!(Instance::<Other>::from_value(in_second.clone().into_value()).is_none());
+    assert!(Instance::<Counted>::from_value(in_second.into_value()).is_some());
+    drop(second);
+    assert_eq!(drops.get(), 2);
 }
 
 #[test]

@@ -1,0 +1,1 @@
+/* quickjs.h needs nothing of math.h for bindgen. */

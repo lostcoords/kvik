@@ -2,12 +2,10 @@
 //! marks what it holds for the cycle collector.
 
 use std::any::TypeId;
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::ffi::c_void;
 use std::fmt;
-use std::marker::PhantomData;
-use std::ops::Deref;
-use std::ptr;
+use std::ptr::{self, NonNull};
 use std::rc::Rc;
 
 use kvik_engine_sys as qjs;
@@ -17,16 +15,6 @@ use crate::ctx::{Ctx, c_string};
 use crate::error::Result;
 use crate::object::Object;
 use crate::value::Value;
-
-/// The first class id of Rust types. QuickJS numbers its own classes below it, about 70 of them, and allocates no
-/// other id: a clash makes the registration of the class fail.
-const FIRST_CLASS: u32 = 128;
-
-thread_local! {
-    /// The Rust types that have a class on this thread: the class id of a type is [`FIRST_CLASS`] plus its position.
-    /// An engine runs on one thread, so ids that are the same for each runtime of the thread are enough.
-    static CLASSES: RefCell<Vec<TypeId>> = const { RefCell::new(Vec::new()) };
-}
 
 /// A Rust type that lives inside a JavaScript object, made by [`Instance::new`].
 pub trait Class: Sized + 'static {
@@ -68,31 +56,21 @@ impl fmt::Debug for Tracer {
     }
 }
 
-/// The class id of `T` on this thread, made on the first call.
-#[expect(
-    clippy::cast_possible_truncation,
-    reason = "a program has far fewer than 2^32 Rust types"
-)]
-fn id<T: Class>() -> u32 {
-    CLASSES.with_borrow_mut(|classes| {
-        let kind = TypeId::of::<T>();
-        let index = classes.iter().position(|known| *known == kind).unwrap_or_else(|| {
-            classes.push(kind);
-            classes.len() - 1
-        });
-        FIRST_CLASS + index as u32
-    })
+/// The class id of `T` in the runtime of `ctx`, or `None` before its first instance.
+fn id<T: Class>(ctx: Ctx<'_>) -> Option<u32> {
+    ctx.shared().classes.borrow().get(&TypeId::of::<T>()).copied()
 }
 
-/// The class id of `T`, with the class registered in the runtime of `ctx`.
+/// The class id of `T` in the runtime of `ctx`, with the class registered at the first call.
 fn registered<T: Class>(ctx: Ctx<'_>) -> Result<u32> {
-    let id = id::<T>();
-    // SAFETY: a context has a runtime.
-    let runtime = unsafe { qjs::JS_GetRuntime(ctx.as_ptr()) };
-    // SAFETY: the runtime is alive.
-    if unsafe { qjs::JS_IsRegisteredClass(runtime, id) } {
+    if let Some(id) = id::<T>(ctx) {
         return Ok(id);
     }
+    // SAFETY: a context has a runtime.
+    let runtime = unsafe { qjs::JS_GetRuntime(ctx.as_ptr()) };
+    let mut id = 0;
+    // SAFETY: the runtime is alive, and gives a new id for the zero that it reads.
+    unsafe { qjs::JS_NewClassID(runtime, &raw mut id) };
     let name = c_string(T::NAME);
     let definition = qjs::JSClassDef {
         class_name: name.as_ptr(),
@@ -109,6 +87,7 @@ fn registered<T: Class>(ctx: Ctx<'_>) -> Result<u32> {
     // SAFETY: the context takes the reference of the prototype, a plain object: an instance gets `Object.prototype`
     // through it, so `String(instance)` works.
     unsafe { qjs::JS_SetClassProto(ctx.as_ptr(), id, prototype.into_value().into_raw()) };
+    ctx.shared().classes.borrow_mut().insert(TypeId::of::<T>(), id);
     Ok(id)
 }
 
@@ -130,7 +109,8 @@ unsafe extern "C" fn mark<T: Class>(runtime: *mut qjs::JSRuntime, value: qjs::JS
 /// An object that holds a [`Class`] value of type `T`: a handle with one reference to the object.
 pub struct Instance<'js, T: Class> {
     object: Object<'js>,
-    _data: PhantomData<T>,
+    /// The data in the object, which lives while the object does.
+    data: NonNull<T>,
 }
 
 impl<'js, T: Class> Instance<'js, T> {
@@ -143,29 +123,31 @@ impl<'js, T: Class> Instance<'js, T> {
         let id = registered::<T>(ctx)?;
         // SAFETY: the class is registered, and QuickJS gives a new object or the exception marker.
         let object = unsafe { ctx.check(qjs::JS_NewObjectClass(ctx.as_ptr(), id))? };
+        let data = NonNull::from(Box::leak(Box::new(data)));
         // SAFETY: the object is an object, and the finalizer drops the box. Nothing runs JavaScript before the call.
-        unsafe { qjs::JS_SetOpaque(object.as_raw(), Box::into_raw(Box::new(data)).cast::<c_void>()) };
+        unsafe { qjs::JS_SetOpaque(object.as_raw(), data.as_ptr().cast::<c_void>()) };
         Ok(Self {
             object: Object::from_value_unchecked(object),
-            _data: PhantomData,
+            data,
         })
     }
 
     /// The instance of `value`, or `None` when `value` is no object made by [`Instance::new`] with a `T`.
     pub fn from_value(value: Value<'js>) -> Option<Self> {
+        let id = id::<T>(value.ctx())?;
         // SAFETY: the call reads only the class of the value, and gives null for another class.
-        let data = unsafe { qjs::JS_GetOpaque(value.as_raw(), id::<T>()) };
-        (!data.is_null()).then(|| Self {
+        let data = NonNull::new(unsafe { qjs::JS_GetOpaque(value.as_raw(), id) })?;
+        Some(Self {
             object: Object::from_value_unchecked(value),
-            _data: PhantomData,
+            data: data.cast(),
         })
     }
 
     /// The data. Change it through a `Cell` or a `RefCell` of `T`.
-    pub fn get(&self) -> &T {
-        // SAFETY: the opaque pointer of an object of this class is a leaked `Box<T>`, which stays valid while the
-        // object lives, and the instance holds a reference to the object.
-        unsafe { &*qjs::JS_GetOpaque(self.object.as_raw(), id::<T>()).cast::<T>() }
+    pub fn data(&self) -> &T {
+        // SAFETY: the data is a leaked `Box<T>`, which the finalizer frees, and the instance holds a reference to the
+        // object.
+        unsafe { self.data.as_ref() }
     }
 }
 
@@ -173,16 +155,35 @@ impl<T: Class> Clone for Instance<'_, T> {
     fn clone(&self) -> Self {
         Self {
             object: self.object.clone(),
-            _data: PhantomData,
+            data: self.data,
         }
     }
 }
 
-impl<'js, T: Class> Deref for Instance<'js, T> {
-    type Target = Object<'js>;
+impl<'js, T: Class> Instance<'js, T> {
+    /// The handle of the context of the object.
+    pub fn ctx(&self) -> Ctx<'js> {
+        self.object.ctx()
+    }
 
-    fn deref(&self) -> &Object<'js> {
+    /// The object, for its properties.
+    pub fn as_object(&self) -> &Object<'js> {
         &self.object
+    }
+
+    /// The value of the object, which takes its reference.
+    pub fn into_value(self) -> Value<'js> {
+        self.object.into_value()
+    }
+}
+
+impl<'js, T: Class> crate::persistent::Persist<'js> for Instance<'js, T> {
+    type Kind = Object<'static>;
+}
+
+impl<'js, T: Class> AsRef<Value<'js>> for Instance<'js, T> {
+    fn as_ref(&self) -> &Value<'js> {
+        self.object.as_value()
     }
 }
 

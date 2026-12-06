@@ -68,7 +68,7 @@ impl<'js> Ctx<'js> {
     ///
     /// Returns [`Thrown`] when the engine is out of memory.
     pub fn enqueue_job(self, callback: &Function<'js>) -> Result<()> {
-        let mut argument = [callback.as_raw()];
+        let mut argument = [callback.as_value().as_raw()];
         // SAFETY: QuickJS adds a reference to the argument for the job.
         let status = unsafe { qjs::JS_EnqueueJob(self.as_ptr(), Some(call_job), 1, argument.as_mut_ptr()) };
         if status < 0 { Err(Thrown) } else { Ok(()) }
