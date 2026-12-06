@@ -297,7 +297,7 @@ declare module "kvik:tui" {
   }
 
   /**
-   * A list of items, one row each, that scrolls so its selected item shows. Rust reads only the items that show, so a
+   * A list of items, one row each, that scrolls so its selected item shows. The draw reads only the items that show, so a
    * list of 100,000 items costs what its shown rows cost. Without a `height`, it takes one row for each item.
    */
   export interface ListElement extends ListOptions {

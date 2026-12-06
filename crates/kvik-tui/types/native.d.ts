@@ -11,8 +11,9 @@ declare module "kvik:internal/tui/native" {
   export function termRequestFrame(delay: number): void;
 
   /**
-   * Lay out the element tree `tree` in the rect from (`column`, `row`) of `width` × `height` cells, and draw it. Gives
-   * the draw function and the rect of each paint element, in the order of the tree.
+   * Lay out the element tree `tree` in the rect from (`column`, `row`) of `width` × `height` cells, and draw it. Calls
+   * `paint` with each `paint`, `list`, `input`, and `textarea` element and its rect, in the order of the tree, so a later
+   * layer covers it.
    */
   export function termDrawTree(
     tree: object,
@@ -20,13 +21,18 @@ declare module "kvik:internal/tui/native" {
     row: number,
     width: number,
     height: number,
-  ): {
-    draw: (canvas: import("kvik:tui").Canvas) => void;
-    column: number;
-    row: number;
-    width: number;
-    height: number;
-  }[];
+    paint: (
+      element:
+        | import("kvik:tui").PaintElement
+        | import("kvik:tui").ListElement
+        | import("kvik:tui").InputElement
+        | import("kvik:tui").TextareaElement,
+      column: number,
+      row: number,
+      width: number,
+      height: number,
+    ) => void,
+  ): void;
 
   /**
    * Open the terminal of the process for an automatic terminal, on a blocking thread, so the probe does not stop the

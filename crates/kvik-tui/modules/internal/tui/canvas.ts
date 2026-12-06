@@ -2,7 +2,17 @@
 
 import { ImageBitmap } from "kvik:internal/tui/image";
 import { termDrawTree, termFill, termImage, termText } from "kvik:internal/tui/native";
-import type { Canvas, CanvasStyle, Element, Rect } from "kvik:tui";
+import { drawInput, drawList } from "kvik:internal/tui/widgets";
+import type {
+  Canvas,
+  CanvasStyle,
+  Element,
+  InputElement,
+  ListElement,
+  PaintElement,
+  Rect,
+  TextareaElement,
+} from "kvik:tui";
 
 /** The canvas of the screen rect `rect`, clipped to `clip`, both in absolute cells. */
 export function createCanvas(rect: Rect, clip: Rect): Canvas {
@@ -37,13 +47,24 @@ export function createCanvas(rect: Rect, clip: Rect): Canvas {
     },
     render(tree: Element): void {
       const shown = intersect(clip, rect);
-      const canvases = termDrawTree(tree, shown.column, shown.row, shown.width, shown.height);
-      for (const entry of canvases) {
-        const part = { column: entry.column, row: entry.row, width: entry.width, height: entry.height };
-        entry.draw(createCanvas(part, part));
-      }
+      termDrawTree(tree, shown.column, shown.row, shown.width, shown.height, paintElement);
     },
   };
+}
+
+/** Draw `element`, an element that draws itself, in its rect of the screen. */
+function paintElement(
+  element: PaintElement | ListElement | InputElement | TextareaElement,
+  column: number,
+  row: number,
+  width: number,
+  height: number,
+): void {
+  const rect = { column, row, width, height };
+  const canvas = createCanvas(rect, rect);
+  if (element.kind === "paint") element.draw(canvas);
+  else if (element.kind === "list") drawList(element, canvas);
+  else drawInput(element, canvas, rect);
 }
 
 /** The part of `a` inside `b`; an empty part has a width or a height of 0. */
