@@ -61,6 +61,9 @@ async fn a_failure_and_a_close_give_the_errors_of_deno() {
     "#
     .replace("FOLDER", &folder.display().to_string());
     let result = kvik_core::testing::run_module(&runtime, "kvik-net-errors", &source).await;
+    tokio::time::timeout(std::time::Duration::from_secs(5), runtime.wait_for_idle())
+        .await
+        .expect("a closed listener and closed connections keep nothing alive");
     std::fs::remove_dir_all(&folder).unwrap();
 
     assert_eq!(

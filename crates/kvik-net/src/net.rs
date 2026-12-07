@@ -9,7 +9,7 @@ use std::io;
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use kvik_core::engine::{Class, Ctx, Function, Instance, IntoJs, Object, Uint8Array};
+use kvik_core::engine::{Class, Ctx, Function, Hold, Instance, IntoJs, Object, Uint8Array};
 use kvik_core::native::{Operations, reject, spawn_result};
 use kvik_core::os::OsError;
 use rustix::io::Errno;
@@ -46,14 +46,13 @@ impl Class for Connection {
 
 /// A listener with the socket file that it created. `netUnlisten` or a free by QuickJS closes it and removes the file.
 pub(crate) struct Listener {
-    /// An accept shares the listener across its wait.
-    socket: Rc<RefCell<Option<Rc<UnixListener>>>>,
+    /// The open socket, which an accept shares across its wait, and the hold that keeps the loop alive while it is
+    /// open.
+    socket: RefCell<Option<(Rc<UnixListener>, Hold)>>,
     /// The accepts in flight. A close aborts them, so each one drops its share of the listener.
     operations: Operations,
     /// The socket file. The close of the listener removes it.
     path: PathBuf,
-    /// Keep the runtime alive while this listener exists.
-    _hold: kvik_core::engine::Hold,
 }
 
 impl Class for Listener {
@@ -164,10 +163,9 @@ fn add_listeners<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_co
             Instance::new(
                 ctx,
                 Listener {
-                    socket: Rc::new(RefCell::new(Some(Rc::new(listener)))),
+                    socket: RefCell::new(Some((Rc::new(listener), ctx.hold()))),
                     operations: Operations::default(),
                     path: path.into(),
-                    _hold: ctx.hold(),
                 },
             )
             .and_then(|value| value.into_js(ctx))
@@ -178,7 +176,7 @@ fn add_listeners<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_co
         Function::new(ctx, "netAccept", 1, |ctx, args| {
             let listener = args.get::<Instance<'_, Listener>>(0)?;
             let state = listener.data();
-            let socket = state.socket.borrow().clone();
+            let socket = state.socket.borrow().as_ref().map(|(socket, _hold)| Rc::clone(socket));
             let Some(socket) = socket else {
                 return Err(ctx.throw_error("listener is closed"));
             };
