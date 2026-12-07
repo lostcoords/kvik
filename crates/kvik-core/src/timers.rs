@@ -1,10 +1,11 @@
-//! The timer globals `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `setImmediate`, and
-//! `clearImmediate`, on the event loop. A timer callback runs as a macrotask in the timers phase, in the order of the
-//! due times, then of the sets. An immediate runs in the immediates phase of the next turn, after the completions.
+//! The timer globals `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `setImmediate`, `clearImmediate`,
+//! and `queueMicrotask`, on the event loop. A timer callback runs as a macrotask in the timers phase, in the order of
+//! the due times, then of the sets. An immediate runs in the immediates phase of the next turn, after the completions.
+//! Each callback runs in the async context of its set.
 
 use std::time::Duration;
 
-use kvik_engine::{Args, Ctx, FromJs, Function, ImmediateId, IntoJs, Object, Thrown, TimerId, Value};
+use kvik_engine::{Args, Ctx, FromJs, Function, ImmediateId, IntoJs, Object, Persistent, Thrown, TimerId, Value};
 
 /// The longest delay. A longer delay is 1 ms, as in Node.
 const LONGEST_DELAY: f64 = i32::MAX as f64;
@@ -88,14 +89,49 @@ pub(crate) fn install(ctx: Ctx<'_>) -> Result<(), Thrown> {
         }
         Ok(ctx.undefined())
     })?;
-    globals.set("clearImmediate", clear_immediate)
+    globals.set("clearImmediate", clear_immediate)?;
+    globals.set(
+        "queueMicrotask",
+        Function::new(ctx, "queueMicrotask", 1, queue_microtask)?,
+    )
 }
 
-/// Add `nextTick(callback, ...args)` to `object`, the export object of the general native module: `process.nextTick`.
-pub(crate) fn add_next_tick<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
+/// Add the natives of the event loop to `object`, the export object of the general native module: `nextTick(callback,
+/// ...args)` for `process.nextTick`, and `asyncContext()` and `setAsyncContext(context)` for `node:async_hooks`.
+pub(crate) fn add_loop<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     let next_tick = Function::new(ctx, "nextTick", 1, |ctx, args| {
         ctx.next_tick(&callback_of(ctx, args, 1)?);
         Ok(ctx.undefined())
     })?;
-    object.set("nextTick", next_tick)
+    object.set("nextTick", next_tick)?;
+    let async_context = Function::new(ctx, "asyncContext", 0, |ctx, _args| {
+        Ok(ctx.async_context().unwrap_or_else(|| ctx.undefined()))
+    })?;
+    object.set("asyncContext", async_context)?;
+    let set_async_context = Function::new(ctx, "setAsyncContext", 1, |ctx, args| {
+        let context = args.value(0);
+        ctx.set_async_context((!context.is_undefined()).then_some(&context));
+        Ok(ctx.undefined())
+    })?;
+    object.set("setAsyncContext", set_async_context)
+}
+
+/// `queueMicrotask(callback)`: a job that runs `callback` in the async context of now.
+fn queue_microtask<'js>(ctx: Ctx<'js>, args: &Args<'_, 'js>) -> Result<Value<'js>, Thrown> {
+    let callback: Function<'js> = args.get(0)?;
+    let Some(context) = ctx.async_context() else {
+        ctx.enqueue_job(&callback)?;
+        return Ok(ctx.undefined());
+    };
+    let (callback, context) = (Persistent::save(&callback), Persistent::save(&context));
+    let job = Function::new(ctx, "queueMicrotask", 0, move |ctx, _args| {
+        let callback = Function::from_js(&callback.restore(ctx))?;
+        let previous = ctx.async_context();
+        ctx.set_async_context(Some(&context.restore(ctx)));
+        let result = callback.call(&[]);
+        ctx.set_async_context(previous.as_ref());
+        result
+    })?;
+    ctx.enqueue_job(&job)?;
+    Ok(ctx.undefined())
 }

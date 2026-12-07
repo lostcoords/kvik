@@ -1,19 +1,25 @@
 /**
- * The async context of `node:async_hooks`: the stores of each `AsyncLocalStorage` that the running code sees. A timer,
- * an immediate, a tick, and a microtask run in the context of their set. A promise reaction and an `await` keep the
- * context of their run: QuickJS-NG has no hook around a reaction job.
+ * The async context of `node:async_hooks`: the stores of each `AsyncLocalStorage` that the running code sees. The
+ * engine keeps it: a timer, an immediate, a tick, a microtask, and the completion of a native operation run in the
+ * context of their set. A promise job runs in no context: QuickJS-NG has no hook around a reaction job, so the engine
+ * cannot tell the context of the code that awaits.
  */
+
+import { asyncContext, setAsyncContext } from "kvik:internal/native";
 
 /** The stores of one context, by storage. A frame never changes: a run makes a new one. */
 export type Frame = ReadonlyMap<object, unknown>;
 
 const EMPTY: Frame = new Map();
 
-let current: Frame = EMPTY;
-
 /** The context that the running code sees. */
 export function currentFrame(): Frame {
-  return current;
+  return (asyncContext() as Frame | undefined) ?? EMPTY;
+}
+
+/** Make `frame` the context of the running code until the callback around it ends, as `enterWith` does. */
+export function enterFrame(frame: Frame): void {
+  setAsyncContext(frame.size === 0 ? undefined : frame);
 }
 
 /**
@@ -31,30 +37,11 @@ export function runInFrame<A extends unknown[], R>(
   thisArg: unknown,
   args: A,
 ): R {
-  const previous = current;
-  current = frame;
+  const previous = asyncContext();
+  enterFrame(frame);
   try {
     return Reflect.apply(fn, thisArg, args);
   } finally {
-    current = previous;
+    setAsyncContext(previous);
   }
-}
-
-/** Make `frame` the context of the running code until the run around it ends, as `enterWith` does. */
-export function enterFrame(frame: Frame): void {
-  current = frame;
-}
-
-/**
- * `callback`, which runs in the context of now. Outside every context it stays as it is, so a timer pays nothing.
- *
- * @param callback The function of a timer, an immediate, a tick, or a microtask.
- * @returns The function to schedule.
- */
-export function bound<A extends unknown[]>(callback: (...args: A) => void): (...args: A) => void {
-  const frame = current;
-  if (frame === EMPTY || typeof callback !== "function") return callback;
-  return function (this: unknown, ...args: A) {
-    runInFrame(frame, callback, this, args);
-  };
 }

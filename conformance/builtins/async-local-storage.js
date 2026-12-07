@@ -1,5 +1,7 @@
-// AsyncLocalStorage follows its run, AsyncResource.bind, and the callbacks of timers, immediates, and microtasks.
+// AsyncLocalStorage follows its run, AsyncResource.bind, and the callbacks of timers, immediates, microtasks, and
+// node:fs.
 import { AsyncLocalStorage, AsyncResource } from "node:async_hooks";
+import { readFile } from "node:fs";
 
 const seen = [];
 const storage = new AsyncLocalStorage({ name: "s", defaultValue: "default" });
@@ -32,5 +34,17 @@ await new Promise((resolve) => {
     setTimeout(resolve, 5);
   });
 });
+await new Promise((resolve) => {
+  setTimeout(() => storage.enterWith("entered"), 1);
+  setTimeout(() => {
+    seen.push(["after a callback that entered", storage.getStore()]);
+    resolve();
+  }, 5);
+});
+seen.push(
+  await new Promise((resolve) =>
+    storage.run(9, () => readFile(import.meta.filename, () => resolve(["readFile callback", storage.getStore()]))),
+  ),
+);
 seen.push(["lengths", AsyncLocalStorage.length, AsyncResource.length]);
 console.log(JSON.stringify(seen));

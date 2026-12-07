@@ -1,11 +1,26 @@
 /**
- * The code of `node:async_hooks`: `AsyncLocalStorage` and `AsyncResource`. Its declaration is
- * `types/async_hooks.d.ts`. The first import wraps `setTimeout`, `setInterval`, `setImmediate`, and `queueMicrotask`,
- * so their callbacks run in the context of their set.
+ * The code of `node:async_hooks`: `AsyncLocalStorage` and `AsyncResource`, on the async context that the engine keeps.
+ * Its declaration is `types/async_hooks.d.ts`.
  */
 
-import { bound, currentFrame, enterFrame, type Frame, runInFrame } from "kvik:internal/node/context";
+import { currentFrame, enterFrame, type Frame, runInFrame } from "kvik:internal/node/context";
 import { invalidArgType } from "kvik:internal/node/errors";
+
+/**
+ * `fn`, which runs in `frame` with `thisArg`, or with its own `this` without one. It keeps the `length` of `fn`.
+ *
+ * @param frame The context of each call.
+ * @param fn The function.
+ * @param thisArg The `this` of each call.
+ * @returns The bound function.
+ */
+function boundIn<F extends (...args: never[]) => unknown>(frame: Frame, fn: F, thisArg?: unknown): F {
+  if (typeof fn !== "function") throw invalidArgType("fn", "of type function", fn);
+  const bound = function (this: unknown, ...args: never[]) {
+    return runInFrame(frame, fn, thisArg === undefined ? this : thisArg, args);
+  };
+  return Object.defineProperty(bound, "length", { value: fn.length }) as unknown as F;
+}
 
 /** The frame of `frame` with `store` for `storage`. */
 function withStore(frame: Frame, storage: object, store: unknown): Frame {
@@ -50,10 +65,7 @@ export class AsyncLocalStorage<T> {
 
   /** `fn`, which runs in the context of now. */
   static bind<F extends (...args: never[]) => unknown>(fn: F): F {
-    const frame = currentFrame();
-    return function (this: unknown, ...args: never[]) {
-      return runInFrame(frame, fn, this, args);
-    } as F;
+    return boundIn(currentFrame(), fn);
   }
 
   /** A function that calls its first argument in the context of now. */
@@ -78,10 +90,7 @@ export class AsyncResource {
   }
 
   bind<F extends (...args: never[]) => unknown>(fn: F, thisArg?: unknown): F {
-    const frame = this.#frame;
-    return function (this: unknown, ...args: never[]) {
-      return runInFrame(frame, fn, thisArg === undefined ? this : thisArg, args);
-    } as F;
+    return boundIn(this.#frame, fn, thisArg);
   }
 
   asyncId(): number {
@@ -99,16 +108,6 @@ export class AsyncResource {
   static bind<F extends (...args: never[]) => unknown>(fn: F, type?: string, thisArg?: unknown): F {
     return new AsyncResource(type ?? "bound-anonymous-fn").bind(fn, thisArg);
   }
-}
-
-const timers = globalThis as unknown as Record<string, (callback: never, ...rest: unknown[]) => unknown>;
-for (const name of ["setTimeout", "setInterval", "setImmediate", "queueMicrotask"]) {
-  const schedule = timers[name] as (callback: unknown, ...rest: unknown[]) => unknown;
-  const wrapped = {
-    [name]: (callback: (...args: unknown[]) => void, ...rest: unknown[]) => schedule(bound(callback), ...rest),
-  }[name];
-  Object.defineProperty(wrapped, "length", { value: schedule.length });
-  timers[name] = wrapped as (callback: never, ...rest: unknown[]) => unknown;
 }
 
 export default { AsyncLocalStorage, AsyncResource };

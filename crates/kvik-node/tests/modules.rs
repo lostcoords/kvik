@@ -121,14 +121,21 @@ async fn the_stack_of_an_error_of_node_starts_in_the_public_function() {
 }
 
 #[tokio::test(flavor = "local")]
-async fn async_local_storage_follows_its_run_its_bound_functions_and_the_timers_as_in_node() {
-    let source = include_str!("../../../conformance/builtins/async-local-storage.js").replace(
-        "console.log(JSON.stringify(seen));",
-        "globalThis.result = JSON.stringify(seen);",
-    );
+async fn after_an_await_the_store_is_the_default_and_never_the_store_of_another_run() {
+    let result = run(
+        "kvik-node-async-hooks-await",
+        r#"
+        import { AsyncLocalStorage } from "node:async_hooks";
+        const storage = new AsyncLocalStorage({ defaultValue: "default" });
+        const settle = storage.run("settler", () => new Promise((resolve) => setTimeout(resolve, 1)));
+        const awaited = storage.run("awaiter", async () => {
+          await settle;
+          return storage.getStore();
+        });
+        globalThis.result = JSON.stringify([await awaited, storage.getStore()]);
+        "#,
+    )
+    .await;
 
-    let result = run("kvik-node-async-hooks", &source).await;
-
-    let node = r#"[["s","","default",null],[1,"a","b"],[1,2,null],[3,4,"default"],["enterWith",6],["after","default"],["threw","default"],["microtask",8],["immediate",8],["timeout",8],["lengths",0,1]]"#;
-    assert_eq!(result, node);
+    assert_eq!(result, r#"["default","default"]"#);
 }

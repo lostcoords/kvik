@@ -1,7 +1,8 @@
 /**
  * `AsyncLocalStorage` and `AsyncResource` of Node. A store follows its run, and the callbacks of `setTimeout`,
- * `setInterval`, `setImmediate`, and `queueMicrotask` set in it. A promise reaction and an `await` keep the store of the
- * code that runs them, not of the code that set them: bind such a callback with `AsyncResource.bind`.
+ * `setInterval`, `setImmediate`, `queueMicrotask`, and the callback form of `node:fs` set in it. Unlike Node, a promise
+ * reaction and the code after an `await` see no store: bind such code with `AsyncResource.bind` or
+ * `AsyncLocalStorage.snapshot`.
  */
 declare module "node:async_hooks" {
   /** A store that follows the calls in a run. */

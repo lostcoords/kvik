@@ -133,3 +133,17 @@ async fn the_calls_on_a_file_handle_run_in_order_and_close_waits_for_them() {
     let result = kvik_core::testing::run_module(&runtime, "kvik-fs-handle-order", &source).await;
     assert_eq!(result, "abc EBADF -1");
 }
+
+#[tokio::test(flavor = "local")]
+async fn async_local_storage_follows_its_run_its_bound_functions_the_timers_and_the_fs_callbacks_as_in_node() {
+    let source = include_str!("../../../conformance/builtins/async-local-storage.js").replace(
+        "console.log(JSON.stringify(seen));",
+        "globalThis.result = JSON.stringify(seen);",
+    );
+
+    let runtime = common::runtime("kvik-fs-async-hooks").await;
+    let result = kvik_core::testing::run_module(&runtime, "kvik-fs-async-hooks", &source).await;
+
+    let node = r#"[["s","","default",null],[1,"a","b"],[1,2,null],[3,4,"default"],["enterWith",6],["after","default"],["threw","default"],["microtask",8],["immediate",8],["timeout",8],["after a callback that entered","default"],["readFile callback",9],["lengths",0,1]]"#;
+    assert_eq!(result, node);
+}

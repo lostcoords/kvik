@@ -4,4 +4,10 @@ declare module "kvik:internal/native" {
 
   /** Call `callback` with `args` before the next promise jobs, as `process.nextTick`. */
   export function nextTick<A extends unknown[]>(callback: (...args: A) => void, ...args: A): void;
+
+  /** The async context of the running code, which each timer, immediate, tick, and completion takes at its set. */
+  export function asyncContext(): unknown;
+
+  /** Make `context` the async context of the running code, until the callback around it ends. */
+  export function setAsyncContext(context: unknown): void;
 }

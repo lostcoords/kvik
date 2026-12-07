@@ -52,6 +52,7 @@ import {
 } from "kvik:internal/fs/core";
 import { cpSync } from "kvik:internal/fs/cp";
 import * as native from "kvik:internal/fs/native";
+import { currentFrame, runInFrame } from "kvik:internal/node/context";
 import { invalidArgType } from "kvik:internal/node/errors";
 import type { Buffer, BufferEncoding } from "node:buffer";
 import promises from "node:fs/promises";
@@ -327,9 +328,10 @@ function callbackOf<A extends unknown[], T>(
     if (typeof callback !== "function") {
       throw invalidArgType("cb", "of type function", args.length > 0 ? callback : undefined);
     }
+    const frame = currentFrame();
     operation(...(args as unknown as A)).then(
-      (value) => callback(null, ...spread(value)),
-      (error: Error) => callback(error),
+      (value) => runInFrame(frame, callback, undefined, [null, ...spread(value)]),
+      (error: Error) => runInFrame(frame, callback, undefined, [error]),
     );
   };
   return Object.defineProperty(callbackForm, "name", { value: name });

@@ -51,6 +51,10 @@ type Finish = Box<dyn for<'v> FnOnce(Ctx<'v>, Box<dyn Any + Send>) -> Result<()>
 /// The end of a completion that the inbox keeps: its id, and its value, or `None` when it dropped.
 type End = (u64, Option<Box<dyn Any + Send>>);
 
+/// A completion that waits: its closure, the hold that keeps the loop alive for it, and the async context of the start
+/// of its work.
+type Waiting = (Finish, Hold, Option<Persistent>);
+
 /// The host's wake, which any thread calls.
 type Waker = Arc<dyn Fn() + Send + Sync>;
 
@@ -109,8 +113,8 @@ impl Inbox {
 #[derive(Default)]
 struct Queue {
     inbox: Arc<Inbox>,
-    /// The closures of the completions that wait, by id, each with the hold that keeps the loop alive for it.
-    pending: RefCell<HashMap<u64, (Finish, Hold)>>,
+    /// The completions that wait, by id.
+    pending: RefCell<HashMap<u64, Waiting>>,
     next_id: Cell<u64>,
     /// How many holds are referenced.
     holds: Cell<usize>,
@@ -233,6 +237,8 @@ id_number!(TimerId, ImmediateId);
 /// A timer that waits or runs.
 struct Timer {
     callback: Persistent,
+    /// The async context of the set, which each run of the callback sees.
+    context: Option<Persistent>,
     delay: Duration,
     repeat: bool,
     /// The last arming of the timer, which orders timers of one deadline as Node does: by the time of their arming.
@@ -265,11 +271,12 @@ impl Timers {
         (self.clock.0)()
     }
 
-    fn insert(&mut self, callback: Persistent, delay: Duration, repeat: bool) -> u64 {
+    fn insert(&mut self, callback: Persistent, context: Option<Persistent>, delay: Duration, repeat: bool) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
         let timer = Timer {
             callback,
+            context,
             delay,
             repeat,
             seq: 0,
@@ -327,7 +334,8 @@ impl Timers {
 #[derive(Default)]
 struct Immediates {
     next: u64,
-    queue: BTreeMap<u64, Persistent>,
+    /// Each callback with the async context of its set.
+    queue: BTreeMap<u64, (Persistent, Option<Persistent>)>,
 }
 
 /// A promise that was rejected with no handler, and has none yet.
@@ -342,7 +350,10 @@ pub(crate) struct EventLoop {
     queue: Rc<Queue>,
     /// How many entries into JavaScript are open. Only the exit of the last one runs a checkpoint.
     depth: Cell<u32>,
-    ticks: RefCell<VecDeque<Persistent>>,
+    /// The ticks, each with the async context of its queue.
+    ticks: RefCell<VecDeque<(Persistent, Option<Persistent>)>>,
+    /// The async context of the running code: see [`Ctx::async_context`].
+    context: RefCell<Option<Persistent>>,
     uncaught: RefCell<Option<Rc<UncaughtFn>>>,
     unhandled: RefCell<Option<Rc<UnhandledFn>>>,
     timers: RefCell<Timers>,
@@ -384,6 +395,7 @@ impl EventLoop {
             self.immediates.take(),
             self.rejections.take(),
             self.ticks.take(),
+            self.context.take(),
         );
         drop(kept);
     }
@@ -414,12 +426,12 @@ fn checkpoint(ctx: Ctx<'_>) {
     loop {
         loop {
             let tick = state.ticks.borrow_mut().pop_front();
-            let Some(tick) = tick else {
+            let Some((tick, context)) = tick else {
                 break;
             };
             let function = Function::from_value_unchecked(tick.restore(ctx));
             drop(tick);
-            if function.call(&[]).is_err() {
+            if in_context(ctx, context, || function.call(&[])).is_err() {
                 report_uncaught(ctx, ctx.catch());
             }
         }
@@ -465,12 +477,26 @@ fn report_uncaught<'v>(ctx: Ctx<'v>, error: Value<'v>) {
 
 /// Run `f`, a callback of the loop, as a macrotask: its throw goes to the hook of [`Engine::set_uncaught`] before the
 /// checkpoint, as Node reports an uncaught exception.
-fn callback(ctx: Ctx<'_>, f: impl FnOnce() -> Result<()>) {
+fn callback(ctx: Ctx<'_>, context: Option<Persistent>, f: impl FnOnce() -> Result<()>) {
     ctx.macrotask(|| {
-        if f().is_err() {
+        if in_context(ctx, context, f).is_err() {
             report_uncaught(ctx, ctx.catch());
         }
     });
+}
+
+/// The async context of now, for a callback that is set now.
+fn captured(ctx: Ctx<'_>) -> Option<Persistent> {
+    state(ctx).context.borrow().clone()
+}
+
+/// Run `f` in the async context `context`, and come back to the context before it.
+fn in_context<R>(ctx: Ctx<'_>, context: Option<Persistent>, f: impl FnOnce() -> R) -> R {
+    let state = state(ctx);
+    let previous = state.context.replace(context);
+    let result = f();
+    drop(state.context.replace(previous));
+    result
 }
 
 /// Run each timer that is due.
@@ -482,16 +508,16 @@ fn run_timers(ctx: Ctx<'_>) {
         timers.take_due(now)
     };
     for id in due {
-        let function = state
+        let timer = state
             .timers
             .borrow()
             .entries
             .get(&id)
-            .map(|timer| timer.callback.restore(ctx));
-        let Some(function) = function else {
+            .map(|timer| (timer.callback.restore(ctx), timer.context.clone()));
+        let Some((function, context)) = timer else {
             continue;
         };
-        callback(ctx, || {
+        callback(ctx, context, || {
             let result = Function::from_value_unchecked(function).call(&[]).map(drop);
             let finished = state.timers.borrow_mut().finish(id);
             drop(finished);
@@ -505,11 +531,11 @@ fn run_completions(ctx: Ctx<'_>) {
     let queue = &state(ctx).queue;
     for (id, value) in queue.inbox.take() {
         let entry = queue.pending.borrow_mut().remove(&id);
-        let Some((finish, hold)) = entry else {
+        let Some((finish, hold, context)) = entry else {
             continue;
         };
         if let Some(value) = value {
-            callback(ctx, || finish(ctx, value));
+            callback(ctx, context, || finish(ctx, value));
         } else {
             drop(finish);
         }
@@ -532,9 +558,10 @@ fn run_immediates(ctx: Ctx<'_>) {
             }
             entry.remove()
         };
+        let (kept, context) = kept;
         let function = Function::from_value_unchecked(kept.restore(ctx));
         drop(kept);
-        callback(ctx, || function.call(&[]).map(drop));
+        callback(ctx, context, || function.call(&[]).map(drop));
     }
 }
 
@@ -616,7 +643,10 @@ impl<'js> Ctx<'js> {
             Ok(value) => finish(ctx, *value),
             Err(_) => unreachable!("a completion sends the value of its type"),
         });
-        queue.pending.borrow_mut().insert(id, (finish, self.hold()));
+        queue
+            .pending
+            .borrow_mut()
+            .insert(id, (finish, self.hold(), captured(self)));
         Completion {
             id,
             inbox: Some(Arc::clone(&queue.inbox)),
@@ -626,7 +656,25 @@ impl<'js> Ctx<'js> {
 
     /// Call `callback` with no argument in the next checkpoint, before the jobs, as `process.nextTick` does.
     pub fn next_tick(self, callback: &Function<'js>) {
-        state(self).ticks.borrow_mut().push_back(Persistent::save(callback));
+        let tick = (Persistent::save(callback), captured(self));
+        state(self).ticks.borrow_mut().push_back(tick);
+    }
+
+    /// The async context of the running code, which `node:async_hooks` keeps. A timer, an immediate, a tick, and a
+    /// completion take the context of their set, and their callback runs in it. A job runs in no context: the engine
+    /// cannot tell the context of the code that awaits.
+    pub fn async_context(self) -> Option<Value<'js>> {
+        state(self)
+            .context
+            .borrow()
+            .as_ref()
+            .map(|context| context.restore(self))
+    }
+
+    /// Make `context` the async context of the running code, until the callback around it ends.
+    pub fn set_async_context(self, context: Option<&Value<'js>>) {
+        let replaced = state(self).context.replace(context.map(Persistent::save));
+        drop(replaced);
     }
 
     /// Run `f`, a call of JavaScript from the host, as a macrotask, and give its result: the exit runs the checkpoint
@@ -651,7 +699,7 @@ impl<'js> Ctx<'js> {
     /// Call it from the host, outside JavaScript, so the checkpoint runs before it returns.
     pub fn run_main(self, name: &str) {
         let name = name.to_owned();
-        callback(self, || {
+        callback(self, None, || {
             let start = Function::new(self, "runMain", 0, move |ctx, _args| {
                 let promise = ctx.import_main(&name)?;
                 let promise = crate::Promise::from_value(promise)
@@ -675,7 +723,7 @@ impl<'js> Ctx<'js> {
             state(self)
                 .timers
                 .borrow_mut()
-                .insert(Persistent::save(callback), delay, false),
+                .insert(Persistent::save(callback), captured(self), delay, false),
         )
     }
 
@@ -685,7 +733,7 @@ impl<'js> Ctx<'js> {
             state(self)
                 .timers
                 .borrow_mut()
-                .insert(Persistent::save(callback), delay, true),
+                .insert(Persistent::save(callback), captured(self), delay, true),
         )
     }
 
@@ -698,7 +746,7 @@ impl<'js> Ctx<'js> {
     /// Call `callback` with no argument as a macrotask in the immediates phase of the next turn that has not
     /// begun, after the completions.
     pub fn set_immediate(self, callback: &Function<'js>) -> ImmediateId {
-        let callback = Persistent::save(callback);
+        let callback = (Persistent::save(callback), captured(self));
         let mut immediates = state(self).immediates.borrow_mut();
         let id = immediates.next;
         immediates.next += 1;
