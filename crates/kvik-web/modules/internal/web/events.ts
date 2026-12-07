@@ -323,7 +323,10 @@ export class AbortSignal extends EventTarget {
       throw new TypeError("the timeout is not a whole number in 0..2^53-1");
     }
     const signal = newSignal();
-    setTimeout(() => signalAbort(signal, domException("the signal timed out", "TimeoutError")), milliseconds);
+    setTimeout(
+      () => signalAbort(signal, domException("The operation was aborted due to timeout", "TimeoutError")),
+      milliseconds,
+    );
     return signal;
   }
 
