@@ -384,17 +384,15 @@ fn modify_other_keys<'a>(mut fields: impl Iterator<Item = &'a [u8]>, n: usize) -
     Step::Event(Event::Key(key), n)
 }
 
-/// `CSI code[:shifted[:base]] ; modifiers[:event] u`, the kitty keyboard protocol. The terminal asks for no text field.
+/// `CSI code[:shifted[:base]] ; modifiers[:event] u`, the kitty keyboard protocol: the alternate keys are skipped. The
+/// terminal asks for no text field.
 fn kitty_key(params: &[u8], n: usize) -> Step {
     let mut fields = fields(params);
-    let mut codes = fields.next().unwrap_or_default().split(|&byte| byte == b':');
-    let Some(Some(code)) = codes.next().and_then(number).map(kitty_code) else {
+    let code = fields.next().unwrap_or_default().split(|&byte| byte == b':').next();
+    let Some(Some(code)) = code.and_then(number).map(kitty_code) else {
         return Step::Skip(n);
     };
-    let mut key = Key::new(code);
-    key.shifted = codes.next().and_then(number).and_then(char::from_u32);
-    key.base_layout = codes.next().and_then(number).and_then(char::from_u32);
-    match finish_key(key, fields, n) {
+    match finish_key(Key::new(code), fields, n) {
         Step::Event(Event::Key(mut key), n) => {
             typed_text(&mut key);
             Step::Event(Event::Key(key), n)
@@ -426,11 +424,7 @@ fn typed_text(key: &mut Key) {
     }
     match key.modifiers.without(locks) {
         Modifiers::NONE => key.text.push(character),
-        Modifiers::SHIFT => {
-            let upper = character.to_ascii_uppercase();
-            key.text.push(upper);
-            key.shifted.get_or_insert(upper);
-        }
+        Modifiers::SHIFT => key.text.push(character.to_ascii_uppercase()),
         _ => {}
     }
 }

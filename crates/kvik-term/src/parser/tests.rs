@@ -250,11 +250,9 @@ fn invalid_utf8_reads_as_no_key() {
 }
 
 #[test]
-fn kitty_keys_keep_their_alternate_keys() {
+fn kitty_keys_skip_their_alternate_keys() {
     let mut expected = Key::new(Code::Char('й'));
     expected.modifiers = Modifiers::CTRL;
-    expected.shifted = Some('Й');
-    expected.base_layout = Some('q');
     assert_eq!(parse_all("\x1b[1081:1049:113;5u".as_bytes()), [Event::Key(expected)]);
 }
 
@@ -263,13 +261,11 @@ fn shift_alone_types_the_shifted_character() {
     let mut space = Key::new(Code::Char(' '));
     space.modifiers = Modifiers::SHIFT;
     space.text = " ".to_owned();
-    space.shifted = Some(' ');
     assert_eq!(parse_all(b"\x1b[32;2u"), [Event::Key(space)]);
 
     let mut letter = Key::new(Code::Char('a'));
     letter.modifiers = Modifiers::SHIFT | Modifiers::CAPS_LOCK;
     letter.text = "A".to_owned();
-    letter.shifted = Some('A');
     assert_eq!(parse_all(b"\x1b[97;66u"), [Event::Key(letter)]);
 }
 

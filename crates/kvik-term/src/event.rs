@@ -46,10 +46,6 @@ pub struct Key {
     pub modifiers: Modifiers,
     /// The text that the key types. It is empty for a key that types nothing, such as ctrl+a or an arrow.
     pub text: String,
-    /// The key with shift on the current layout, from a kitty terminal.
-    pub shifted: Option<char>,
-    /// The key at the same place on a US layout, from a kitty terminal.
-    pub base_layout: Option<char>,
 }
 
 impl Key {
@@ -59,8 +55,6 @@ impl Key {
             code,
             modifiers: Modifiers::NONE,
             text: String::new(),
-            shifted: None,
-            base_layout: None,
         }
     }
 }
