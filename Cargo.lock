@@ -712,6 +712,7 @@ version = "0.1.0-dev"
 dependencies = [
  "kvik-build",
  "kvik-core",
+ "kvik-node",
  "kvik-web",
  "rustix",
  "tokio",
