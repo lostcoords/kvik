@@ -11,8 +11,7 @@ publish = false
 [dependencies]
 kvik-core.workspace = true
 rustix = { workspace = true, features = ["net"] }
-tokio = { workspace = true, features = ["macros", "net", "rt"] }
-tokio-util.workspace = true
+tokio = { workspace = true, features = ["net"] }
 
 [dev-dependencies]
 kvik-core = { workspace = true, features = ["testing"] }

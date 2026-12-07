@@ -1,6 +1,5 @@
 //! A loopback HTTP server for tests. Each [`Answer`] answers one request. One connection can carry several
 //! requests, so a test sees whether the client reuses a connection.
-#![expect(clippy::unwrap_used, reason = "a fixture fails its test by panicking")]
 
 use std::fmt::Write as _;
 use std::time::Duration;
@@ -11,7 +10,7 @@ use tokio::task::JoinHandle;
 
 /// The answer of the loopback server to one request.
 #[derive(Debug, Default)]
-pub struct Answer {
+pub(crate) struct Answer {
     /// The status of the answer.
     pub status: u16,
     /// The body of the answer, in chunked transfer encoding.
@@ -30,7 +29,7 @@ pub struct Answer {
 
 /// What the server read of the request.
 #[derive(Debug, Default)]
-pub struct Seen {
+pub(crate) struct Seen {
     /// The method.
     pub method: String,
     /// The path and the query.
@@ -45,7 +44,7 @@ pub struct Seen {
 
 impl Seen {
     /// The values of the header `name` (in lowercase), in order.
-    pub fn values(&self, name: &str) -> Vec<&str> {
+    pub(crate) fn values(&self, name: &str) -> Vec<&str> {
         self.headers
             .iter()
             .filter(|(field, _)| field == name)
@@ -56,7 +55,7 @@ impl Seen {
 
 /// Bind a loopback port, and answer one request on it with `answer`. Return the port and the task, which ends with
 /// what the server read.
-pub async fn listen(answer: Answer) -> (u16, JoinHandle<Seen>) {
+pub(crate) async fn listen(answer: Answer) -> (u16, JoinHandle<Seen>) {
     let (listener, port) = bind().await;
     (
         port,
@@ -68,7 +67,7 @@ pub async fn listen(answer: Answer) -> (u16, JoinHandle<Seen>) {
 /// on. A connection carries requests until the client closes it or asks for the close, and the last answer asks for
 /// the close. Return the port and the task, which ends after the last answer with what the server read of each
 /// request.
-pub async fn serve(answers: Vec<Answer>) -> (u16, JoinHandle<Vec<Seen>>) {
+pub(crate) async fn serve(answers: Vec<Answer>) -> (u16, JoinHandle<Vec<Seen>>) {
     let (listener, port) = bind().await;
     (port, tokio::spawn(serve_all(listener, answers)))
 }

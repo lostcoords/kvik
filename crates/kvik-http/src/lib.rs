@@ -28,8 +28,8 @@ use tokio::time::Instant;
 
 pub use http;
 
-#[cfg(any(test, feature = "testing"))]
-pub mod testing;
+#[cfg(test)]
+mod testing;
 
 /// One request. The client owns the framing headers:
 /// - It sets `host`.

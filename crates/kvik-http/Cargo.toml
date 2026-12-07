@@ -8,9 +8,6 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
-[features]
-testing = ["tokio/io-util"]
-
 [dependencies]
 bytes = "1.12"
 http = "1.5"
