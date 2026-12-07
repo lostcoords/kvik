@@ -252,6 +252,7 @@ export const console = {
     const error = new Error();
     const frames = String(error.stack ?? "")
       .split("\n")
+      .filter((line) => /^\s+at /.test(line))
       .slice(1)
       .join("\n")
       .trimEnd();

@@ -167,7 +167,7 @@ impl ScriptError {
             Some(error) => Self {
                 name: text_of(ctx, &error, "name"),
                 message: text_of(ctx, &error, "message").unwrap_or_default(),
-                stack: text_of(ctx, &error, "stack").filter(|stack| !stack.trim().is_empty()),
+                stack: text_of(ctx, &error, "stack").and_then(|stack| frames_of(&stack)),
             },
             None => Self {
                 name: None,
@@ -192,6 +192,17 @@ impl fmt::Display for ScriptError {
 }
 
 impl std::error::Error for ScriptError {}
+
+/// The frames of `stack`, without the line of the name and the message before them, or `None` without a frame.
+fn frames_of(stack: &str) -> Option<String> {
+    let start = if stack.trim_start().starts_with("at ") {
+        0
+    } else {
+        stack.find("\n    at ")? + 1
+    };
+    let frames = &stack[start..];
+    (!frames.trim().is_empty()).then(|| frames.to_owned())
+}
 
 /// The text property `key` of a thrown `Error`. A getter that throws, or a value that is no string, gives no text.
 fn text_of<'js>(ctx: Ctx<'js>, error: &Object<'js>, key: &str) -> Option<String> {
@@ -227,6 +238,30 @@ pub(crate) fn error_of<'js>(ctx: Ctx<'js>, value: &Value<'js>) -> Error {
     } else {
         Error::Script(ScriptError::from_value(ctx, value))
     }
+}
+
+/// The getter of `Error.prototype.stack` that puts `Name: message` before the frames, as V8 does for Node. QuickJS-NG
+/// keeps only the frames, so the getter adds the line when a program reads the stack, and an error that nobody reads
+/// costs nothing more.
+const STACK_HEADER: &str = r#"(() => {
+  const { get, set } = Object.getOwnPropertyDescriptor(Error.prototype, "stack");
+  Object.defineProperty(Error.prototype, "stack", {
+    configurable: true,
+    get() {
+      const stack = Reflect.apply(get, this, []);
+      if (typeof stack !== "string" || (stack !== "" && !/^\s+at /.test(stack))) return stack;
+      const name = this.name === undefined ? "Error" : String(this.name);
+      const message = this.message === undefined ? "" : String(this.message);
+      const head = name === "" ? message : message === "" ? name : `${name}: ${message}`;
+      return stack === "" ? head : `${head}\n${stack}`;
+    },
+    set,
+  });
+})();"#;
+
+/// Make `Error.prototype.stack` give the line of the name and the message before the frames.
+pub(crate) fn install_stack_header(ctx: Ctx<'_>) -> Result<(), Thrown> {
+    ctx.eval(STACK_HEADER, "kvik:internal/stack").map(drop)
 }
 
 /// Add the global `reportError(error)` of the web: it reports `error` as a fault without a throw.

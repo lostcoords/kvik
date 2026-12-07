@@ -19,11 +19,13 @@ export function coded<T extends Error>(
 ): T & { code: string } {
   const error = new Class(message) as T & { code: string };
   error.code = code;
-  const lines = (error.stack ?? "").split("\n");
+  const stack = error.stack ?? "";
+  const start = stack.indexOf("\n    at ") + 1;
+  const lines = stack.slice(start).split("\n");
   const hidden = lines.findIndex((line) => !INTERNAL_FRAME.test(line));
-  if (hidden > 0) {
-    const stack = lines.slice(hidden).join("\n");
-    Object.defineProperty(error, "stack", { value: stack, writable: true, enumerable: false, configurable: true });
+  if (start > 0 && hidden > 0) {
+    const kept = `${stack.slice(0, start)}${lines.slice(hidden).join("\n")}`;
+    Object.defineProperty(error, "stack", { value: kept, writable: true, enumerable: false, configurable: true });
   }
   return error;
 }

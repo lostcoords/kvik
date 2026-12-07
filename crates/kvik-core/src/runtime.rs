@@ -184,7 +184,9 @@ impl Runtime {
         ctx.set_userdata(reporter.clone());
         ctx.set_userdata(Stopping(stop.clone()));
         ctx.set_userdata(Workers::default());
-        let started = timers::install(ctx).and_then(|()| crate::error::install_report_error(ctx, reporter.clone()));
+        let started = timers::install(ctx)
+            .and_then(|()| crate::error::install_report_error(ctx, reporter.clone()))
+            .and_then(|()| crate::error::install_stack_header(ctx));
         caught(ctx, started)?;
 
         let core = Rc::new(Core {

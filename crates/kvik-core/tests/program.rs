@@ -50,7 +50,7 @@ async fn a_compiled_program_runs_from_memory_below_the_folder_of_its_executable(
         result,
         format!(
             "1|2|true|{}|TypeError: the compiled program has no module /kvik-program/lib/other.ts: give it to kvik \
-             compile with --include|at fail (/kvik-program/lib/absolute.ts:1:43)\n    at <anonymous> \
+             compile with --include|Error: fail\n    at fail (/kvik-program/lib/absolute.ts:1:43)\n    at <anonymous> \
              (/kvik-program/main.ts:8:16)",
             target.join("main.ts").display()
         )

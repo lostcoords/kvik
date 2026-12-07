@@ -113,7 +113,8 @@ async fn the_stack_of_an_error_of_node_starts_in_the_public_function() {
         const frames = [];
         try { path.join("a", 1); } catch (error) { frames.push(error.stack); }
         try { path.basename("a", 1); } catch (error) { frames.push(error.stack); }
-        globalThis.result = frames.map((stack) => `${/kvik:internal/.test(stack)} ${stack.trim().split("\n")[0].trim().split(" ")[1]}`).join("\n");
+        const top = (stack) => stack.split("\n").find((line) => /^\s+at /.test(line)).trim().split(" ")[1];
+        globalThis.result = frames.map((stack) => `${/kvik:internal/.test(stack)} ${top(stack)}`).join("\n");
         "#,
     )
     .await;
