@@ -1,0 +1,205 @@
+//! The natives of the `process` of Node: the facts of the process, the environment, the working folder, signals to
+//! other processes, the standard output and error, the terminal size, and the clocks.
+
+use std::io::Write;
+use std::rc::Rc;
+use std::sync::OnceLock;
+use std::time::Instant;
+
+use kvik_core::engine::{Ctx, Function, IntoJs, Object, Persistent, Thrown};
+use kvik_core::native::{reject, state};
+use kvik_core::os::SystemError;
+use rustix::process::{Pid, Signal};
+
+use crate::Host;
+use crate::programs::signal_of;
+
+/// The start of the clocks of `hrtime` and `uptime`.
+static START: OnceLock<Instant> = OnceLock::new();
+
+/// The function of `node:process` that emits `beforeExit` and `exit`, which the host calls at the end.
+pub(crate) struct ExitHook(pub(crate) Persistent);
+
+/// The name of the platform as Node names it.
+fn platform() -> &'static str {
+    match std::env::consts::OS {
+        "macos" => "darwin",
+        "windows" => "win32",
+        other => other,
+    }
+}
+
+/// The name of the architecture as Node names it.
+fn arch() -> &'static str {
+    match std::env::consts::ARCH {
+        "aarch64" => "arm64",
+        "x86_64" => "x64",
+        "x86" => "ia32",
+        other => other,
+    }
+}
+
+/// The size of `stream`, or `None` when it is no terminal. A terminal that gives no size has 0 columns and rows.
+fn terminal_size(stream: impl std::os::fd::AsFd) -> Option<(u16, u16)> {
+    rustix::termios::isatty(&stream)
+        .then(|| rustix::termios::tcgetwinsize(&stream).map_or((0, 0), |size| (size.ws_col, size.ws_row)))
+}
+
+/// Add the natives of the `process` of Node to `object`, the export object of the native module.
+pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
+    START.get_or_init(Instant::now);
+    add_facts(ctx, object)?;
+    add_io(ctx, object)
+}
+
+/// Add the natives of the facts, the environment, and the working folder.
+fn add_facts<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
+    object.set(
+        "processArgv",
+        Function::new(ctx, "processArgv", 0, |ctx, _args| {
+            let host = state::<Rc<Host>>(ctx)?;
+            let exec = std::env::current_exe().map_or_default(|path| path.to_string_lossy().into_owned());
+            let mut argv = vec![exec];
+            argv.extend(host.main.borrow().clone());
+            argv.extend(host.args.borrow().iter().cloned());
+            argv.into_js(ctx)
+        })?,
+    )?;
+    object.set(
+        "processEnvironment",
+        Function::new(ctx, "processEnvironment", 0, |ctx, _args| {
+            let pairs: Vec<String> = std::env::vars_os()
+                .filter_map(|(name, value)| Some([name.into_string().ok()?, value.into_string().ok()?]))
+                .flatten()
+                .collect();
+            pairs.into_js(ctx)
+        })?,
+    )?;
+    object.set(
+        "processFacts",
+        Function::new(ctx, "processFacts", 0, |ctx, _args| {
+            let facts = Object::new(ctx)?;
+            facts.set("pid", rustix::process::getpid().as_raw_nonzero().get())?;
+            facts.set(
+                "ppid",
+                rustix::process::getppid().map_or(0, |pid| pid.as_raw_nonzero().get()),
+            )?;
+            facts.set("platform", platform())?;
+            facts.set("arch", arch())?;
+            facts.set(
+                "execPath",
+                std::env::current_exe().map_or_default(|path| path.to_string_lossy().into_owned()),
+            )?;
+            facts.set("uid", rustix::process::getuid().as_raw())?;
+            facts.set("gid", rustix::process::getgid().as_raw())?;
+            facts.set("euid", rustix::process::geteuid().as_raw())?;
+            facts.set("egid", rustix::process::getegid().as_raw())?;
+            facts.set("argv0", std::env::args().next().unwrap_or_default())?;
+            facts.set("version", env!("CARGO_PKG_VERSION"))?;
+            Ok(facts.into_value())
+        })?,
+    )?;
+    object.set(
+        "processCwd",
+        Function::new(ctx, "processCwd", 0, |ctx, _args| match std::env::current_dir() {
+            Ok(folder) => folder.to_string_lossy().into_owned().into_js(ctx),
+            Err(error) => Err(reject(ctx, SystemError::new(&error, "uv_cwd"))),
+        })?,
+    )?;
+    object.set(
+        "processChdir",
+        Function::new(ctx, "processChdir", 1, |ctx, args| {
+            let folder = args.get::<String>(0)?;
+            let from = std::env::current_dir().map_or_default(|path| path.to_string_lossy().into_owned());
+            match std::env::set_current_dir(&folder) {
+                Ok(()) => Ok(ctx.undefined()),
+                Err(error) => Err(reject(ctx, SystemError::new(&error, "chdir").path(from).dest(folder))),
+            }
+        })?,
+    )?;
+    Ok(())
+}
+
+/// Add the natives of the signals, the standard streams, the clock, and the exit hook.
+fn add_io<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
+    object.set(
+        "processSignal",
+        Function::new(ctx, "processSignal", 1, |ctx, args| {
+            match signal_of(&args.get::<String>(0)?) {
+                Some(signal) => signal.as_raw().into_js(ctx),
+                None => Ok(ctx.undefined()),
+            }
+        })?,
+    )?;
+    object.set(
+        "processKillPid",
+        Function::new(ctx, "processKillPid", 2, |ctx, args| {
+            let pid = args.get::<i32>(0)?;
+            let number = args.get::<i32>(1)?;
+            let result = match (Pid::from_raw(pid), number) {
+                (None, _) => Err(rustix::io::Errno::SRCH),
+                (Some(pid), 0) => rustix::process::test_kill_process(pid),
+                (Some(pid), number) => match Signal::from_named_raw(number) {
+                    Some(signal) => rustix::process::kill_process(pid, signal),
+                    None => Err(rustix::io::Errno::INVAL),
+                },
+            };
+            match result {
+                Ok(()) => Ok(ctx.undefined()),
+                Err(errno) => {
+                    let failure = SystemError::from_errno(errno, "kill");
+                    let record = Object::new(ctx)?;
+                    record.set("code", failure.code)?;
+                    record.set("errno", failure.errno)?;
+                    Ok(record.into_value())
+                }
+            }
+        })?,
+    )?;
+    object.set(
+        "processWrite",
+        Function::new(ctx, "processWrite", 2, |ctx, args| {
+            let bytes = args.get::<Vec<u8>>(0)?;
+            let written = if args.get::<bool>(1)? {
+                std::io::stderr().write_all(&bytes)
+            } else {
+                std::io::stdout().write_all(&bytes)
+            };
+            written.map_err(|error| reject(ctx, SystemError::new(&error, "write")))?;
+            Ok(ctx.undefined())
+        })?,
+    )?;
+    object.set(
+        "processTerminal",
+        Function::new(ctx, "processTerminal", 1, |ctx, args| {
+            let size = match args.get::<i32>(0)? {
+                0 => terminal_size(std::io::stdin()),
+                1 => terminal_size(std::io::stdout()),
+                2 => terminal_size(std::io::stderr()),
+                _ => None,
+            };
+            let Some((columns, rows)) = size else {
+                return Ok(ctx.undefined());
+            };
+            let facts = Object::new(ctx)?;
+            facts.set("columns", (columns > 0).then_some(u32::from(columns)))?;
+            facts.set("rows", (rows > 0).then_some(u32::from(rows)))?;
+            Ok(facts.into_value())
+        })?,
+    )?;
+    object.set(
+        "processHrtime",
+        Function::new(ctx, "processHrtime", 0, |ctx, _args| {
+            let elapsed = START.get_or_init(Instant::now).elapsed();
+            let seconds = u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX);
+            vec![seconds, elapsed.subsec_nanos()].into_js(ctx)
+        })?,
+    )?;
+    object.set(
+        "processSetExitHook",
+        Function::new(ctx, "processSetExitHook", 1, |ctx, args| {
+            ctx.set_userdata(ExitHook(Persistent::save(&args.get::<Function<'_>>(0)?)));
+            Ok(ctx.undefined())
+        })?,
+    )
+}

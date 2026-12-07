@@ -232,7 +232,7 @@ async fn run_program(program: Program, args: Vec<String>) -> i32 {
 /// Run the main module `path`, which the user knows as `file`, with `args` in a runtime of `options`, and give the exit
 /// code.
 async fn run_main(path: &str, file: &str, args: Vec<String>, options: Options) -> i32 {
-    let runtime = match start(args, options).await {
+    let runtime = match start(Some(path), args, options).await {
         Ok(runtime) => runtime,
         Err(error) => {
             warn(&format!("kvik: the runtime did not start: {error}"));
@@ -246,6 +246,16 @@ async fn run_main(path: &str, file: &str, args: Vec<String>, options: Options) -
         Ok(()) => runtime.wait_for_idle().await,
         Err(kvik::Error::Unsettled) => fail(&format!("kvik: the top-level await of {file} never settled")),
         Err(error) => fail(&error.to_string()),
+    }
+    loop {
+        match kvik::process::emit_before_exit(&runtime) {
+            Ok(true) => runtime.wait_for_idle().await,
+            Ok(false) => break,
+            Err(error) => fail(&error.to_string()),
+        }
+    }
+    if let Err(error) = kvik::process::emit_exit(&runtime) {
+        fail(&error.to_string());
     }
     kvik::process::exit_code(&runtime)
 }
@@ -271,7 +281,7 @@ async fn test(paths: Vec<PathBuf>, options: kvik_test::Options) -> i32 {
     let summary = match kvik_test::run(
         &files,
         &options,
-        async || start(Vec::new(), Options::default()).await,
+        async || start(None, Vec::new(), Options::default()).await,
         &mut io::stdout(),
     )
     .await
@@ -383,12 +393,15 @@ fn inferred_name(file: &str) -> String {
     name
 }
 
-/// A runtime of `options` with every module of kvik, and the arguments of the program.
-async fn start(args: Vec<String>, options: Options) -> Result<Runtime, kvik::Error> {
+/// A runtime of `options` with every module of kvik, the path of the main module, and the arguments of the program.
+async fn start(main: Option<&str>, args: Vec<String>, options: Options) -> Result<Runtime, kvik::Error> {
     let runtime = Runtime::new(options)?;
+    if let Some(main) = main {
+        kvik::process::set_main(&runtime, main);
+    }
+    kvik::process::set_args(&runtime, args);
     kvik::install(&runtime).await?;
     kvik::tui::install(&runtime, kvik::tui::Terminal::Auto).await?;
-    kvik::process::set_args(&runtime, args);
     Ok(runtime)
 }
 

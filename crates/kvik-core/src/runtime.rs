@@ -13,7 +13,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
 
-use kvik_engine::{Ctx, Engine, Function, Object, Promise, Thrown, Turn, Value};
+use kvik_engine::{Ctx, Engine, FromJs, Function, Object, Persistent, Promise, Thrown, Turn, Value};
 use tokio::sync::{Notify, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
@@ -270,14 +270,31 @@ impl Runtime {
     }
 
     /// Import the module `name` as [`Runtime::import`] does, as the main module of the program: its `import.meta.main`
-    /// is `true`, as in Deno. Give one main module to a runtime.
+    /// is `true`, as in Deno. Its top level runs in a job, as in Node, so its promises run before its ticks. Give one
+    /// main module to a runtime.
     ///
     /// # Errors
     ///
     /// Returns the errors of [`Runtime::import`].
     pub async fn import_main(&self, name: &str) -> Result<(), Error> {
-        self.settle(|ctx| ctx.import_main(name), |_ctx, _namespace| Ok(()))
-            .await
+        let name = name.to_owned();
+        self.settle(
+            move |ctx| {
+                let (promise, resolve, reject) = Promise::new(ctx)?;
+                let (resolve, reject) = (Persistent::save(&resolve), Persistent::save(&reject));
+                let start = Function::new(ctx, "runMain", 0, move |ctx, _args| {
+                    let (settle, value) = match ctx.import_main(&name) {
+                        Ok(module) => (resolve.restore(ctx), module),
+                        Err(Thrown { .. }) => (reject.restore(ctx), ctx.catch()),
+                    };
+                    Function::from_js(&settle)?.call(&[value])
+                })?;
+                ctx.enqueue_job(&start)?;
+                Ok(promise.into_value())
+            },
+            |_ctx, _namespace| Ok(()),
+        )
+        .await
     }
 
     /// Wait for the promise that `start` gives, and give `fulfilled` of its value. A rejection gives the error of its

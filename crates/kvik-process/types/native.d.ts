@@ -57,4 +57,52 @@ declare module "kvik:internal/process/native" {
 
   /** End the process with `code`, an integer as for `processSetExitCode`. It returns only when the function of the host does not end the process. */
   export function processExit(code: number): void;
+
+  /** The arguments of `process.argv`: the path of the executable, the path of the main module, and the arguments. */
+  export function processArgv(): string[];
+
+  /** The variables of the environment that are valid Unicode, as pairs of a name and a value, one after the other. */
+  export function processEnvironment(): string[];
+
+  /** The facts of the process that do not change. */
+  export function processFacts(): {
+    readonly pid: number;
+    readonly ppid: number;
+    readonly platform: string;
+    readonly arch: string;
+    readonly execPath: string;
+    readonly uid: number;
+    readonly gid: number;
+    readonly euid: number;
+    readonly egid: number;
+    readonly argv0: string;
+    readonly version: string;
+  };
+
+  /** The working folder. A failure throws the `Error` of Node. */
+  export function processCwd(): string;
+
+  /** Change the working folder to `folder`. A failure throws the `Error` of Node, which names both folders. */
+  export function processChdir(folder: string): void;
+
+  /** The number of the signal `name`, such as `SIGTERM`, or `undefined` for an unknown name. */
+  export function processSignal(name: string): number | undefined;
+
+  /** Send the signal `signal` to the process `pid`, or test it with 0, and give the code and the number of a failure. */
+  export function processKillPid(
+    pid: number,
+    signal: number,
+  ): { readonly code: string; readonly errno: number } | undefined;
+
+  /** Write `bytes` to the standard error with `stderr`, else to the standard output, as `console` writes. */
+  export function processWrite(bytes: Uint8Array, stderr: boolean): void;
+
+  /** The size of the terminal of the stream `fd` (0, 1, or 2), or `undefined` when it is no terminal. */
+  export function processTerminal(fd: number): { readonly columns?: number; readonly rows?: number } | undefined;
+
+  /** The seconds and the nanoseconds of a monotonic clock. */
+  export function processHrtime(): [seconds: number, nanoseconds: number];
+
+  /** Call `hook` with `beforeExit` and then `exit` at the end of the program. */
+  export function processSetExitHook(hook: (event: "beforeExit" | "exit") => void): void;
 }

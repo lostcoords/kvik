@@ -14,12 +14,13 @@ test = false
 
 [dependencies]
 kvik-core.workspace = true
-rustix = { workspace = true, features = ["process"] }
+rustix = { workspace = true, features = ["process", "termios"] }
 tokio = { workspace = true, features = ["io-util", "process", "rt", "sync", "time"] }
 tokio-util.workspace = true
 
 [dev-dependencies]
 kvik-core = { workspace = true, features = ["testing"] }
+kvik-node.workspace = true
 kvik-web.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 

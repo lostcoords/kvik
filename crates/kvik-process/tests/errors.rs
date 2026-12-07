@@ -7,6 +7,7 @@ async fn a_failed_start_gives_the_class_the_code_and_the_message_of_deno() {
     std::fs::write(folder.join("plain"), "").unwrap();
     let runtime = kvik_core::testing::runtime("kvik-process-errors");
     kvik_web::install(&runtime).await.unwrap();
+    kvik_node::install(&runtime).await.unwrap();
     kvik_process::install(&runtime).await.unwrap();
 
     let source = r#"
@@ -48,6 +49,7 @@ async fn a_field_of_the_wrong_type_throws_a_type_error_before_the_start() {
     let folder = kvik_core::testing::folder("kvik-process-types-files");
     let runtime = kvik_core::testing::runtime("kvik-process-types");
     kvik_web::install(&runtime).await.unwrap();
+    kvik_node::install(&runtime).await.unwrap();
     kvik_process::install(&runtime).await.unwrap();
 
     let source = r#"

@@ -658,6 +658,12 @@ impl<'js> Ctx<'js> {
         }
     }
 
+    /// Whether something keeps the loop alive: a timer, a referenced hold, a completion, or an immediate, as
+    /// `uv_loop_alive` of Node says after `beforeExit`.
+    pub fn loop_alive(self) -> bool {
+        state(self).status() != Turn::Done
+    }
+
     /// Call `callback` with no argument in the next checkpoint, before the jobs, as `process.nextTick` does.
     pub fn next_tick(self, callback: &Function<'js>) {
         let tick = (Persistent::save(callback), captured(self));

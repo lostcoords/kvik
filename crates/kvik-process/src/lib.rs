@@ -5,6 +5,7 @@
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
 }
+mod node;
 mod process;
 mod programs;
 
@@ -21,8 +22,8 @@ pub const NATIVE: &str = "kvik:internal/process/native";
 const EXTENSION: Extension = Extension {
     modules: baked::MODULES,
     native: NATIVE,
-    groups: &[process::add, process::add_own],
-    globals: None,
+    groups: &[process::add, process::add_own, node::add],
+    globals: Some("kvik:internal/process/globals"),
 };
 
 /// Add `kvik:process` to `runtime`, before the first import of it.
@@ -35,18 +36,60 @@ const EXTENSION: Extension = Extension {
 ///
 /// Panics when `runtime` has the extension already, or lacks the web globals of `kvik_web`.
 pub async fn install(runtime: &Runtime) -> Result<(), Error> {
-    runtime.set_app_data(Rc::new(Host::default()));
+    host(runtime);
     runtime.install(&EXTENSION).await
 }
 
-/// Give `args` to the script as `args` of `kvik:process`, as `Deno.args`: the arguments after the script. The default
-/// is no arguments. Call it before the first import of `kvik:process`, which reads them once.
-///
-/// # Panics
-///
-/// Panics when `runtime` lacks `kvik:process`: call [`install`] first.
+/// Give `args` to the script as `args` of `kvik:process`, as `Deno.args`: the arguments after the script, and as the
+/// rest of `process.argv`. The default is no arguments. Call it before [`install`], which makes the global `process`.
 pub fn set_args(runtime: &Runtime, args: Vec<String>) {
     *host(runtime).args.borrow_mut() = args.into();
+}
+
+/// Give `path`, the absolute path of the main module, to the script as the second item of `process.argv`, after the
+/// path of the executable. Call it before [`install`], which makes the global `process`.
+pub fn set_main(runtime: &Runtime, path: &str) {
+    *host(runtime).main.borrow_mut() = Some(path.to_owned());
+}
+
+/// Emit `beforeExit` on `process` with the exit code, as Node does when the event loop has nothing left, and give
+/// whether a listener made the loop alive again: the host then waits for the loop and calls it again. Without
+/// `node:process`, it does nothing.
+///
+/// # Errors
+///
+/// Returns [`Error::Script`] when a listener throws, and [`Error::Stopped`] when the engine has ended.
+pub fn emit_before_exit(runtime: &Runtime) -> Result<bool, Error> {
+    if !emit(runtime, "beforeExit")? {
+        return Ok(false);
+    }
+    runtime.with(|ctx| Ok(ctx.loop_alive()))
+}
+
+/// Emit `exit` on `process` with the exit code, as Node does at the end of the program. Without `node:process`, it does
+/// nothing.
+///
+/// # Errors
+///
+/// Returns [`Error::Script`] when a listener throws, and [`Error::Stopped`] when the engine has ended.
+pub fn emit_exit(runtime: &Runtime) -> Result<(), Error> {
+    emit(runtime, "exit").map(drop)
+}
+
+/// Call the exit hook of `node:process` with `event`, and give whether it ran.
+fn emit(runtime: &Runtime, event: &str) -> Result<bool, Error> {
+    runtime.with(|ctx| {
+        let Some(hook) = ctx.userdata::<node::ExitHook>() else {
+            return Ok(false);
+        };
+        let function = kvik_core::engine::Function::from_value(hook.0.restore(ctx));
+        let Some(function) = function else {
+            return Ok(false);
+        };
+        let event = kvik_core::error::caught(ctx, kvik_core::engine::IntoJs::into_js(event, ctx))?;
+        kvik_core::error::caught(ctx, function.call(&[event]))?;
+        Ok(true)
+    })
 }
 
 /// Let `exit` of `kvik:process` call `exit` with the exit code. The function ends the process, after the cleanup of the
@@ -73,6 +116,8 @@ pub fn exit_code(runtime: &Runtime) -> i32 {
 /// The part of `kvik:process` that the host gives and reads.
 struct Host {
     args: RefCell<Rc<[String]>>,
+    /// The path of the main module, the second item of `process.argv`.
+    main: RefCell<Option<String>>,
     exit_code: Cell<i32>,
     exit: RefCell<Rc<dyn Fn(i32)>>,
 }
@@ -81,6 +126,7 @@ impl Default for Host {
     fn default() -> Self {
         Self {
             args: RefCell::default(),
+            main: RefCell::default(),
             exit_code: Cell::new(0),
             exit: RefCell::new(Rc::new(|code| {
                 _ = std::io::stdout().flush();
@@ -91,9 +137,11 @@ impl Default for Host {
     }
 }
 
-#[expect(clippy::panic, reason = "a call before the install is a fault of the host")]
+/// The part of `kvik:process` of `runtime`, which the first call makes.
 fn host(runtime: &Runtime) -> Rc<Host> {
-    runtime
-        .app_data::<Rc<Host>>()
-        .unwrap_or_else(|| panic!("the runtime lacks kvik:process: install it first"))
+    runtime.app_data::<Rc<Host>>().unwrap_or_else(|| {
+        let host = Rc::new(Host::default());
+        runtime.set_app_data(Rc::clone(&host));
+        host
+    })
 }
