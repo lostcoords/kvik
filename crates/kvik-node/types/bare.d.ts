@@ -24,3 +24,8 @@ declare module "async_hooks" {
   export * from "node:async_hooks";
   export { default } from "node:async_hooks";
 }
+
+declare module "events" {
+  export * from "node:events";
+  export { default } from "node:events";
+}

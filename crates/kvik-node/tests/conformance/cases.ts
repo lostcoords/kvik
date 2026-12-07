@@ -4,6 +4,7 @@
  * value or a thrown error, both as text.
  */
 import bufferModule, * as bufferNamespace from "node:buffer";
+import EventEmitter, * as events from "node:events";
 import { Buffer, constants, isAscii, isUtf8, kMaxLength } from "node:buffer";
 import path, { type FormatInputPathObject } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -951,6 +952,134 @@ cases.push(
   ),
   ...over("fileURLToPath of URL", ["file:///a b", "file:///x/../y", "file://host/a", "http://x/"], (value) => fileURLToPath(new URL(value))),
   ...over("fileURLToPath error", [undefined, null, 5, {}, [], true, Buffer.from("file:///a")], (value) => fileURLToPath(value as string)),
+);
+
+/** A log of the calls of the listeners that `make` adds. */
+function logged(run: (emitter: EventEmitter, log: unknown[]) => unknown): () => unknown {
+  return () => {
+    const emitter = new EventEmitter();
+    const log: unknown[] = [];
+    const result = run(emitter, log);
+    return [log, result];
+  };
+}
+
+cases.push(
+  ["events exports", () => [Object.keys(events).filter((name) => !["init", "listenerCount", "usingDomains", "captureRejectionSymbol", "captureRejections", "EventEmitterAsyncResource", "addAbortListener", "defaultMaxListeners"].includes(name)).sort(), typeof EventEmitter, EventEmitter.name, EventEmitter.length, events.EventEmitter === EventEmitter, EventEmitter.EventEmitter === EventEmitter, EventEmitter.once === events.once, String(events.errorMonitor)]],
+  ["events new fields", () => {
+    const emitter = new EventEmitter();
+    return [Object.keys(emitter), Object.getPrototypeOf(emitter._events), emitter._eventsCount, emitter._maxListeners, emitter.getMaxListeners(), emitter.eventNames()];
+  }],
+  ["events order and once", logged((emitter, log) => {
+    emitter.on("a", (...args) => log.push(["on", ...args]));
+    emitter.prependListener("a", () => log.push("prepend"));
+    emitter.once("a", () => log.push("once"));
+    emitter.prependOnceListener("a", () => log.push("prepend once"));
+    return [emitter.emit("a", 1, 2), emitter.emit("a", 3), emitter.emit("b"), emitter.listenerCount("a"), emitter.rawListeners("a").length];
+  })],
+  ["events this and return", logged((emitter, log) => {
+    emitter.on("a", function (this: unknown) { log.push(this === emitter); return 5; });
+    return [emitter.emit("a"), emitter.addListener("a", () => {}) === emitter, emitter.off("a", () => {}) === emitter];
+  })],
+  ["events remove during emit", logged((emitter, log) => {
+    const second = () => log.push("second");
+    emitter.on("a", () => { log.push("first"); emitter.removeListener("a", second); emitter.on("a", () => log.push("added")); });
+    emitter.on("a", second);
+    emitter.emit("a");
+    emitter.emit("a");
+    return emitter.listenerCount("a");
+  })],
+  ["events remove the last added of two", logged((emitter, log) => {
+    const listener = () => log.push("x");
+    emitter.on("a", listener).on("a", () => log.push("y")).on("a", listener);
+    emitter.removeListener("a", listener);
+    emitter.emit("a");
+    emitter.off("a", listener);
+    return [emitter.listenerCount("a"), typeof emitter._events.a];
+  })],
+  ["events once removed before it fires", logged((emitter, log) => {
+    const listener = () => log.push("never");
+    emitter.once("a", listener);
+    emitter.removeListener("a", listener);
+    return [emitter.emit("a"), emitter.eventNames()];
+  })],
+  ["events newListener and removeListener", logged((emitter, log) => {
+    emitter.on("newListener", (name, listener) => log.push(["new", name, typeof listener]));
+    emitter.on("removeListener", (name, listener) => log.push(["remove", name, typeof listener]));
+    const listener = () => {};
+    emitter.once("a", listener);
+    emitter.on("b", listener);
+    emitter.emit("a");
+    emitter.removeAllListeners("b");
+    emitter.removeAllListeners();
+    return [emitter.eventNames(), emitter.listeners("newListener").length];
+  })],
+  ["events newListener sees the unwrapped once", logged((emitter, log) => {
+    const listener = () => {};
+    emitter.on("newListener", (name, added) => log.push(added === listener));
+    emitter.once("a", listener);
+    return emitter.listeners("a")[0] === listener && emitter.rawListeners("a")[0] !== listener;
+  })],
+  ["events listeners and counts", logged((emitter) => {
+    const listener = () => {};
+    emitter.on("a", listener).once("a", listener).on(Symbol.for("s"), listener);
+    return [emitter.listenerCount("a"), emitter.listenerCount("a", listener), emitter.listeners("a").length, emitter.eventNames().map(String), events.getEventListeners(emitter, "a").length];
+  })],
+  ["events error with an Error", () => new EventEmitter().emit("error", new TypeError("boom"))],
+  ["events error with a string", () => new EventEmitter().emit("error", "text")],
+  ["events error with a number", () => new EventEmitter().emit("error", 42)],
+  ["events error with nothing", () => new EventEmitter().emit("error")],
+  ["events error context", () => {
+    try {
+      new EventEmitter().emit("error", "text");
+    } catch (error) {
+      return (error as { context?: unknown }).context;
+    }
+  }],
+  ["events error with a listener", logged((emitter, log) => {
+    emitter.on("error", (error) => log.push((error as Error).message));
+    return emitter.emit("error", new Error("handled"));
+  })],
+  ["events errorMonitor", logged((emitter, log) => {
+    emitter.on(events.errorMonitor, (error) => log.push(["monitor", (error as Error).message]));
+    try {
+      emitter.emit("error", new Error("first"));
+    } catch (error) {
+      log.push(["threw", (error as Error).message]);
+    }
+    emitter.on("error", () => log.push("handled"));
+    return emitter.emit("error", new Error("second"));
+  })],
+  ["events max listeners", () => {
+    const emitter = new EventEmitter();
+    const defaults = [EventEmitter.defaultMaxListeners, emitter.getMaxListeners()];
+    emitter.setMaxListeners(1);
+    return [defaults, emitter.getMaxListeners(), emitter._maxListeners, events.getMaxListeners(emitter)];
+  }],
+  ...over("events setMaxListeners", [-1, NaN, "5", 0, 2.5, Infinity], (value) => new EventEmitter().setMaxListeners(value as number).getMaxListeners()),
+  ...over("events defaultMaxListeners", [-1, "x"], (value) => {
+    EventEmitter.defaultMaxListeners = value as number;
+  }),
+  ...over("events bad listener", [undefined, null, "x", {}], (value) => new EventEmitter().on("a", value as () => void)),
+  ...over("events once bad listener", [undefined, 5], (value) => new EventEmitter().once("a", value as () => void)),
+  ...over("events remove bad listener", [undefined, "x"], (value) => new EventEmitter().removeListener("a", value as () => void)),
+  ["events function constructor", () => {
+    function Legacy(this: EventEmitter) {
+      EventEmitter.call(this);
+    }
+    Object.setPrototypeOf(Legacy.prototype, EventEmitter.prototype);
+    const legacy = new (Legacy as unknown as new () => EventEmitter)();
+    const log: unknown[] = [];
+    legacy.on("a", (value) => log.push(value));
+    return [legacy.emit("a", 1), log, legacy instanceof EventEmitter, Object.keys(legacy)];
+  }],
+  ["events subclass", () => {
+    class Child extends EventEmitter {
+      value = 1;
+    }
+    const child = new Child();
+    return [child instanceof EventEmitter, child.constructor.name, Object.keys(child), child.emit("x")];
+  }],
 );
 
 export { cases };

@@ -62,7 +62,7 @@ export function describe(value: unknown): string {
  *
  * @param value The value.
  */
-function show(value: unknown): string {
+export function show(value: unknown): string {
   if (typeof value === "string") return value.includes("'") ? JSON.stringify(value) : `'${value}'`;
   if (typeof value === "bigint") return `${value}n`;
   if (Object.is(value, -0)) return "-0";
