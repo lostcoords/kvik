@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
+autotests = false
 
 [dependencies]
 kvik-core.workspace = true
@@ -21,3 +22,7 @@ kvik-build.workspace = true
 
 [lints]
 workspace = true
+
+[[test]]
+name = "tests"
+path = "tests/main.rs"

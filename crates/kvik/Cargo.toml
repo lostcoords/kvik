@@ -8,6 +8,9 @@ license.workspace = true
 repository.workspace = true
 publish = false
 
+[lib]
+test = false
+
 [dependencies]
 kvik-core.workspace = true
 kvik-fetch = { workspace = true, optional = true }

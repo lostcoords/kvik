@@ -2,7 +2,7 @@
 //! message, and the fields `errno`, `code`, `syscall`, `path`, and `dest`. The sync form throws it, and the promise form
 //! rejects with it. A bad argument throws from the sync and the callback forms, and rejects from `node:fs/promises`.
 
-mod common;
+use crate::common;
 
 #[tokio::test(flavor = "local")]
 async fn a_failure_gives_the_message_and_the_fields_of_node() {

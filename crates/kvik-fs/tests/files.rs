@@ -1,6 +1,6 @@
 //! The work of `node:fs` on real files, with the results that Node gives for the same calls.
 
-mod common;
+use crate::common;
 
 #[tokio::test(flavor = "local")]
 async fn the_sync_callback_and_promise_forms_give_the_results_of_node() {
