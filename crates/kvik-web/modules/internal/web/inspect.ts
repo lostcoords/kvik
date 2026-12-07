@@ -398,7 +398,7 @@ function shapeOf(
     base = withPrefix(Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString(), className, tag, "Date");
     if (keys.length === 0) return base;
   } else if (value instanceof Error) {
-    base = errorBase(value);
+    base = errorBase(context, value, className);
     const text = base;
     keys = keys.filter((key) => {
       const own: unknown = Reflect.get(value, key);
@@ -519,11 +519,31 @@ function functionBase(value: { readonly name: string }, className: string | null
  * @param error The error.
  * @returns The text.
  */
-function errorBase(error: Error): string {
-  const head = error.message === "" ? String(error.name) : `${error.name}: ${error.message}`;
+function errorBase(context: Context, error: Error, className: string | null): string {
+  const name = String(error.name);
+  const head = error.message === "" ? name : `${name}: ${error.message}`;
   const stack = typeof error.stack === "string" ? error.stack.trimEnd() : "";
-  if (stack === "") return `[${head}]`;
-  return /^\s+at /.test(stack) ? `${head}\n${stack}` : stack;
+  let text = stack === "" ? head : /^\s+at /.test(stack) ? `${head}\n${stack}` : stack;
+  text = withClassName(text, className, name);
+  if (stack === "") return `[${text}]`;
+  return context.indentationLevel === 0 ? text : text.replaceAll("\n", `\n${" ".repeat(context.indentationLevel)}`);
+}
+
+/**
+ * `text`, the text of an error whose name is `name`, with the name of its class first, as `improveStack` of Node does:
+ * `ConfigError: …` for a class whose name holds the name, and `E [Error]: …` for another.
+ *
+ * @param text The text of the error.
+ * @param className The name of the class of the error.
+ * @param name The name of the error.
+ * @returns The text.
+ */
+function withClassName(text: string, className: string | null, name: string): string {
+  if (className === null || className === name || !name.endsWith("Error") || !text.startsWith(name)) return text;
+  const next = text[name.length];
+  if (next !== undefined && next !== ":" && next !== "\n") return text;
+  const rest = text.slice(name.length);
+  return className.includes(name) ? `${className}${rest}` : `${className} [${name}]${rest}`;
 }
 
 /**
@@ -749,7 +769,7 @@ function groupArrayElements(context: Context, output: string[], items: ArrayLike
   const separatorSpace = 2;
   const count = output.length > context.maxArrayLength ? output.length - 1 : output.length;
   const entries = output.slice(0, count);
-  const lengths = entries.map((entry) => entry.length);
+  const lengths = entries.map(displayWidth);
   const totalLength = lengths.reduce((total, length) => total + length + separatorSpace, 0);
   const maxLength = lengths.reduce((most, length) => Math.max(most, length), 0);
   const actualMax = maxLength + separatorSpace;
@@ -770,13 +790,15 @@ function groupArrayElements(context: Context, output: string[], items: ArrayLike
   for (let start = 0; start < count; start += columns) rows.push(entries.slice(start, start + columns));
   const widths = Array.from(
     { length: columns },
-    (_, column) => rows.reduce((most, row) => Math.max(most, row[column]?.length ?? 0), 0) + separatorSpace,
+    (_, column) =>
+      rows.reduce((most, row) => Math.max(most, row[column] === undefined ? 0 : displayWidth(row[column])), 0) +
+      separatorSpace,
   );
   const numeric = Array.prototype.every.call(items, (item) => typeof item === "number" || typeof item === "bigint");
   const lines = rows.map((row) =>
     row
       .map((entry, column) => {
-        const width = widths[column] ?? 0;
+        const width = (widths[column] ?? 0) + entry.length - displayWidth(entry);
         if (column < row.length - 1) return numeric ? `${entry}, `.padStart(width) : `${entry}, `.padEnd(width);
         return numeric ? entry.padStart(width - separatorSpace) : entry;
       })
@@ -784,4 +806,60 @@ function groupArrayElements(context: Context, output: string[], items: ArrayLike
   );
   if (output.length > count) lines.push(output[count] ?? "");
   return lines;
+}
+
+/**
+ * The columns that `text` takes in a terminal, as `getStringWidth` of Node counts them without ICU: 2 for a wide East
+ * Asian character or an emoji, 0 for a control or a combining character, and 1 for the rest.
+ *
+ * @param text The text.
+ * @returns The columns.
+ */
+function displayWidth(text: string): number {
+  if (/^[\x20-\x7e]*$/.test(text)) return text.length;
+  let width = 0;
+  for (const character of text.normalize("NFC")) {
+    const code = character.codePointAt(0) ?? 0;
+    if (isWide(code)) width += 2;
+    else if (!isZeroWidth(code)) width += 1;
+  }
+  return width;
+}
+
+/** Whether the code point `code` takes two columns, as `isFullWidthCodePoint` of Node says. */
+function isWide(code: number): boolean {
+  return (
+    code >= 0x11_00 &&
+    (code <= 0x11_5f ||
+      code === 0x23_29 ||
+      code === 0x23_2a ||
+      (code >= 0x2e_80 && code <= 0x32_47 && code !== 0x30_3f) ||
+      (code >= 0x32_50 && code <= 0x4d_bf) ||
+      (code >= 0x4e_00 && code <= 0xa4_c6) ||
+      (code >= 0xa9_60 && code <= 0xa9_7c) ||
+      (code >= 0xac_00 && code <= 0xd7_a3) ||
+      (code >= 0xf9_00 && code <= 0xfa_ff) ||
+      (code >= 0xfe_10 && code <= 0xfe_19) ||
+      (code >= 0xfe_30 && code <= 0xfe_6b) ||
+      (code >= 0xff_01 && code <= 0xff_60) ||
+      (code >= 0xff_e0 && code <= 0xff_e6) ||
+      (code >= 0x1_b0_00 && code <= 0x1_b0_01) ||
+      (code >= 0x1_f2_00 && code <= 0x1_f2_51) ||
+      (code >= 0x1_f3_00 && code <= 0x1_f6_4f) ||
+      (code >= 0x2_00_00 && code <= 0x3_ff_fd))
+  );
+}
+
+/** Whether the code point `code` takes no column, as `isZeroWidthCodePoint` of Node says. */
+function isZeroWidth(code: number): boolean {
+  return (
+    code <= 0x1f ||
+    (code >= 0x7f && code <= 0x9f) ||
+    (code >= 0x3_00 && code <= 0x3_6f) ||
+    (code >= 0x20_0b && code <= 0x20_0f) ||
+    (code >= 0x20_d0 && code <= 0x20_ff) ||
+    (code >= 0xfe_00 && code <= 0xfe_0f) ||
+    (code >= 0xfe_20 && code <= 0xfe_2f) ||
+    (code >= 0xe_01_00 && code <= 0xe_01_ef)
+  );
 }

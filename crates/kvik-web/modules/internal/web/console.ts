@@ -121,9 +121,10 @@ function write(level: ConsoleLevel, text: string): void {
   writeConsole(level, indent === "" ? text : text.replace(/^/gm, indent));
 }
 
-/** A method of `console` that writes its entry at `level`. */
-function method(level: ConsoleLevel): (...data: unknown[]) => void {
-  return (...data) => write(level, format(data));
+/** The method `name` of `console`, which writes its entry at `level`. */
+function method(name: string, level: ConsoleLevel): (...data: unknown[]) => void {
+  const entry = (...data: unknown[]) => write(level, format(data));
+  return Object.defineProperty(entry, "name", { value: name });
 }
 
 /** The label of a counter or a timer. */
@@ -188,11 +189,11 @@ function renderTable(header: readonly string[], body: readonly (readonly string[
 
 /** The global `console`. `log` writes a debug entry. */
 export const console = {
-  log: method("debug"),
-  debug: method("debug"),
-  info: method("info"),
-  warn: method("warn"),
-  error: method("error"),
+  log: method("log", "debug"),
+  debug: method("debug", "debug"),
+  info: method("info", "info"),
+  warn: method("warn", "warn"),
+  error: method("error", "error"),
   assert(condition?: unknown, ...data: unknown[]): void {
     if (condition) return;
     const [first, ...rest] = data;
@@ -219,7 +220,7 @@ export const console = {
   dir(item?: unknown, options?: InspectOptions): void {
     write("debug", inspect(item, { ...options, customInspect: false }));
   },
-  dirxml: method("debug"),
+  dirxml: method("dirxml", "debug"),
   group,
   groupCollapsed: group,
   groupEnd(): void {

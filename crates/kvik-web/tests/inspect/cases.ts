@@ -18,6 +18,11 @@ class Derived extends Base {}
 class Named extends Error {
   override name = "Named";
 }
+class ConfigError extends Error {}
+class Failure extends Error {}
+class Odd extends TypeError {}
+class Plain extends Error {}
+Object.defineProperty(Plain, "name", { value: "E3" });
 
 const CUSTOM = Symbol.for("nodejs.util.inspect.custom");
 
@@ -191,6 +196,14 @@ export const cases: [string, () => unknown][] = [
     map.set("self", map);
     return map;
   }],
+  ["error subclass", () => withoutStack(new ConfigError("cfg"))],
+  ["error subclass without the name", () => withoutStack(new Plain("e3"))],
+  ["type error subclass", () => withoutStack(new Odd("odd"))],
+  ["error subclass with a fixed stack", () => withStack(new Failure("failed"), "Error: failed\n    at work (file.js:1:2)")],
+  ["error with a stack in an object", () => ({ e: withStack(new Error("real"), "Error: real\n    at work (file.js:1:2)") })],
+  ["errors with stacks in an array", () => [withStack(new Error("one"), "Error: one\n    at a (f.js:1:1)"), 2]],
+  ["wide strings in columns", () => ["日本語", "こんにちは", "中文", "한국어", "ab", "c", "テスト", "x"]],
+  ["emoji in columns", () => ["😀", "a😀", "bb", "ccc", "d", "ee", "f😀g"]],
   ["url", () => new URL("https://u:p@a.com:81/p?q=1#h")],
   ["empty search params", () => new URLSearchParams()],
   ["search params", () => [new URLSearchParams("a=1&b=two")]],

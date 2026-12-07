@@ -495,6 +495,46 @@
     "assert": "<ref *1> Map(1) {\n  'self' => [Circular *1]\n}"
   },
   {
+    "name": "error subclass",
+    "default": "[ConfigError: cfg]",
+    "assert": "[ConfigError: cfg]"
+  },
+  {
+    "name": "error subclass without the name",
+    "default": "[E3 [Error]: e3]",
+    "assert": "[E3 [Error]: e3]"
+  },
+  {
+    "name": "type error subclass",
+    "default": "[Odd [TypeError]: odd]",
+    "assert": "[Odd [TypeError]: odd]"
+  },
+  {
+    "name": "error subclass with a fixed stack",
+    "default": "Failure [Error]: failed\n    at work (file.js:1:2)",
+    "assert": "Failure [Error]: failed\n    at work (file.js:1:2)"
+  },
+  {
+    "name": "error with a stack in an object",
+    "default": "{\n  e: Error: real\n      at work (file.js:1:2)\n}",
+    "assert": "{\n  e: Error: real\n      at work (file.js:1:2)\n}"
+  },
+  {
+    "name": "errors with stacks in an array",
+    "default": "[\n  Error: one\n      at a (f.js:1:1),\n  2\n]",
+    "assert": "[\n  Error: one\n      at a (f.js:1:1),\n  2\n]"
+  },
+  {
+    "name": "wide strings in columns",
+    "default": "[ '日本語', 'こんにちは', '中文', '한국어', 'ab', 'c', 'テスト', 'x' ]",
+    "assert": "[\n  '日本語',\n  'こんにちは',\n  '中文',\n  '한국어',\n  'ab',\n  'c',\n  'テスト',\n  'x'\n]"
+  },
+  {
+    "name": "emoji in columns",
+    "default": "[\n  '😀',   'a😀',\n  'bb',   'ccc',\n  'd',    'ee',\n  'f😀g'\n]",
+    "assert": "[\n  '😀',\n  'a😀',\n  'bb',\n  'ccc',\n  'd',\n  'ee',\n  'f😀g'\n]"
+  },
+  {
     "name": "url",
     "default": "URL {\n  href: 'https://u:p@a.com:81/p?q=1#h',\n  origin: 'https://a.com:81',\n  protocol: 'https:',\n  username: 'u',\n  password: 'p',\n  host: 'a.com:81',\n  hostname: 'a.com',\n  port: '81',\n  pathname: '/p',\n  search: '?q=1',\n  searchParams: URLSearchParams { 'q' => '1' },\n  hash: '#h'\n}",
     "assert": "URL {\n  hash: '#h',\n  host: 'a.com:81',\n  hostname: 'a.com',\n  href: 'https://u:p@a.com:81/p?q=1#h',\n  origin: 'https://a.com:81',\n  password: 'p',\n  pathname: '/p',\n  port: '81',\n  protocol: 'https:',\n  search: '?q=1',\n  searchParams: URLSearchParams { 'q' => '1' },\n  username: 'u'\n}"
