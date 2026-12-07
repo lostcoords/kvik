@@ -5,7 +5,8 @@
  */
 
 import { nextTick as queueTick } from "kvik:internal/native";
-import { coded, invalidArgType, outOfRange } from "kvik:internal/node/errors";
+import { coded, invalidArgType, invalidArgValue, outOfRange } from "kvik:internal/node/errors";
+import { validateInteger } from "kvik:internal/node/validators";
 import * as native from "kvik:internal/process/native";
 import { Buffer } from "node:buffer";
 import { EventEmitter } from "node:events";
@@ -219,23 +220,27 @@ Object.assign(process, {
     return seconds + nanoseconds / 1e9;
   },
   memoryUsage: Object.assign(() => ({ ...native.processMemory(), external: 0, arrayBuffers: 0 }), {
-    rss: () => native.processMemory().rss,
+    rss: () => native.processResident() ?? native.processMemory().rss,
   }),
   umask(mask?: unknown): number {
     if (mask === undefined) return native.processUmask(undefined);
-    const value = typeof mask === "string" && /^[0-7]+$/.test(mask) ? Number.parseInt(mask, 8) : mask;
-    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 0o377_7777_7777) {
-      throw invalidArgType("mask", "of type number", mask);
+    if (typeof mask === "string") {
+      if (!/^[0-7]+$/.test(mask)) {
+        throw invalidArgValue("mask", mask, "must be a 32-bit unsigned integer or an octal string");
+      }
+      return native.processUmask(Number.parseInt(mask, 8));
     }
-    return native.processUmask(value);
+    validateInteger(mask, "mask", 0, 4_294_967_295);
+    return native.processUmask(mask);
   },
   kill(pid: unknown, signal: unknown = "SIGTERM"): true {
-    if (typeof pid !== "number" || pid !== (pid | 0)) throw invalidArgType("pid", "of type number", pid);
+    // biome-ignore lint/suspicious/noDoubleEquals: Node takes a text of a number as a pid with this loose check.
+    if (pid != ((pid as number) | 0)) throw invalidArgType("pid", "of type number", pid);
     let number: number | undefined;
     if (typeof signal === "number") number = signal;
     else if (typeof signal === "string") number = native.processSignal(signal);
     if (number === undefined) throw coded(TypeError, "ERR_UNKNOWN_SIGNAL", `Unknown signal: ${String(signal)}`);
-    const failure = native.processKillPid(pid, number);
+    const failure = native.processKillPid(Number(pid), number);
     if (failure !== undefined) {
       throw Object.assign(new Error(`kill ${failure.code}`), {
         errno: failure.errno,

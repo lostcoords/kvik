@@ -192,7 +192,7 @@ export class EventTarget {
   dispatchEvent(event: Event): boolean {
     listenersOf(this);
     const state = eventState(event);
-    if (state.dispatching) throw new DOMException("the event is already being dispatched", "InvalidStateError");
+    if (state.dispatching) throw domException("the event is already being dispatched", "InvalidStateError");
     state.trusted = false;
     return dispatch(this, event, state);
   }
@@ -323,7 +323,7 @@ export class AbortSignal extends EventTarget {
       throw new TypeError("the timeout is not a whole number in 0..2^53-1");
     }
     const signal = newSignal();
-    setTimeout(() => signalAbort(signal, new DOMException("the signal timed out", "TimeoutError")), milliseconds);
+    setTimeout(() => signalAbort(signal, domException("the signal timed out", "TimeoutError")), milliseconds);
     return signal;
   }
 
@@ -402,7 +402,7 @@ export function addAbortStep(signal: AbortSignal, step: () => void): () => void 
 }
 
 function abortError(): DOMException {
-  return new DOMException("the signal is aborted without reason", "AbortError");
+  return domException("This operation was aborted", "AbortError");
 }
 
 /** Make `signal` a dependent of `source`. */
@@ -491,4 +491,23 @@ export function targetListeners(target: EventTarget, type: string): EventListene
   return listenersOf(target)
     .filter((listener) => listener.type === type && !listener.removed)
     .map((listener) => listener.callback);
+}
+
+/**
+ * A `DOMException` whose stack starts with its name and its message, as in Node: QuickJS-NG gives it the frames only.
+ *
+ * @param message The message.
+ * @param name The name, such as `AbortError`.
+ * @returns The exception.
+ */
+function domException(message: string, name: string): DOMException {
+  const exception = new DOMException(message, name);
+  const frames = String(exception.stack ?? "");
+  Object.defineProperty(exception, "stack", {
+    value: `${name}: ${message}${frames === "" ? "" : `\n${frames}`}`,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
+  return exception;
 }

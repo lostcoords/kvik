@@ -98,6 +98,13 @@ fn add_memory<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
         })?,
     )?;
     object.set(
+        "processResident",
+        Function::new(ctx, "processResident", 0, |ctx, _args| match resident_bytes() {
+            Some(bytes) => byte_count(bytes).into_js(ctx),
+            None => Ok(ctx.undefined()),
+        })?,
+    )?;
+    object.set(
         "processUmask",
         Function::new(ctx, "processUmask", 1, |ctx, args| {
             let next = args.get::<Option<u32>>(0)?;

@@ -111,4 +111,7 @@ declare module "kvik:internal/process/native" {
 
   /** The file mode creation mask; with `mask`, set it. Give the mask before the call. */
   export function processUmask(mask: number | undefined): number;
+
+  /** The resident bytes of the process where the system gives them cheaply (Linux), else `undefined`. */
+  export function processResident(): number | undefined;
 }
