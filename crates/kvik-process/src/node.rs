@@ -1,14 +1,16 @@
 //! The natives of the `process` of Node: the facts of the process, the environment, the working folder, signals to
 //! other processes, the standard output and error, the terminal size, and the clocks.
 
-use std::io::Write;
+use std::cell::{Cell, RefCell};
+use std::io::{self, Write};
+use std::os::fd::AsRawFd as _;
 use std::rc::Rc;
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
-use kvik_core::engine::{Ctx, Function, IntoJs, Object, Persistent, Thrown, Value};
+use kvik_core::engine::{Ctx, Function, IntoJs, Object, Persistent, Promise, Thrown, Uint8Array, Value};
 use kvik_core::error::FaultHook;
-use kvik_core::native::{reject, state};
+use kvik_core::native::{Operations, reject, state};
 use kvik_core::os::SystemError;
 use rustix::process::{Pid, Signal};
 
@@ -355,6 +357,219 @@ fn add_hooks<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     )
 }
 
+/// The most bytes read from fd 0 in one chunk.
+const STDIN_CHUNK: usize = 64 * 1024;
+
+/// Guard that clears `in_flight` and closes the stdin cancel pipe if dropped before its blocking read completes, so a
+/// stopped runtime never hangs waiting on fd 0.
+struct StdinCancelGuard {
+    tx: Rc<RefCell<Option<io::PipeWriter>>>,
+    in_flight: Rc<Cell<bool>>,
+    armed: bool,
+}
+
+impl Drop for StdinCancelGuard {
+    fn drop(&mut self) {
+        self.in_flight.set(false);
+        if self.armed {
+            self.tx.borrow_mut().take();
+        }
+    }
+}
+
+/// Wait on fd 0 and `cancel_fd` using `select(2)` on Darwin/BSD where `poll(2)` returns `POLLNVAL` on `/dev/tty`.
+/// Returns `Ok(true)` when fd 0 is ready and `Ok(false)` when cancelled.
+#[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+#[expect(
+    unsafe_code,
+    reason = "select(2) is required on Darwin/BSD where poll(2) returns POLLNVAL on /dev/tty"
+)]
+fn wait_stdin_select(cancel_fd: libc::c_int) -> io::Result<bool> {
+    loop {
+        let mut rfds = std::mem::MaybeUninit::<libc::fd_set>::zeroed();
+        let ready = unsafe {
+            libc::FD_ZERO(rfds.as_mut_ptr());
+            libc::FD_SET(libc::STDIN_FILENO, rfds.as_mut_ptr());
+            libc::FD_SET(cancel_fd, rfds.as_mut_ptr());
+            libc::select(
+                cancel_fd.max(libc::STDIN_FILENO) + 1,
+                rfds.as_mut_ptr(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        let rfds = unsafe { rfds.assume_init() };
+        if unsafe { libc::FD_ISSET(cancel_fd, &raw const rfds) } {
+            return Ok(false);
+        }
+        if unsafe { libc::FD_ISSET(libc::STDIN_FILENO, &raw const rfds) } {
+            return Ok(true);
+        }
+    }
+}
+
+/// Read one chunk from fd 0 without setting `O_NONBLOCK` on the shared descriptor, polling alongside `cancel_rx` so
+/// closing the cancel pipe wakes the blocking thread immediately.
+#[expect(
+    unsafe_code,
+    reason = "poll(2) and read(2) on fd 0 need direct libc calls to stay cancellable without O_NONBLOCK"
+)]
+fn read_stdin_chunk(cancel_rx: &io::PipeReader) -> io::Result<Option<Vec<u8>>> {
+    let mut buffer = vec![0_u8; STDIN_CHUNK];
+    let cancel_fd = cancel_rx.as_raw_fd();
+    loop {
+        let mut fds = [
+            libc::pollfd {
+                fd: libc::STDIN_FILENO,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: cancel_fd,
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), 2, -1) };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(error);
+        }
+        if fds[1].revents != 0 {
+            return Ok(None);
+        }
+        if fds[0].revents == 0 {
+            continue;
+        }
+        #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+        if (fds[0].revents & libc::POLLNVAL) != 0
+            && usize::try_from(cancel_fd).is_ok_and(|fd| fd < libc::FD_SETSIZE)
+            && unsafe { libc::isatty(libc::STDIN_FILENO) } == 1
+            && !wait_stdin_select(cancel_fd)?
+        {
+            return Ok(None);
+        }
+        let count = unsafe { libc::read(libc::STDIN_FILENO, buffer.as_mut_ptr().cast(), buffer.len()) };
+        if count < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            if error.kind() == io::ErrorKind::WouldBlock
+                && (fds[0].revents & (libc::POLLNVAL | libc::POLLERR | libc::POLLHUP)) == 0
+            {
+                continue;
+            }
+            return Err(error);
+        }
+        let Ok(len) = usize::try_from(count) else {
+            return Ok(None);
+        };
+        if len == 0 {
+            return Ok(None);
+        }
+        buffer.truncate(len);
+        return Ok(Some(buffer));
+    }
+}
+
+/// Convert a stdin read result into JS bytes, `undefined` for EOF, or a Node `SystemError`.
+fn settle_stdin(ctx: Ctx<'_>, result: io::Result<Option<Vec<u8>>>) -> Result<Value<'_>, Thrown> {
+    match result {
+        Ok(Some(bytes)) => Uint8Array::from_vec(ctx, bytes).and_then(|value| value.into_js(ctx)),
+        Ok(None) => Ok(ctx.undefined()),
+        Err(error) => Err(reject(ctx, SystemError::new(&error, "read"))),
+    }
+}
+
+/// Add the native stdin functions (`processStdinRead`, `processStdinPause`, `processStdinClose`).
+fn add_stdin<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
+    object.set(
+        "processStdinRead",
+        Function::new(ctx, "processStdinRead", 0, |ctx, _args| {
+            let host = state::<Rc<Host>>(ctx)?;
+            let mut stdin = host.stdin.borrow_mut();
+            if stdin.closed {
+                let (promise, resolve, _reject) = Promise::new(ctx)?;
+                resolve.call(&[ctx.undefined()])?;
+                return promise.into_js(ctx);
+            }
+            if stdin.in_flight.get() {
+                return Err(ctx.throw_error("stdin read already in progress"));
+            }
+            let cancel_rx = if let Some(reader) = stdin.cancel_rx.as_ref() {
+                Arc::clone(reader)
+            } else {
+                let (reader, writer) = io::pipe().map_err(|error| reject(ctx, SystemError::new(&error, "pipe")))?;
+                let reader = Arc::new(reader);
+                stdin.cancel_rx = Some(Arc::clone(&reader));
+                *stdin.cancel_tx.borrow_mut() = Some(writer);
+                reader
+            };
+            let cancel_tx = Rc::clone(&stdin.cancel_tx);
+            let in_flight = Rc::clone(&stdin.in_flight);
+            in_flight.set(true);
+            stdin
+                .operations
+                .promise(
+                    ctx,
+                    async move {
+                        let mut guard = StdinCancelGuard {
+                            tx: cancel_tx,
+                            in_flight,
+                            armed: true,
+                        };
+                        let result = tokio::task::spawn_blocking(move || read_stdin_chunk(&cancel_rx)).await;
+                        guard.armed = false;
+                        match result {
+                            Ok(outcome) => outcome,
+                            Err(_) => Ok(None),
+                        }
+                    },
+                    settle_stdin,
+                )
+                .and_then(|value| value.into_js(ctx))
+        })?,
+    )?;
+    object.set(
+        "processStdinPause",
+        Function::new(ctx, "processStdinPause", 0, |ctx, _args| {
+            let host = state::<Rc<Host>>(ctx)?;
+            let mut stdin = host.stdin.borrow_mut();
+            stdin.cancel_tx.borrow_mut().take();
+            stdin.cancel_tx = Rc::new(RefCell::new(None));
+            stdin.cancel_rx.take();
+            stdin.in_flight = Rc::new(Cell::new(false));
+            stdin.operations = Operations::default();
+            Ok(ctx.undefined())
+        })?,
+    )?;
+    object.set(
+        "processStdinClose",
+        Function::new(ctx, "processStdinClose", 0, |ctx, _args| {
+            let host = state::<Rc<Host>>(ctx)?;
+            let mut stdin = host.stdin.borrow_mut();
+            stdin.closed = true;
+            stdin.cancel_tx.borrow_mut().take();
+            stdin.cancel_rx.take();
+            stdin.in_flight.set(false);
+            stdin.operations.close();
+            Ok(ctx.undefined())
+        })?,
+    )
+}
+
 /// Add the natives of the standard streams and the clock.
 fn add_io<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     object.set(
@@ -362,22 +577,23 @@ fn add_io<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
         Function::new(ctx, "processWrite", 2, |ctx, args| {
             let bytes = args.get::<Vec<u8>>(0)?;
             let written = if args.get::<bool>(1)? {
-                std::io::stderr().write_all(&bytes)
+                io::stderr().write_all(&bytes)
             } else {
-                let mut stdout = std::io::stdout().lock();
+                let mut stdout = io::stdout().lock();
                 stdout.write_all(&bytes).and_then(|()| stdout.flush())
             };
             written.map_err(|error| reject(ctx, SystemError::new(&error, "write")))?;
             Ok(ctx.undefined())
         })?,
     )?;
+    add_stdin(ctx, object)?;
     object.set(
         "processTerminal",
         Function::new(ctx, "processTerminal", 1, |ctx, args| {
             let size = match args.get::<i32>(0)? {
-                0 => terminal_size(std::io::stdin()),
-                1 => terminal_size(std::io::stdout()),
-                2 => terminal_size(std::io::stderr()),
+                0 => terminal_size(io::stdin()),
+                1 => terminal_size(io::stdout()),
+                2 => terminal_size(io::stderr()),
                 _ => None,
             };
             let Some((columns, rows)) = size else {

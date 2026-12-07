@@ -97,6 +97,15 @@ declare module "kvik:internal/process/native" {
   /** Write `bytes` to the standard error with `stderr`, else to the standard output, as `console` writes. */
   export function processWrite(bytes: Uint8Array, stderr: boolean): void;
 
+  /** Read the next chunk from fd 0, or `undefined` at EOF or after close. A failure rejects with the `Error` of Node. */
+  export function processStdinRead(): Promise<Uint8Array<ArrayBuffer> | undefined>;
+
+  /** Cancel any pending `processStdinRead` while keeping fd 0 open for a later `resume`. */
+  export function processStdinPause(): void;
+
+  /** Stop reading fd 0 for this runtime and cancel any pending `processStdinRead`. */
+  export function processStdinClose(): void;
+
   /** The size of the terminal of the stream `fd` (0, 1, or 2), or `undefined` when it is no terminal. */
   export function processTerminal(fd: number): { readonly columns?: number; readonly rows?: number } | undefined;
 

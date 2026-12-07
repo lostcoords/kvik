@@ -80,6 +80,12 @@ impl<'js> Promise<'js> {
         // SAFETY: QuickJS gives the result with a new reference.
         unsafe { ctx.value(qjs::JS_PromiseResult(ctx.as_ptr(), self.0.as_raw())) }
     }
+
+    /// Mark the promise as handled so QuickJS does not report it to the host rejection tracker.
+    pub fn mark_handled(&self) {
+        // SAFETY: `self.0` is a live promise value owned by this context.
+        unsafe { qjs::JS_PromiseMarkAsHandled(self.ctx().as_ptr(), self.0.as_raw()) };
+    }
 }
 
 crate::object::object_type!(Promise);

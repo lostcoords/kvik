@@ -894,3 +894,406 @@ test("step", async (t) => { await t.step("inner", () => { throw 42; }); });
         .collect();
     assert_eq!(errors, ["error: 'str'", "error: { a: 1, b: [ 2 ] }", "error: 42"]);
 }
+
+/// Writing to a closed stdout pipe returns `false`, passes `EPIPE` to the write callback, and emits `error`.
+#[test]
+fn stdout_write_epipe_calls_callback_and_emits_error() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    let folder = kvik_core::testing::folder("kvik-cli-stdout-epipe");
+    std::fs::write(
+        folder.join("main.js"),
+        r#"const events = [];
+           process.stdout.on("error", (error) => {
+             events.push(`event:${error.code}:${error.syscall}`);
+             process.stderr.write(`${events.join(",")}\n`);
+           });
+           process.stderr.write("ready\n");
+           process.stdin.once("data", () => {
+             const ok = process.stdout.write("hello\n", (error) => {
+               events.push(`cb:${error?.code}:${error?.syscall}`);
+             });
+             events.push(`ret:${ok}`);
+             process.stdin.destroy();
+           });"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args(["run", "main.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut ready = String::new();
+    stderr.read_line(&mut ready).unwrap();
+    assert_eq!(ready, "ready\n");
+    drop(child.stdout.take());
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"go\n").unwrap();
+    drop(stdin);
+    let mut rest = String::new();
+    stderr.read_line(&mut rest).unwrap();
+    let status = child.wait().unwrap();
+
+    assert_eq!(status.code(), Some(0));
+    assert_eq!(rest, "ret:false,cb:EPIPE:write,event:EPIPE:write\n");
+}
+
+/// `process.stdout.write` flushes synchronously before returning, so bytes reach the pipe even before `SIGKILL`.
+#[test]
+fn stdout_write_is_synchronous_and_flushed() {
+    let run = kvik(
+        "stdout-sync-flush",
+        &[(
+            "main.js",
+            r#"process.stdout.write("flushed-sync\n");
+               process.kill(process.pid, "SIGKILL");"#,
+        )],
+        &["run", "main.js"],
+    );
+
+    assert_eq!(run.signal, Some(libc::SIGKILL));
+    assert_eq!(run.stdout, "flushed-sync\n");
+}
+
+/// `process.stdin` reads split UTF-8 chunks from a pipe, and piping it to `stdout` does not end `stdout` even when
+/// `globalThis.process` is cleared (`_isStdio`).
+#[test]
+fn stdin_reads_split_utf8_from_pipe_and_pipes_to_stdout() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+
+    let folder = kvik_core::testing::folder("kvik-cli-stdin-pipe");
+    std::fs::write(
+        folder.join("utf8.js"),
+        r#"process.stdin.setEncoding("utf8");
+           const chunks = [];
+           const iter = process.stdin[Symbol.asyncIterator]();
+           const first = iter.next();
+           process.stderr.write("ready\n");
+           const r1 = await first;
+           if (!r1.done) chunks.push(r1.value);
+           process.stderr.write("got-first\n");
+           for await (const chunk of iter) chunks.push(chunk);
+           process.stdout.write(`${chunks.join("")}|${chunks.length}|${process.stdin.readableEnded}\n`);"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args(["run", "utf8.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut line = String::new();
+    stderr.read_line(&mut line).unwrap();
+    assert_eq!(line, "ready\n");
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"h\xc3").unwrap();
+    stdin.flush().unwrap();
+    line.clear();
+    stderr.read_line(&mut line).unwrap();
+    assert_eq!(line, "got-first\n");
+    stdin.write_all(b"\xa9!").unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "hé!|2|true\n");
+
+    std::fs::write(
+        folder.join("pipe.js"),
+        r#"const { stdin, stdout } = process;
+           globalThis.process = undefined;
+           stdin.pipe(stdout);
+           stdin.on("end", () => {
+             setTimeout(() => {
+               stdout.write(`|${stdout.writable}|${stdout.writableEnded}\n`);
+             }, 10);
+           });"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args(["run", "pipe.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    stdin.write_all(b"piped-data").unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "piped-data|true|false\n");
+}
+
+/// `process.stdin` reads a regular file redirected onto fd 0 as `Buffer` chunks until EOF.
+#[test]
+fn stdin_reads_from_regular_file() {
+    let folder = kvik_core::testing::folder("kvik-cli-stdin-file");
+    let input_path = folder.join("input.txt");
+    std::fs::write(&input_path, "line 1\nline 2\n").unwrap();
+    std::fs::write(
+        folder.join("main.js"),
+        r#"const chunks = [];
+           let allBuffers = true;
+           for await (const chunk of process.stdin) {
+             if (!Buffer.isBuffer(chunk)) allBuffers = false;
+             chunks.push(chunk);
+           }
+           process.stdout.write(`${allBuffers}:${Buffer.concat(chunks).toString("utf8")}`);"#,
+    )
+    .unwrap();
+    let file = std::fs::File::open(&input_path).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args(["run", "main.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdin(std::process::Stdio::from(file))
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "true:line 1\nline 2\n");
+}
+
+/// Destroying `process.stdin` while a read is blocked in `poll(2)` on an open pipe cancels the blocking thread, emits
+/// `'close'`, rejects `for await` with `ERR_STREAM_PREMATURE_CLOSE`, invokes `finished()`, and exits promptly.
+#[test]
+fn stdin_destroy_on_open_pipe_exits_promptly() {
+    let folder = kvik_core::testing::folder("kvik-cli-stdin-destroy");
+    std::fs::write(
+        folder.join("main.js"),
+        r#"import { finished } from "node:stream";
+           const events = [];
+           process.stdin.on("close", () => events.push("close"));
+           finished(process.stdin, (error) => events.push(`finished:${error?.code ?? "ok"}`));
+           setTimeout(() => process.stdin.destroy(), 30);
+           try {
+             for await (const _chunk of process.stdin) {}
+           } catch (error) {
+             events.push(`iter:${error.code}`);
+           }
+           process.stdout.write(`${events.join(",")}\n`);"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args(["run", "main.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            _ = child.kill();
+            _ = child.wait();
+            panic!("child hung after process.stdin.destroy() with open pipe");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    drop(stdin);
+    let mut stdout = String::new();
+    std::io::Read::read_to_string(&mut child.stdout.take().unwrap(), &mut stdout).unwrap();
+    assert_eq!(status.code(), Some(0));
+    assert!(stdout.contains("close"), "stdout: {stdout}");
+    assert!(
+        stdout.contains("finished:ERR_STREAM_PREMATURE_CLOSE"),
+        "stdout: {stdout}"
+    );
+    assert!(stdout.contains("iter:ERR_STREAM_PREMATURE_CLOSE"), "stdout: {stdout}");
+}
+
+/// Pausing `process.stdin` cancels the pending read so an open pipe does not keep the process alive, and resuming again
+/// continues reading fd 0.
+#[test]
+fn stdin_pause_exits_and_resume_reads_again() {
+    use std::io::Write as _;
+
+    let folder = kvik_core::testing::folder("kvik-cli-stdin-pause");
+    std::fs::write(
+        folder.join("pause.js"),
+        r"process.stdin.resume();
+           setTimeout(() => process.stdin.pause(), 30);",
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args(["run", "pause.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let stdin = child.stdin.take().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if std::time::Instant::now() >= deadline {
+            _ = child.kill();
+            _ = child.wait();
+            panic!("child hung after process.stdin.pause() with open pipe");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+    drop(stdin);
+    assert_eq!(status.code(), Some(0));
+
+    std::fs::write(
+        folder.join("resume.js"),
+        r#"const chunks = [];
+           process.stdin.on("data", (chunk) => chunks.push(chunk));
+           process.stdin.on("end", () => process.stdout.write(Buffer.concat(chunks).toString("utf8")));
+           setTimeout(() => {
+             process.stdin.pause();
+             setTimeout(() => process.stdin.resume(), 20);
+           }, 20);"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args(["run", "resume.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    stdin.write_all(b"after-resume\n").unwrap();
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "after-resume\n");
+}
+
+/// `process.stdin` redirected from `/dev/null` reaches EOF immediately with zero chunks.
+#[test]
+fn stdin_dev_null_ends_immediately() {
+    let folder = kvik_core::testing::folder("kvik-cli-stdin-null");
+    std::fs::write(
+        folder.join("main.js"),
+        r"let count = 0;
+           for await (const _chunk of process.stdin) count += 1;
+           process.stdout.write(`${count}:${process.stdin.readableEnded}\n`);",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args(["run", "main.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "0:true\n");
+}
+
+/// Reading `process.stdin` when fd 0 is not readable (write-only) emits an `EBADF` error with syscall `"read"`.
+#[test]
+#[expect(
+    unsafe_code,
+    reason = "pre_exec redirects fd 0 to a write-only /dev/null in the child before exec"
+)]
+fn stdin_unreadable_fd_emits_ebadf() {
+    use std::os::unix::process::CommandExt;
+
+    let folder = kvik_core::testing::folder("kvik-cli-stdin-ebadf");
+    std::fs::write(
+        folder.join("main.js"),
+        r#"process.stdin.on("error", (error) => {
+             process.stdout.write(`${error.code}:${error.syscall}\n`);
+           });
+           process.stdin.resume();"#,
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
+    command
+        .args(["run", "main.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    unsafe {
+        command.pre_exec(|| {
+            let fd = libc::open(c"/dev/null".as_ptr(), libc::O_WRONLY);
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if libc::dup2(fd, libc::STDIN_FILENO) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if fd != libc::STDIN_FILENO {
+                libc::close(fd);
+            }
+            Ok(())
+        });
+    }
+    let output = command.output().unwrap();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "EBADF:read\n");
+}
+
+/// Accessing `process.stdout`/`stdin` lazily before importing `node:stream` still shares the same `node:stream` classes.
+#[test]
+fn stdio_lazy_load_shares_node_stream_identity() {
+    let run = kvik(
+        "stdio-lazy-identity",
+        &[(
+            "main.js",
+            r#"const out = process.stdout;
+               const input = process.stdin;
+               const { Readable, Writable } = await import("node:stream");
+               console.log(out instanceof Writable, input instanceof Readable);"#,
+        )],
+        &["run", "main.js"],
+    );
+    assert_eq!(
+        (run.code, run.stderr.as_str(), run.stdout.as_str()),
+        (Some(0), "", "true true\n")
+    );
+}

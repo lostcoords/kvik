@@ -557,3 +557,80 @@ fn the_loader_and_the_interrupt_handler_drop_what_they_keep_before_the_runtime()
     drop(object);
     drop(engine);
 }
+
+#[test]
+fn import_sync_caches_shares_identity_and_escapes_special_names() {
+    let host = Host::new(&[
+        ("/mod.js", "export const token = {}; export default 7;"),
+        ("/special\"\\1\u{2028}.js", "export const ok = true;"),
+    ]);
+    let log = host.log.clone();
+    let engine = engine_with(host);
+    let ctx = engine.ctx();
+
+    let first = Object::from_value(ctx.import_sync("/mod.js").unwrap()).unwrap();
+    let second = Object::from_value(ctx.import_sync("/mod.js").unwrap()).unwrap();
+    assert_eq!(first.get::<i32>("default").unwrap(), 7);
+    assert_eq!(log.loaded.borrow().as_slice(), &["/mod.js"]);
+
+    let esm = Object::from_value(import(&engine, "/mod.js").unwrap()).unwrap();
+    let same: bool = Function::from_value(ctx.eval("(a, b, c) => a === b && b === c", "eq.js").unwrap())
+        .unwrap()
+        .call(&[
+            first.get::<Value<'_>>("token").unwrap(),
+            second.get::<Value<'_>>("token").unwrap(),
+            esm.get::<Value<'_>>("token").unwrap(),
+        ])
+        .and_then(|value| FromJs::from_js(&value))
+        .unwrap();
+    assert!(same);
+
+    let special = Object::from_value(ctx.import_sync("/special\"\\1\u{2028}.js").unwrap()).unwrap();
+    assert!(special.get::<bool>("ok").unwrap());
+}
+
+#[test]
+fn import_sync_marks_failed_and_async_promises_handled_and_rejects_reentrancy() {
+    let host = Host::new(&[
+        ("/throws.js", "throw new Error('boom');"),
+        ("/async.js", "await Promise.resolve(); throw new Error('late');"),
+        ("/reentrant.js", "globalThis.syncLoad('/reentrant.js');"),
+    ]);
+    let engine = engine_with(host);
+    let ctx = engine.ctx();
+
+    let unhandled = Rc::new(RefCell::new(Vec::<String>::new()));
+    let seen = Rc::clone(&unhandled);
+    engine.set_unhandled(move |_ctx, _promise, reason| {
+        seen.borrow_mut().push(field(reason, "message"));
+        Ok(())
+    });
+
+    ctx.globals()
+        .set(
+            "syncLoad",
+            Function::new(ctx, "syncLoad", 1, |ctx, args| {
+                let name = args.get::<String>(0)?;
+                ctx.import_sync(&name)
+            })
+            .unwrap(),
+        )
+        .unwrap();
+
+    ctx.macrotask(|| {
+        assert!(ctx.import_sync("/throws.js").is_err());
+        assert_eq!(field(&ctx.catch(), "message"), "boom");
+
+        assert!(ctx.import_sync("/async.js").is_err());
+        assert!(field(&ctx.catch(), "message").contains("async module"));
+
+        assert!(ctx.import_sync("/reentrant.js").is_err());
+        assert!(field(&ctx.catch(), "message").contains("re-entrantly"));
+    });
+    _ = engine.turn();
+    assert!(
+        unhandled.borrow().is_empty(),
+        "unexpected unhandled rejections: {:?}",
+        unhandled.borrow()
+    );
+}

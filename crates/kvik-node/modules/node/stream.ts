@@ -930,7 +930,11 @@ readableProto.pipe = function pipe(this: Reading, dest: Writing, options?: { end
   const state = this._readableState;
   state.pipes.push(dest);
   const stdio = (globalThis as { process?: { stdout?: unknown; stderr?: unknown } }).process;
-  const doEnd = options?.end !== false && dest !== stdio?.stdout && dest !== stdio?.stderr;
+  const doEnd =
+    options?.end !== false &&
+    !(dest as { _isStdio?: boolean })._isStdio &&
+    dest !== stdio?.stdout &&
+    dest !== stdio?.stderr;
   const unpipe = () => this.unpipe(dest);
   const onend = () => dest.end();
   const endFn = doEnd ? onend : unpipe;

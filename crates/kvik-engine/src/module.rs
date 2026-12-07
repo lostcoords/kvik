@@ -3,7 +3,10 @@
 //! QuickJS asks the [`Loader`] to resolve each import name against the name of the importer, and to load each module
 //! that it has not loaded yet. A failure of either one rejects the import with the exception that the loader threw.
 
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, c_char, c_int, c_void};
+use std::fmt::Write as _;
 use std::ptr::{self, NonNull};
 use std::rc::Rc;
 
@@ -14,6 +17,7 @@ use crate::ctx::{Ctx, c_string};
 use crate::engine::Engine;
 use crate::error::{Result, Thrown};
 use crate::object::Object;
+use crate::persistent::Persistent;
 use crate::value::Value;
 
 /// The module loader of a host.
@@ -221,6 +225,105 @@ impl<'js> Ctx<'js> {
         *shared.main.borrow_mut() = Some(resolved.clone());
         self.import(&resolved)
     }
+
+    /// Synchronously load, link, and evaluate `name`, returning its module namespace object.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Thrown`] when resolving, loading, linking, or evaluating fails, when `name` uses top-level `await`, or
+    /// when `name` is already being synchronously imported re-entrantly.
+    pub fn import_sync(self, name: &str) -> Result<Value<'js>> {
+        let loader = self
+            .shared()
+            .loader
+            .borrow()
+            .clone()
+            .ok_or_else(|| self.throw_error("the engine has no module loader"))?;
+        let resolved = loader.resolve(self, "", name)?;
+        let state = self.userdata::<SyncImports>().unwrap_or_else(|| {
+            let state = SyncImports::default();
+            self.set_userdata(state);
+            self.userdata::<SyncImports>()
+                .unwrap_or_else(|| unreachable!("just inserted SyncImports"))
+        });
+        if let Some(cached) = state.cached.borrow().get(&resolved) {
+            return Ok(cached.restore(self));
+        }
+        if !state.loading.borrow_mut().insert(resolved.clone()) {
+            return Err(self.throw_error(&format!("cannot re-entrantly import '{resolved}'")));
+        }
+        let _guard = LoadingGuard {
+            state: Rc::clone(&state),
+            name: resolved.clone(),
+        };
+        let literal = js_string_literal(&resolved);
+        let source = format!("import * as ns from {literal}; export {{ ns }};");
+        let code = Code::text(self, source, "")?;
+        let definition = code.definition();
+        // SAFETY: `JS_EvalFunction` takes ownership of its argument, so we duplicate `code.module` first.
+        let evaluated = unsafe {
+            let dup = qjs::JS_DupValue(self.as_ptr(), code.module.as_raw());
+            self.check(qjs::JS_EvalFunction(self.as_ptr(), dup))?
+        };
+        if let Some(promise) = crate::Promise::from_value(evaluated) {
+            match promise.state() {
+                crate::PromiseState::Fulfilled => {}
+                crate::PromiseState::Rejected => {
+                    promise.mark_handled();
+                    return Err(self.throw(promise.result()));
+                }
+                crate::PromiseState::Pending => {
+                    promise.mark_handled();
+                    return Err(self.throw_error(&format!("cannot synchronously import async module '{resolved}'")));
+                }
+            }
+        }
+        // SAFETY: `definition` is a resolved and evaluated module owned by this context.
+        let wrapper_ns = unsafe { self.check(qjs::JS_GetModuleNamespace(self.as_ptr(), definition.as_ptr()))? };
+        let namespace: Value<'js> = Object::from_value_unchecked(wrapper_ns).get("ns")?;
+        state.cached.borrow_mut().insert(resolved, Persistent::save(&namespace));
+        Ok(namespace)
+    }
+}
+
+/// Per-context cache and re-entrancy guard for [`Ctx::import_sync`].
+#[derive(Default)]
+struct SyncImports {
+    cached: RefCell<HashMap<String, Persistent>>,
+    loading: RefCell<HashSet<String>>,
+}
+
+/// Removes an in-progress module name from [`SyncImports::loading`] when [`Ctx::import_sync`] exits.
+struct LoadingGuard {
+    state: Rc<SyncImports>,
+    name: String,
+}
+
+impl Drop for LoadingGuard {
+    fn drop(&mut self) {
+        self.state.loading.borrow_mut().remove(&self.name);
+    }
+}
+
+/// Encode `text` as a strict-mode JavaScript double-quoted string literal.
+fn js_string_literal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{2028}' || c == '\u{2029}' => {
+                _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
 }
 
 /// The string of `atom`.

@@ -13,7 +13,9 @@ mod signals;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::io::Write;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use kvik_core::native::Operations;
 use kvik_core::{Error, Extension, Handle, Runtime};
 
 /// The name of the native module of `kvik:process`.
@@ -134,6 +136,31 @@ struct Host {
     signals: RefCell<Vec<(i32, String, signals::Subscription)>>,
     /// The channel into the local signal dispatch task of this runtime.
     signal_tx: OnceCell<tokio::sync::mpsc::UnboundedSender<i32>>,
+    /// The cancellable native reader of fd 0 (`process.stdin`).
+    stdin: RefCell<StdinState>,
+}
+
+/// Native state for `process.stdin` reads on fd 0.
+#[derive(Default)]
+pub(crate) struct StdinState {
+    /// Read end of the cancel pipe shared with in-flight `poll(2)` reads.
+    pub(crate) cancel_rx: Option<Arc<std::io::PipeReader>>,
+    /// Write end of the cancel pipe; dropping it wakes `poll(2)` with `POLLHUP`.
+    pub(crate) cancel_tx: Rc<RefCell<Option<std::io::PipeWriter>>>,
+    /// Whether a blocking read is currently active for the current cancel pipe.
+    pub(crate) in_flight: Rc<Cell<bool>>,
+    /// Whether `processStdinClose` closed stdin for this runtime.
+    pub(crate) closed: bool,
+    /// In-flight reads, aborted on close or host drop.
+    pub(crate) operations: Operations,
+}
+
+impl Drop for StdinState {
+    fn drop(&mut self) {
+        self.cancel_tx.borrow_mut().take();
+        self.cancel_rx.take();
+        self.operations.close();
+    }
 }
 
 impl Default for Host {
@@ -150,6 +177,7 @@ impl Default for Host {
             handle: OnceCell::new(),
             signals: RefCell::default(),
             signal_tx: OnceCell::new(),
+            stdin: RefCell::default(),
         }
     }
 }

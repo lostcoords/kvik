@@ -5,22 +5,19 @@
  */
 declare module "node:process" {
   import type { EventEmitter } from "node:events";
+  import type { Readable, Writable } from "node:stream";
 
   /** `process.stdout` and `process.stderr`. */
-  interface OutputStream extends EventEmitter {
+  interface OutputStream extends Writable {
     readonly fd: 1 | 2;
-    readonly writable: true;
     /** `true` on a terminal, and else missing. */
     readonly isTTY?: true;
     readonly columns?: number;
     readonly rows?: number;
-    /** Write `chunk`, a string in `encoding` (UTF-8 by default) or bytes, and call `callback` after it. */
-    write: (chunk: string | Uint8Array, encoding?: string | (() => void), callback?: () => void) => boolean;
-    end: (chunk?: string | Uint8Array | (() => void), encoding?: string | (() => void), callback?: () => void) => this;
   }
 
-  /** `process.stdin`: its descriptor, and `isTTY` on a terminal. */
-  interface InputStream extends EventEmitter {
+  /** `process.stdin`: a `Readable` of file descriptor 0, with `isTTY` on a terminal. */
+  interface InputStream extends Readable {
     readonly fd: 0;
     readonly isTTY?: true;
   }

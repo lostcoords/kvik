@@ -10,4 +10,7 @@ declare module "kvik:internal/native" {
 
   /** Make `context` the async context of the running code, until the callback around it ends. */
   export function setAsyncContext(context: unknown): void;
+
+  /** Synchronously load and evaluate a synchronous module, returning its namespace object. */
+  export function importSync<T = Record<string, unknown>>(name: string): T;
 }
