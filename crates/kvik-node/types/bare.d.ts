@@ -29,3 +29,13 @@ declare module "events" {
   export * from "node:events";
   export { default } from "node:events";
 }
+
+declare module "stream" {
+  export * from "node:stream";
+  export { default } from "node:stream";
+}
+
+declare module "stream/promises" {
+  export * from "node:stream/promises";
+  export { default } from "node:stream/promises";
+}

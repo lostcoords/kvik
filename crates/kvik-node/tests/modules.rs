@@ -36,14 +36,17 @@ async fn each_module_has_a_default_export_and_named_exports() {
         import path, { join, posix } from "node:path";
         import posixPath from "node:path/posix";
         import url, { fileURLToPath } from "node:url";
+        import stream, { Readable, Stream } from "node:stream";
+        import promises, { pipeline } from "node:stream/promises";
         globalThis.result = JSON.stringify([
           buffer.Buffer === Buffer, path.join === join, path.posix === path, posix === path, posixPath === path,
           url.fileURLToPath === fileURLToPath, url.URL === URL, url.URLSearchParams === URLSearchParams,
+          stream === Stream, stream.Readable === Readable, stream.promises === promises, promises.pipeline === pipeline,
         ]);
         "#,
     )
     .await;
-    assert_eq!(result, "[true,true,true,true,true,true,true,true]");
+    assert_eq!(result, "[true,true,true,true,true,true,true,true,true,true,true,true]");
 }
 
 #[tokio::test(flavor = "local")]
@@ -56,11 +59,13 @@ async fn a_bare_name_is_the_module_of_node() {
         import { fileURLToPath } from "url";
         import { join } from "path";
         import { basename } from "path/posix";
-        globalThis.result = [Buffer.from("a").toString("hex"), path.join("a", "b"), fileURLToPath("file:///x"), join("c", "d"), basename("/e/f")].join(" ");
+        import { Readable } from "stream";
+        import { finished } from "stream/promises";
+        globalThis.result = [Buffer.from("a").toString("hex"), path.join("a", "b"), fileURLToPath("file:///x"), join("c", "d"), basename("/e/f"), typeof Readable.from, typeof finished].join(" ");
         "#,
     )
     .await;
-    assert_eq!(result, "61 a/b /x c/d f");
+    assert_eq!(result, "61 a/b /x c/d f function function");
 }
 
 #[tokio::test(flavor = "local")]
