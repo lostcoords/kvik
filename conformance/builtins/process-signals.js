@@ -29,3 +29,12 @@ process.on("SIGTERM", (name) => {
 setTimeout(() => process.kill(process.pid, "SIGTERM"), 10);
 
 process.on("SIGINT", () => console.log("never"));
+
+const keep = setTimeout(() => console.log("never"), 2000);
+setTimeout(() => {
+  process.once("SIGUSR1", (name) => {
+    console.log("lone once", name, process.listenerCount("SIGUSR1"));
+    clearTimeout(keep);
+  });
+  process.kill(process.pid, "SIGUSR1");
+}, 30);

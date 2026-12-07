@@ -74,7 +74,8 @@ fn failure<'js>(ctx: Ctx<'js>, errno: rustix::io::Errno, syscall: &'static str) 
 /// Receive the signal `number`, named `name`, from now until the runtime ends, once for each runtime: each one calls
 /// the signal hook of `node:process`, and a signal that no listener hears acts as the default of the system, which ends
 /// the process for most signals, as after `uv_signal_stop` in Node. The watch keeps no hold: a program with only a
-/// listener of a signal ends, as in Node.
+/// listener of a signal ends, as in Node. Two differences from Node: tokio merges the signals that come before the watch
+/// runs into one, and its handler stays for the life of the process, so after the runtime ends the signal does nothing.
 fn watch_signal(ctx: Ctx<'_>, name: String, number: i32) -> rustix::io::Result<()> {
     let host = state::<Rc<Host>>(ctx).map_err(|_| rustix::io::Errno::INVAL)?;
     if host.signals.borrow().contains(&number) {
@@ -108,16 +109,40 @@ fn watch_signal(ctx: Ctx<'_>, name: String, number: i32) -> rustix::io::Result<(
             });
             match heard {
                 Ok(true) => {}
-                Ok(false) => {
-                    _ = std::io::stdout().flush();
-                    _ = std::io::stderr().flush();
-                    _ = signal_hook::low_level::emulate_default_handler(number);
-                }
+                Ok(false) => default_action(number),
                 Err(_) => return,
             }
         }
     });
     Ok(())
+}
+
+/// Act as the default of the system for the signal `number`, after a write of the buffered output. signal-hook stops
+/// the process with SIGSTOP for SIGTSTP, SIGTTIN, and SIGTTOU, but the kernel discards them in an orphaned process
+/// group, and so does Node.
+fn default_action(number: i32) {
+    _ = std::io::stdout().flush();
+    _ = std::io::stderr().flush();
+    let stops = [Signal::TSTP, Signal::TTIN, Signal::TTOU]
+        .iter()
+        .any(|signal| signal.as_raw() == number);
+    if !(stops && orphaned()) {
+        _ = signal_hook::low_level::emulate_default_handler(number);
+    }
+}
+
+/// Whether the process group is orphaned for job control, as the parent alone tells: the parent is in the same group,
+/// or in another session, so no shell can continue a stopped group.
+fn orphaned() -> bool {
+    let Some(parent) = rustix::process::getppid() else {
+        return true;
+    };
+    let same_group = rustix::process::getpgid(Some(parent)).is_ok_and(|group| group == rustix::process::getpgrp());
+    let same_session = matches!(
+        (rustix::process::getsid(None), rustix::process::getsid(Some(parent))),
+        (Ok(session), Ok(parent_session)) if session == parent_session
+    );
+    same_group || !same_session
 }
 
 /// The group of a negative `pid`.
