@@ -50,7 +50,7 @@ this work keeps the loop alive:
 
 - a timer that has not fired, or an interval that is not cleared;
 - a native operation that has not settled, such as a read, a write, a `fetch`, or the wait for a child program;
-- a listening socket and an open connection of `kvik:net`;
+- a listening server of `node:net`, and a read of an open socket;
 - an open `Terminal` of `kvik:tui`, until `terminal.close()`.
 
 The loop also runs each pending job of QuickJS, such as a promise reaction, before it ends.

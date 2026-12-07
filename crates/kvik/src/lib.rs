@@ -5,11 +5,11 @@
 //! such as its own HTTP client, calls the `install` function of each crate itself.
 //!
 //! - [`web`]: the web globals. Each other module builds on them.
-//! - [`node`]: the modules of Node that need no file, network, or process, `node:buffer`, `node:path`, and `node:url`,
-//!   and the globals `Buffer` and `global`.
+//! - [`node`]: the modules of Node that need no file, network, or process, such as `node:buffer`, `node:events`,
+//!   `node:path`, `node:stream`, and `node:url`, and the globals `Buffer` and `global`.
 //! - [`fetch`] (feature `fetch`, default): the globals `fetch`, `Headers`, `Request`, and `Response`.
 //! - [`fs`] (feature `fs`): the modules `node:fs` and `node:fs/promises`.
-//! - [`net`] (feature `net`): the module `kvik:net`, Unix sockets.
+//! - [`net`] (feature `net`): the module `node:net`, TCP and Unix sockets.
 //! - [`process`] (feature `process`): the module `kvik:process`.
 //! - [`tui`] (feature `tui`): the module `kvik:tui`. The host installs it.
 

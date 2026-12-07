@@ -1,6 +1,6 @@
 //! The errors of the operating system. A module of Node throws a [`SystemError`]: the `Error` of Node with the POSIX
-//! name, the error number, the system call, and the paths. `kvik:net` and `kvik:process` reject with an [`OsError`],
-//! a record that `kvik:internal/errors` turns into the class of Deno.
+//! name, the error number, the system call, and the paths. `kvik:process` rejects with an [`OsError`], a record
+//! that `kvik:internal/errors` turns into the class of Deno.
 
 use std::io;
 

@@ -1,4 +1,4 @@
-//! The native module of `kvik:net` exports what it declares.
+//! The native module of `node:net` exports what it declares.
 
 #[tokio::test(flavor = "local")]
 async fn the_native_module_exports_what_it_declares() {

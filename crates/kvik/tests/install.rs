@@ -10,7 +10,7 @@ async fn each_feature_gives_its_modules_and_its_globals_only_in_a_build_with_it(
         ("node:fs", cfg!(feature = "fs")),
         ("node:fs/promises", cfg!(feature = "fs")),
         ("node:path", true),
-        ("kvik:net", cfg!(feature = "net")),
+        ("node:net", cfg!(feature = "net")),
         ("kvik:process", cfg!(feature = "process")),
     ] {
         let imported = runtime.import(name).await;

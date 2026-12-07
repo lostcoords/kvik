@@ -1,5 +1,5 @@
-//! The module `kvik:net` of kvik: Unix sockets, with its native module `kvik:internal/net/native` and the connections of
-//! `kvik:internal/net/connection`. A host adds them to a runtime with [`install`].
+//! The module `node:net` of kvik: TCP and Unix sockets, with its native module `kvik:internal/net/native`, and the bare
+//! name `net`. A host adds them to a runtime with [`install`], after the modules of `kvik_node`, which give its streams.
 
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
@@ -8,10 +8,10 @@ mod net;
 
 use kvik_core::{Error, Extension, Runtime};
 
-/// The name of the native module of `kvik:net`.
+/// The name of the native module of `node:net`.
 pub const NATIVE: &str = "kvik:internal/net/native";
 
-/// The modules of `kvik:net`. They build on the web globals.
+/// The modules of `node:net`. They build on `node:stream` of `kvik_node`.
 const EXTENSION: Extension = Extension {
     modules: baked::MODULES,
     native: NATIVE,
@@ -19,7 +19,7 @@ const EXTENSION: Extension = Extension {
     globals: None,
 };
 
-/// Add `kvik:net` to `runtime`, before the first import of it.
+/// Add `node:net` to `runtime`, before the first import of it.
 ///
 /// # Errors
 ///
