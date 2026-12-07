@@ -375,9 +375,9 @@ error: AssertionError: Values are not equal.
     {
       a: [
         1,
--       2,
-+       3,
-      ],
+-       2
++       3
+      ]
     }
 
 
@@ -562,7 +562,7 @@ fn kvik_test_without_a_test_file_fails() {
 }
 
 #[test]
-fn kvik_test_shows_a_thrown_value_that_is_no_error_as_deno_does() {
+fn kvik_test_shows_a_thrown_value_that_is_no_error_as_inspect_does() {
     let run = kvik(
         "test-thrown-values",
         &[(
@@ -580,5 +580,5 @@ test("step", async (t) => { await t.step("inner", () => { throw 42; }); });
         .filter(|line| line.starts_with("error: "))
         .map(str::to_owned)
         .collect();
-    assert_eq!(errors, ["error: \"str\"", "error: { a: 1, b: [ 2 ] }", "error: 42"]);
+    assert_eq!(errors, ["error: 'str'", "error: { a: 1, b: [ 2 ] }", "error: 42"]);
 }

@@ -1,5 +1,5 @@
 # The result of each case when it was recorded. `mise run conformance -- --update-baseline` rewrites it.
-# builtins: 36/82
+# builtins: 44/82
 # packages: 0/58
 fail builtins/abort-controller
 fail builtins/assert-basics
@@ -12,19 +12,19 @@ pass builtins/buffer-errors
 pass builtins/buffer-numbers
 pass builtins/buffer-operations
 fail builtins/child-process-sync
-fail builtins/console-dir
+pass builtins/console-dir
 fail builtins/console-errors
-fail builtins/console-format
-fail builtins/console-format-number
+pass builtins/console-format
+pass builtins/console-format-number
 fail builtins/console-format-object
-fail builtins/console-group-count
-fail builtins/console-inspect-basic
+pass builtins/console-group-count
+pass builtins/console-inspect-basic
 fail builtins/console-inspect-collections
-fail builtins/console-inspect-nesting
+pass builtins/console-inspect-nesting
 pass builtins/console-streams
 fail builtins/crypto-basics
 pass builtins/events-async
-fail builtins/events-emitter
+pass builtins/events-emitter
 pass builtins/fs-argument-errors
 pass builtins/fs-callbacks
 pass builtins/fs-descriptors
@@ -77,7 +77,7 @@ pass builtins/uncaught-error
 pass builtins/uncaught-in-timer
 pass builtins/unhandled-rejection
 pass builtins/url-file
-fail builtins/url-inspect
+pass builtins/url-inspect
 fail builtins/url-legacy
 fail builtins/url-parse
 pass builtins/url-search-params

@@ -14,6 +14,12 @@ import { pairIterable, pairsOf, stateOf, usvString, webClass } from "kvik:intern
 
 type Pair = [name: string, value: string];
 
+/** The key of the method that `inspect` calls, as `util.inspect` of Node does. */
+const INSPECT = Symbol.for("nodejs.util.inspect.custom");
+
+/** The `inspect` that a custom method of `INSPECT` gets. */
+type Inspect = (value: unknown, options?: object) => string;
+
 interface UrlParts {
   href: string;
   origin: string;
@@ -278,3 +284,40 @@ export function queryOf(value: unknown): string | undefined {
 webClass(URL, "URL");
 webClass(URLSearchParams, "URLSearchParams");
 pairIterable(URLSearchParams, (target) => queryState(target).list);
+
+Object.defineProperty(URL.prototype, INSPECT, {
+  configurable: true,
+  writable: true,
+  /** The text of the URL in `console.log`, with its fields in the order of Node. */
+  value: function (this: URL, _depth: number, options: object, inspect: Inspect): string {
+    const fields = {
+      href: this.href,
+      origin: this.origin,
+      protocol: this.protocol,
+      username: this.username,
+      password: this.password,
+      host: this.host,
+      hostname: this.hostname,
+      port: this.port,
+      pathname: this.pathname,
+      search: this.search,
+      searchParams: this.searchParams,
+      hash: this.hash,
+    };
+    return `${this.constructor.name} ${inspect(fields, options)}`;
+  },
+});
+
+Object.defineProperty(URLSearchParams.prototype, INSPECT, {
+  configurable: true,
+  writable: true,
+  /** The text of the pairs in `console.log`, as Node writes them: `'name' => 'value'`. */
+  value: function (this: URLSearchParams, depth: number, options: { breakLength?: number }, inspect: Inspect): string {
+    const inner = { ...options, depth: depth - 1 };
+    const output = queryState(this).list.map((pair) => `${inspect(pair[0], inner)} => ${inspect(pair[1], inner)}`);
+    const length = output.reduce((total, entry) => total + entry.length + 2, -2);
+    const name = this.constructor.name;
+    if (length > (options.breakLength ?? 80)) return `${name} {\n  ${output.join(",\n  ")} }`;
+    return output.length > 0 ? `${name} { ${output.join(", ")} }` : `${name} {}`;
+  },
+});

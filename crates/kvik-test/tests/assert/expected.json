@@ -13,11 +13,11 @@
   },
   {
     "name": "assertNotEquals",
-    "outcome": "Expected actual: {\n  a: 1,\n} not to be: {\n  a: 1,\n}."
+    "outcome": "Expected actual: {\n  a: 1\n} not to be: {\n  a: 1\n}."
   },
   {
     "name": "assertNotEquals with message",
-    "outcome": "Expected actual: \"x\" not to be: \"x\": m"
+    "outcome": "Expected actual: 'x' not to be: 'x': m"
   },
   {
     "name": "assertNotEquals bigint",
@@ -61,11 +61,11 @@
   },
   {
     "name": "assertArrayIncludes",
-    "outcome": "Expected actual: \"[\n  1,\n  2,\n]\" to include: \"[\n  3,\n]\".\nmissing: [\n  3,\n]"
+    "outcome": "Expected actual: \"[\n  1,\n  2\n]\" to include: \"[\n  3\n]\".\nmissing: [\n  3\n]"
   },
   {
     "name": "assertArrayIncludes object",
-    "outcome": "Expected actual: \"[\n  {\n    a: 1,\n  },\n]\" to include: \"[\n  {\n    a: 2,\n  },\n]\": m\nmissing: [\n  {\n    a: 2,\n  },\n]"
+    "outcome": "Expected actual: \"[\n  {\n    a: 1\n  }\n]\" to include: \"[\n  {\n    a: 2\n  }\n]\": m\nmissing: [\n  {\n    a: 2\n  }\n]"
   },
   {
     "name": "assertArrayIncludes found",
@@ -117,35 +117,35 @@
   },
   {
     "name": "deep",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    {\n      a: {\n        b: [\n          1,\n-         2,\n+         3,\n        ],\n      },\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    {\n      a: {\n        b: [\n          1,\n-         2\n+         3\n        ]\n      }\n    }\n"
   },
   {
     "name": "missing key",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    {\n+     \"b-c\": 2,\n      a: 1,\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    {\n+     'b-c': 2,\n      a: 1\n    }\n"
   },
   {
     "name": "extra key",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    {\n      a: 1,\n-     b: 2,\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    {\n-     a: 1,\n-     b: 2\n+     a: 1\n    }\n"
   },
   {
     "name": "undefined key",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   {\n-     a: undefined,\n-   }\n+   {}\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   {\n-     a: undefined\n-   }\n+   {}\n"
   },
   {
     "name": "array length",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    [\n      1,\n      2,\n+     3,\n    ]\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    [\n      1,\n+     2,\n+     3\n-     2\n    ]\n"
   },
   {
     "name": "prototype",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   Point {\n+   {\n      x: 1,\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   Point {\n+   {\n      x: 1\n    }\n"
   },
   {
     "name": "class field",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Point {\n-     x: 1,\n+     x: 2,\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Point {\n-     x: 1\n+     x: 2\n    }\n"
   },
   {
     "name": "symbol key",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    {\n-     Symbol(s): 1,\n+     Symbol(s): 2,\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    {\n-     Symbol(s): 1\n+     Symbol(s): 2\n    }\n"
   },
   {
     "name": "date",
@@ -153,39 +153,39 @@
   },
   {
     "name": "typed array",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Uint8Array(2) [\n      1,\n-     2,\n+     3,\n    ]\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Uint8Array(2) [\n      1,\n-     2\n+     3\n    ]\n"
   },
   {
     "name": "typed array length",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n+   Uint8Array(2) [\n-   Uint8Array(1) [\n      1,\n+     2,\n    ]\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n+   Uint8Array(2) [\n+     1,\n+     2\n-   Uint8Array(1) [\n-     1\n    ]\n"
   },
   {
     "name": "buffer",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    ArrayBuffer {\n-     [Uint8Contents]: <01>,\n+     [Uint8Contents]: <02>,\n      byteLength: 1,\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    ArrayBuffer {\n-     [Uint8Contents]: <01>,\n+     [Uint8Contents]: <02>,\n      [byteLength]: 1\n    }\n"
   },
   {
     "name": "map",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Map(1) {\n      \"k\" => {\n-       a: 1,\n+       a: 2,\n      },\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Map(1) {\n      'k' => {\n-       a: 1\n+       a: 2\n      }\n    }\n"
   },
   {
     "name": "map entry",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Map(1) {\n-     \"k\" => 1,\n+     \"j\" => 1,\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Map(1) {\n-     'k' => 1\n+     'j' => 1\n    }\n"
   },
   {
     "name": "map size",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   Map(1) {\n-     \"k\" => 1,\n-   }\n+   Map(0) {}\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n-   Map(1) {\n-     'k' => 1\n-   }\n+   Map(0) {}\n"
   },
   {
     "name": "map object key",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Map(1) {\n      {\n-       k: 1,\n+       k: 2,\n      } => 1,\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Map(1) {\n      {\n-       k: 1\n+       k: 2\n      } => 1\n    }\n"
   },
   {
     "name": "set",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Set(1) {\n-     1,\n+     2,\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    Set(1) {\n-     1\n+     2\n    }\n"
   },
   {
     "name": "set size",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n+   Set(2) {\n-   Set(1) {\n      1,\n+     2,\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n+   Set(2) {\n+     1,\n+     2\n-   Set(1) {\n-     1\n    }\n"
   },
   {
     "name": "weak reference",
@@ -197,7 +197,7 @@
   },
   {
     "name": "cycle",
-    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    <ref *1> {\n-     n: 1,\n+     n: 2,\n      self: [Circular *1],\n    }\n"
+    "outcome": "Values are not equal.\n\n\n    [Diff] Actual / Expected\n\n\n    <ref *1> {\n-     n: 1,\n+     n: 2,\n      self: [Circular *1]\n    }\n"
   },
   {
     "name": "equal",
@@ -225,11 +225,11 @@
   },
   {
     "name": "copy",
-    "outcome": "Values have the same structure but are not reference-equal.\n\n    {\n      a: 1,\n    }\n"
+    "outcome": "Values have the same structure but are not reference-equal.\n\n    {\n      a: 1\n    }\n"
   },
   {
     "name": "copy with message",
-    "outcome": "Values have the same structure but are not reference-equal: m\n\n    [\n      1,\n      2,\n    ]\n"
+    "outcome": "Values have the same structure but are not reference-equal: m\n\n    [\n      1,\n      2\n    ]\n"
   },
   {
     "name": "zero",

@@ -1,39 +1,45 @@
 /**
- * The text of a value, as `Deno.inspect` gives it without colors: the same layout, the same line breaks at 80
- * columns, the same grouping of short array items into columns, and the same options. `console` and `kvik:assert`
- * use it. The source of the algorithm: https://github.com/denoland/deno/blob/main/ext/web/console/inspect.rs (MIT
- * license, the Deno authors), a port of `util.inspect` of Node.
+ * The text of a value, as `util.inspect` of Node gives it without colors: the same quotes, layout, line breaks, grouping
+ * of short array items into columns, and options. `console` and `kvik:assert` use it. The source of the algorithm:
+ * https://github.com/denoland/deno/blob/main/ext/web/console/inspect.rs (MIT license, the Deno authors), a port of
+ * `util.inspect` of Node.
  */
 
 import { promiseState } from "kvik:internal/web/native";
 
-/** The options of `inspect`, with the names and the defaults of `Deno.inspect`. */
+/** The options of `inspect`, with the names and the defaults of `util.inspect` of Node. */
 export interface InspectOptions {
-  /** The depth of nested objects that the text shows. A deeper object shows as `[Object]`. The default is 4. */
-  depth?: number;
+  /**
+   * The depth of nested objects that the text shows. A deeper object shows as `[Object]`. The default is 2, and `null` has
+   * no limit.
+   */
+  depth?: number | null;
   /** Sort the entries of an object, a map, and a set by their text. */
   sorted?: boolean;
-  /** Put a comma after the last entry of a value on many lines. */
-  trailingComma?: boolean;
   /** Join up to this count of inner levels on one line, or put each entry on its own line with `false`. */
   compact?: number | false;
   /** The most items of an array, a map, or a set. The default is 100. */
-  iterableLimit?: number;
+  maxArrayLength?: number;
   /** Show the value of each getter. */
   getters?: boolean;
   /** The most characters of a string. The default is 10000. */
-  strAbbreviateSize?: number;
+  maxStringLength?: number;
+  /** The width of a line that a value on one line keeps under. The default is 80. */
+  breakLength?: number;
+  /** Call the `[Symbol.for("nodejs.util.inspect.custom")]` method of a value. The default is `true`. */
+  customInspect?: boolean;
 }
 
 /** The state of one call of `inspect`. */
 interface Context {
   readonly depth: number;
   readonly sorted: boolean;
-  readonly trailingComma: boolean;
   readonly compact: number;
-  readonly iterableLimit: number;
+  readonly maxArrayLength: number;
   readonly getters: boolean;
-  readonly strAbbreviateSize: number;
+  readonly maxStringLength: number;
+  readonly breakLength: number;
+  readonly customInspect: boolean;
   indentationLevel: number;
   currentDepth: number;
   readonly seen: unknown[];
@@ -43,14 +49,8 @@ interface Context {
 /** The key of the method that tells `inspect` how to show an object: `util.inspect.custom` of Node. */
 const CUSTOM_INSPECT = Symbol.for("nodejs.util.inspect.custom");
 
-/** The quotes of a string, in the order of their choice. */
-const QUOTES = ['"', "'", "`"];
-
 /** The shortest string that `inspect` can split at its line breaks. */
 const MIN_LINE_LENGTH = 16;
-
-/** The width of a line. */
-const BREAK_LENGTH = 80;
 
 /** The type of the primitive in each kind of box, such as `new Number(1)`. */
 const BOXED_TYPES: Readonly<Record<string, string>> = {
@@ -62,21 +62,22 @@ const BOXED_TYPES: Readonly<Record<string, string>> = {
 };
 
 /**
- * The text of `value`, as `Deno.inspect` gives it.
+ * The text of `value`, as `util.inspect` of Node gives it.
  *
  * @param value The value.
- * @param options The options of `Deno.inspect`.
+ * @param options The options of `util.inspect`.
  * @returns The text.
  */
 export function inspect(value: unknown, options: InspectOptions = {}): string {
   const context: Context = {
-    depth: options.depth ?? 4,
+    depth: options.depth === null ? Number.POSITIVE_INFINITY : (options.depth ?? 2),
     sorted: options.sorted ?? false,
-    trailingComma: options.trailingComma ?? false,
     compact: options.compact === false ? 0 : (options.compact ?? 3),
-    iterableLimit: options.iterableLimit ?? 100,
+    maxArrayLength: options.maxArrayLength ?? 100,
     getters: options.getters ?? false,
-    strAbbreviateSize: options.strAbbreviateSize ?? 10_000,
+    maxStringLength: options.maxStringLength ?? 10_000,
+    breakLength: options.breakLength ?? 80,
+    customInspect: options.customInspect ?? true,
     indentationLevel: 0,
     currentDepth: 0,
     seen: [],
@@ -100,6 +101,7 @@ function formatValue(context: Context, value: unknown, recurseTimes: number): st
   const custom: unknown = Reflect.get(value, CUSTOM_INSPECT);
   const owner: unknown = Reflect.get(value, "constructor");
   if (
+    context.customInspect &&
     typeof custom === "function" &&
     custom !== inspect &&
     !(typeof owner === "function" && owner.prototype === value)
@@ -108,16 +110,14 @@ function formatValue(context: Context, value: unknown, recurseTimes: number): st
       showHidden: false,
       depth: context.depth,
       colors: false,
-      customInspect: true,
+      customInspect: context.customInspect,
       showProxy: false,
-      maxArrayLength: context.iterableLimit,
-      maxStringLength: context.strAbbreviateSize,
-      breakLength: BREAK_LENGTH,
+      maxArrayLength: context.maxArrayLength,
+      maxStringLength: context.maxStringLength,
+      breakLength: context.breakLength,
       compact: context.compact === 0 ? false : context.compact,
       sorted: context.sorted,
       getters: context.getters,
-      iterableLimit: context.iterableLimit,
-      strAbbreviateSize: context.strAbbreviateSize,
       stylize: (text: string) => text,
     };
     const result: unknown = custom.call(value, context.depth - recurseTimes, options, inspect);
@@ -161,7 +161,7 @@ function formatPrimitive(context: Context, value: unknown, split = true): string
 }
 
 /**
- * A quoted string. A string past `strAbbreviateSize` gets cut, and a long string with line breaks gets one part on each
+ * A quoted string. A string past `maxStringLength` gets cut, and a long string with line breaks gets one part on each
  * line.
  *
  * @param context The state of the call.
@@ -172,68 +172,76 @@ function formatPrimitive(context: Context, value: unknown, split = true): string
 function formatString(context: Context, value: string, split: boolean): string {
   let text = value;
   let trailer = "";
-  if (text.length > context.strAbbreviateSize) {
-    const remaining = text.length - context.strAbbreviateSize;
-    text = text.slice(0, context.strAbbreviateSize);
+  if (text.length > context.maxStringLength) {
+    const remaining = text.length - context.maxStringLength;
+    text = text.slice(0, context.maxStringLength);
     trailer = `... ${remaining} more character${remaining > 1 ? "s" : ""}`;
   }
-  if (split && text.length > MIN_LINE_LENGTH && text.length > BREAK_LENGTH - context.indentationLevel - 4) {
+  if (split && text.length > MIN_LINE_LENGTH && text.length > context.breakLength - context.indentationLevel - 4) {
     const parts = text.split(/(?<=\n)/);
     return parts.map(quote).join(` +\n${" ".repeat(context.indentationLevel + 2)}`) + trailer;
   }
   return quote(text) + trailer;
 }
 
+/** The escapes of `util.inspect` for the control characters, by code. */
+const ESCAPES: Readonly<Record<number, string>> = { 8: "\\b", 9: "\\t", 10: "\\n", 12: "\\f", 13: "\\r" };
+
 /**
- * `text` in the first quote that it does not hold, with its escapes.
+ * `text` in quotes, as `util.inspect` of Node gives it: single quotes, else double quotes for a text with a single quote,
+ * else backticks for a text with both.
  *
  * @param text The text.
  * @returns The quoted text.
  */
 function quote(text: string): string {
-  const mark = QUOTES.find((candidate) => !text.includes(candidate)) ?? '"';
-  let escaped = "";
-  for (const character of text) {
-    if (character === mark || character === "\\") escaped += "\\";
-    escaped += character;
+  let mark = "'";
+  if (text.includes("'")) {
+    if (!text.includes('"')) mark = '"';
+    else if (!text.includes("`") && !text.includes("${")) mark = "`";
   }
-  return `${mark}${escapeSequences(escaped)}${mark}`;
+  return `${mark}${escapeText(text, mark === "'" ? 39 : -1)}${mark}`;
 }
 
 /**
- * `text` with an escape for each control character.
+ * `text` with the escapes of `util.inspect`: the character of the code `quoteCode`, the backslash, the control
+ * characters, and a lone surrogate.
  *
  * @param text The text.
+ * @param quoteCode The code of the quote to escape, or -1 for none.
  * @returns The escaped text.
  */
-function escapeSequences(text: string): string {
-  const names: Readonly<Record<string, string>> = {
-    "\b": "\\b",
-    "\f": "\\f",
-    "\n": "\\n",
-    "\r": "\\r",
-    "\t": "\\t",
-    "\v": "\\v",
-  };
-  let escaped = "";
-  for (const character of text) {
-    const code = character.charCodeAt(0);
-    const control = code <= 0x1f || (code >= 0x7f && code <= 0x9f);
-    escaped += control ? (names[character] ?? `\\x${code.toString(16).padStart(2, "0")}`) : character;
+function escapeText(text: string, quoteCode: number): string {
+  let result = "";
+  for (let index = 0; index < text.length; index++) {
+    const code = text.charCodeAt(index);
+    if (code === quoteCode || code === 92) {
+      result += `\\${text[index]}`;
+    } else if (code < 32 || (code > 126 && code < 160)) {
+      result += ESCAPES[code] ?? `\\x${code.toString(16).toUpperCase().padStart(2, "0")}`;
+    } else if (code >= 0xd8_00 && code <= 0xdf_ff) {
+      const next = text.charCodeAt(index + 1);
+      if (code <= 0xdb_ff && next >= 0xdc_00 && next <= 0xdf_ff) {
+        result += text.slice(index, index + 2);
+        index += 1;
+      } else {
+        result += `\\u${code.toString(16)}`;
+      }
+    } else {
+      result += text[index];
+    }
   }
-  return escaped;
+  return result;
 }
 
 /**
- * The text of a symbol. A description that is not a plain name gets quotes.
+ * The text of a symbol, as `util.inspect` gives it.
  *
  * @param symbol The symbol.
  * @returns The text.
  */
 function formatSymbol(symbol: symbol): string {
-  const description = symbol.description;
-  if (description === undefined || /^[A-Za-z_][A-Za-z0-9_.]*$/.test(description)) return symbol.toString();
-  return `Symbol(${quote(description)})`;
+  return symbol.toString();
 }
 
 /**
@@ -313,7 +321,8 @@ interface Shape {
 function formatRaw(context: Context, value: object, recurseTimes: number): string {
   const className = constructorName(value);
   const tagValue: unknown = Reflect.get(value, Symbol.toStringTag);
-  const tag = typeof tagValue === "string" ? tagValue : "";
+  const own = Object.prototype.propertyIsEnumerable.call(value, Symbol.toStringTag);
+  const tag = typeof tagValue === "string" && !own ? tagValue : "";
   const shape = shapeOf(context, value, className, tag, recurseTimes);
   if (typeof shape === "string") return shape;
 
@@ -370,6 +379,9 @@ function shapeOf(
   }
 
   let keys = keysOf(value);
+  if (Object.prototype.toString.call(value) === "[object Arguments]") {
+    return keys.length === 0 ? "[Arguments] {}" : { open: "[Arguments] {", keys };
+  }
   if (className === "Object") {
     const open = tag === "" ? "{" : `${prefixOf(className, tag, "Object")}{`;
     return keys.length === 0 ? `${open}}` : { open, keys };
@@ -392,6 +404,8 @@ function shapeOf(
       const own: unknown = Reflect.get(value, key);
       return !(["name", "message", "stack"].includes(String(key)) && typeof own === "string" && text.includes(own));
     });
+    if (Object.hasOwn(value, "cause") && !keys.includes("cause")) keys.push("cause");
+    if (Array.isArray(Reflect.get(value, "errors")) && !keys.includes("errors")) keys.push("errors");
     if (keys.length === 0) return base;
   } else if (value instanceof ArrayBuffer || value instanceof SharedArrayBuffer) {
     const prefix = prefixOf(className, tag, value instanceof ArrayBuffer ? "ArrayBuffer" : "SharedArrayBuffer");
@@ -508,11 +522,12 @@ function functionBase(value: { readonly name: string }, className: string | null
 function errorBase(error: Error): string {
   const head = error.message === "" ? String(error.name) : `${error.name}: ${error.message}`;
   const stack = typeof error.stack === "string" ? error.stack.trimEnd() : "";
-  return stack === "" ? `[${head}]` : `${head}\n${stack}`;
+  if (stack === "") return `[${head}]`;
+  return /^\s+at /.test(stack) ? `${head}\n${stack}` : stack;
 }
 
 /**
- * The items of an array or a typed array, with the holes as `<n empty items>`, up to `iterableLimit`.
+ * The items of an array or a typed array, with the holes as `<n empty items>`, up to `maxArrayLength`.
  *
  * @param context The state of the call.
  * @param value The array.
@@ -522,7 +537,7 @@ function errorBase(error: Error): string {
 function formatArray(context: Context, value: ArrayLike<unknown>, depth: number): string[] {
   const output: string[] = [];
   let index = 0;
-  while (index < value.length && output.length < context.iterableLimit) {
+  while (index < value.length && output.length < context.maxArrayLength) {
     if (Object.hasOwn(value, index)) {
       output.push(formatProperty(context, value, depth, String(index), true));
       index += 1;
@@ -539,7 +554,7 @@ function formatArray(context: Context, value: ArrayLike<unknown>, depth: number)
 }
 
 /**
- * The entries of a set or a map, up to `iterableLimit`.
+ * The entries of a set or a map, up to `maxArrayLength`.
  *
  * @param context The state of the call.
  * @param value The set or the map.
@@ -550,7 +565,7 @@ function formatCollection(context: Context, value: Set<unknown> | Map<unknown, u
   context.indentationLevel += 2;
   const output: string[] = [];
   for (const [key, item] of value.entries()) {
-    if (output.length === context.iterableLimit) break;
+    if (output.length === context.maxArrayLength) break;
     output.push(
       value instanceof Map
         ? `${formatValue(context, key, depth)} => ${formatValue(context, item, depth)}`
@@ -563,7 +578,7 @@ function formatCollection(context: Context, value: Set<unknown> | Map<unknown, u
 }
 
 /**
- * The bytes of a buffer in hex, up to `iterableLimit`.
+ * The bytes of a buffer in hex, up to `maxArrayLength`.
  *
  * @param context The state of the call.
  * @param buffer The buffer.
@@ -571,7 +586,7 @@ function formatCollection(context: Context, value: Set<unknown> | Map<unknown, u
  */
 function formatBufferBytes(context: Context, buffer: ArrayBuffer | SharedArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
-  const count = Math.min(context.iterableLimit, bytes.length);
+  const count = Math.min(context.maxArrayLength, bytes.length);
   let text = Array.from(bytes.subarray(0, count), (byte) => byte.toString(16).padStart(2, "0")).join(" ");
   const remaining = bytes.length - count;
   if (remaining > 0) text += ` ... ${remaining} more byte${remaining > 1 ? "s" : ""}`;
@@ -618,7 +633,7 @@ function moreItems(remaining: number): string {
 function formatProperty(context: Context, value: object, depth: number, key: string | symbol, item: boolean): string {
   const descriptor = Object.getOwnPropertyDescriptor(value, key) ?? {
     value: Reflect.get(value, key),
-    enumerable: true,
+    enumerable: false,
   };
   let text: string;
   if (descriptor.value !== undefined) {
@@ -634,7 +649,7 @@ function formatProperty(context: Context, value: object, depth: number, key: str
   if (item) return text;
 
   let name: string;
-  if (typeof key === "symbol") name = escapeSequences(key.toString().replace(/['\\]/g, "\\$&"));
+  if (typeof key === "symbol") name = escapeText(key.toString(), 39);
   else if (key === "__proto__") name = "['__proto__']";
   else name = /^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ? key : quote(key);
   return `${descriptor.enumerable === false ? `[${name}]` : name}: ${text}`;
@@ -670,17 +685,18 @@ function formatGetter(context: Context, value: object, getter: () => unknown, la
 /**
  * Whether `output` fits on one line from the column `start`.
  *
+ * @param context The state of the call.
  * @param output The texts of the entries.
  * @param start The column of the first entry.
  * @param base The text before the entries.
  * @returns Whether it fits.
  */
-function isBelowBreakLength(output: readonly string[], start: number, base: string): boolean {
+function isBelowBreakLength(context: Context, output: readonly string[], start: number, base: string): boolean {
   let total = output.length + start;
-  if (total + output.length > BREAK_LENGTH) return false;
+  if (total + output.length > context.breakLength) return false;
   for (const entry of output) {
     total += entry.length;
-    if (total > BREAK_LENGTH) return false;
+    if (total > context.breakLength) return false;
   }
   return !base.includes("\n");
 }
@@ -711,19 +727,18 @@ function reduceToSingleString(
     if (items !== undefined && output.length > 6) lines = groupArrayElements(context, output, items);
     if (context.currentDepth - depth < context.compact && output.length === lines.length) {
       const start = lines.length + context.indentationLevel + open.length + base.length + 10;
-      if (isBelowBreakLength(lines, start, base)) {
+      if (isBelowBreakLength(context, lines, start, base)) {
         const joined = lines.join(", ");
         if (!joined.includes("\n")) return `${basePart}${open} ${joined} ${close}`;
       }
     }
   }
   const indentation = `\n${" ".repeat(context.indentationLevel)}`;
-  const trailing = context.trailingComma ? "," : "";
-  return `${basePart}${open}${indentation}  ${lines.join(`,${indentation}  `)}${trailing}${indentation}${close}`;
+  return `${basePart}${open}${indentation}  ${lines.join(`,${indentation}  `)}${indentation}${close}`;
 }
 
 /**
- * Group the short items of an array into columns, as `Deno.inspect` does for more than six items.
+ * Group the short items of an array into columns, as `util.inspect` does for more than six items.
  *
  * @param context The state of the call.
  * @param output The texts of the items.
@@ -732,20 +747,20 @@ function reduceToSingleString(
  */
 function groupArrayElements(context: Context, output: string[], items: ArrayLike<unknown>): string[] {
   const separatorSpace = 2;
-  const count = output.length > context.iterableLimit ? output.length - 1 : output.length;
+  const count = output.length > context.maxArrayLength ? output.length - 1 : output.length;
   const entries = output.slice(0, count);
   const lengths = entries.map((entry) => entry.length);
   const totalLength = lengths.reduce((total, length) => total + length + separatorSpace, 0);
   const maxLength = lengths.reduce((most, length) => Math.max(most, length), 0);
   const actualMax = maxLength + separatorSpace;
-  if (actualMax * 3 + context.indentationLevel >= BREAK_LENGTH) return output;
+  if (actualMax * 3 + context.indentationLevel >= context.breakLength) return output;
   if (totalLength / actualMax <= 5 && maxLength > 6) return output;
 
   const averageBias = Math.sqrt(actualMax - totalLength / output.length);
   const biasedMax = Math.max(actualMax - 3 - averageBias, 1);
   const columns = Math.min(
     Math.round(Math.sqrt(2.5 * biasedMax * count) / biasedMax),
-    Math.floor((BREAK_LENGTH - context.indentationLevel) / actualMax),
+    Math.floor((context.breakLength - context.indentationLevel) / actualMax),
     context.compact * 4,
     15,
   );

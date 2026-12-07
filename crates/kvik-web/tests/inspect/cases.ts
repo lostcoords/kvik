@@ -57,6 +57,17 @@ const tagged = { [Symbol.toStringTag]: "Tag", a: 1 };
 const symbolKey = { [Symbol("key")]: 1, [Symbol.iterator]: 2, normal: 3 };
 
 /**
+ * `error` with the fixed `stack`, so its text is the same in each engine.
+ *
+ * @param error The error.
+ * @param stack The stack.
+ * @returns The error.
+ */
+function withStack<T extends Error>(error: T, stack: string): T {
+  return Object.defineProperty(error, "stack", { value: stack, writable: true, configurable: true });
+}
+
+/**
  * `error` without a stack, so its text is the same in each engine.
  *
  * @param error The error.
@@ -162,4 +173,28 @@ export const cases: [string, () => unknown][] = [
   ],
   ["custom inspect of a prototype", () => HasCustom.prototype],
   ["custom inspect of an instance", () => new HasCustom()],
+  ["error with a fixed stack", () => withStack(new Error("boom"), "Error: boom\n    at work (file.js:1:2)")],
+  ["error with a fixed stack and a code", () =>
+    Object.assign(withStack(new Error("failed"), "Error: failed\n    at work (file.js:1:2)"), { code: "ENOENT" })],
+  ["error with a cause", () => withoutStack(new Error("outer", { cause: withoutStack(new Error("inner")) }))],
+  ["error with a value cause", () => withoutStack(new Error("outer", { cause: { code: 7 } }))],
+  ["aggregate error", () => withoutStack(new AggregateError([withoutStack(new Error("one")), 2], "many"))],
+  ["error in an object", () => ({ failure: withoutStack(new RangeError("range")) })],
+  ["arguments", () => (function (..._: number[]) {
+    // biome-ignore lint/complexity/noArguments: the case shows the arguments object.
+    return arguments;
+  })(1, 2)],
+  ["array iterator", () => [1, 2][Symbol.iterator]()],
+  ["deeper than the depth", () => ({ a: { b: { c: { d: { e: 1 } } } } })],
+  ["map cycle", () => {
+    const map = new Map<string, unknown>();
+    map.set("self", map);
+    return map;
+  }],
+  ["url", () => new URL("https://u:p@a.com:81/p?q=1#h")],
+  ["empty search params", () => new URLSearchParams()],
+  ["search params", () => [new URLSearchParams("a=1&b=two")]],
+  ["long search params", () => new URLSearchParams(Array.from({ length: 8 }, (_, index) => [`name${index}`, `value${index}`]))],
+  ["object with many keys", () => Object.fromEntries(Array.from({ length: 30 }, (_, index) => [`key${index}`, index]))],
+  ["nested arrays of strings", () => ({ list: Array.from({ length: 12 }, (_, index) => `item number ${index}`) })],
 ];

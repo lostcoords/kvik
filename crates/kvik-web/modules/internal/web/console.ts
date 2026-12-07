@@ -3,44 +3,109 @@
  * function of the host. `kvik:internal/web` installs the object.
  */
 import { writeConsole } from "kvik:internal/native";
-import { inspect } from "kvik:internal/web/inspect";
+import { type InspectOptions, inspect } from "kvik:internal/web/inspect";
 
 /** The level of an entry, as the host shows it. */
 type ConsoleLevel = "debug" | "info" | "warn" | "error";
 
+/** The names of the global classes, whose `toString` `%s` does not call, as Node keeps them. */
+const BUILT_INS = new Set(Object.getOwnPropertyNames(globalThis).filter((name) => /^[A-Z][a-zA-Z0-9]+$/.test(name)));
+
+/** Whether the `toString` of `value` is the one of a global class, so `%s` shows `value` as `inspect` does. */
+function hasBuiltInToString(value: object): boolean {
+  if (typeof (value as { toString?: unknown }).toString !== "function") return true;
+  if (Object.hasOwn(value, "toString")) return false;
+  let pointer: object | null = value;
+  do {
+    pointer = Object.getPrototypeOf(pointer);
+  } while (pointer !== null && !Object.hasOwn(pointer, "toString"));
+  const owner: unknown = pointer === null ? undefined : Object.getOwnPropertyDescriptor(pointer, "constructor")?.value;
+  return typeof owner === "function" && BUILT_INS.has(owner.name);
+}
+
+/** A number as Node writes it in a directive: `-0` keeps its sign. */
+function numberText(value: number): string {
+  return Object.is(value, -0) ? "-0" : `${value}`;
+}
+
+/** The text of `value` for the directive `%` + `directive`, as `util.format` of Node gives it. */
+function directiveText(directive: string, value: unknown): string {
+  switch (directive) {
+    case "s":
+      if (typeof value === "number") return numberText(value);
+      if (typeof value === "bigint") return `${value}n`;
+      if (typeof value !== "object" || value === null || !hasBuiltInToString(value)) return String(value);
+      return inspect(value, { depth: 0 });
+    case "j":
+      try {
+        return `${JSON.stringify(value)}`;
+      } catch (error) {
+        if (error instanceof TypeError && /circular|cycle/i.test(error.message)) return "[Circular]";
+        throw error;
+      }
+    case "d":
+      if (typeof value === "bigint") return `${value}n`;
+      return typeof value === "symbol" ? "NaN" : numberText(Number(value));
+    case "i":
+      if (typeof value === "bigint") return `${value}n`;
+      return typeof value === "symbol" ? "NaN" : numberText(Number.parseInt(value as string, 10));
+    case "f":
+      return typeof value === "symbol" ? "NaN" : numberText(Number.parseFloat(value as string));
+    case "o":
+      return inspect(value, { depth: 4 });
+    case "O":
+      return inspect(value);
+    default:
+      return "";
+  }
+}
+
 /**
- * The text of `args` with the directives of the Console Standard: `%s` (`String`), `%d` and `%i` (`parseInt`), `%f`
- * (`parseFloat`), `%o` and `%O` (an object view), `%c` (no output), `%%`.
+ * The text of `args`, as `util.format` of Node gives it: a first string with the directives `%s`, `%d`, `%i`, `%f`,
+ * `%j`, `%o`, `%O`, `%c` (no output), and `%%`, then each other argument, a string as it is and else as `inspect`
+ * shows it, with a space between.
  */
 function format(args: readonly unknown[]): string {
-  const rest = [...args];
-  const parts: string[] = [];
-  const first = rest[0];
-  if (typeof first === "string" && first.includes("%")) {
-    rest.shift();
-    parts.push(
-      first.replace(/%[sdifoOc%]/g, (directive) => {
-        if (directive === "%%") return "%";
-        if (rest.length === 0) return directive;
-        const value = rest.shift();
-        switch (directive) {
-          case "%s":
-            return String(value);
-          case "%d":
-          case "%i":
-            return typeof value === "symbol" ? "NaN" : `${Number.parseInt(value as string, 10)}`;
-          case "%f":
-            return typeof value === "symbol" ? "NaN" : `${Number.parseFloat(value as string)}`;
-          case "%c":
-            return "";
-          default:
-            return inspect(value);
+  const first = args[0];
+  let index = 0;
+  let text = "";
+  let join = "";
+  if (typeof first === "string") {
+    if (args.length === 1) return first;
+    let last = 0;
+    for (let position = 0; position < first.length - 1; position++) {
+      if (first.charCodeAt(position) !== 37) continue;
+      position += 1;
+      const directive = first[position] as string;
+      if (index + 1 === args.length) {
+        if (directive === "%") {
+          text += first.slice(last, position);
+          last = position + 1;
         }
-      }),
-    );
+        continue;
+      }
+      if (directive === "%") {
+        text += first.slice(last, position);
+        last = position + 1;
+        continue;
+      }
+      if (!"sjdOoifc".includes(directive)) continue;
+      index += 1;
+      text += first.slice(last, position - 1) + directiveText(directive, args[index]);
+      last = position + 1;
+    }
+    if (last !== 0) {
+      index += 1;
+      join = " ";
+      if (last < first.length) text += first.slice(last);
+    }
   }
-  for (const value of rest) parts.push(typeof value === "string" ? value : inspect(value));
-  return parts.join(" ");
+  for (; index < args.length; index++) {
+    const value = args[index];
+    text += join + (typeof value === "string" ? value : inspect(value));
+    join = " ";
+  }
+  return text;
 }
 
 /** The number of open groups. */
@@ -151,8 +216,8 @@ export const console = {
     }
     counts.set(name, 0);
   },
-  dir(item?: unknown): void {
-    write("debug", inspect(item));
+  dir(item?: unknown, options?: InspectOptions): void {
+    write("debug", inspect(item, { ...options, customInspect: false }));
   },
   dirxml: method("debug"),
   group,

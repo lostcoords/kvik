@@ -1,21 +1,26 @@
 /**
- * Write `expected.json`: what `Deno.inspect` gives for each value of `cases.ts`, with the default options and with the
- * options of `@std/assert`. Run it with `deno run --allow-write generate.ts` in this folder after a change of the cases.
+ * Write `expected.json`: what `util.inspect` of Node 26 gives for each value of `cases.ts`, with the default options and
+ * with the options of `kvik:assert`. Run it with `node generate.ts` in this folder after a change of the cases.
  */
-
+import { writeFileSync } from "node:fs";
+import { inspect } from "node:util";
 import { cases } from "./cases.ts";
 
-const std = {
+if (process.versions.node.split(".")[0] !== "26") {
+  console.error(`The expected texts are those of Node 26, and this is Node ${process.versions.node}.`);
+  process.exit(1);
+}
+
+const assert = {
   depth: Number.POSITIVE_INFINITY,
   sorted: true,
-  trailingComma: true,
   compact: false,
-  iterableLimit: Number.POSITIVE_INFINITY,
+  maxArrayLength: Number.POSITIVE_INFINITY,
   getters: true,
-  strAbbreviateSize: Number.POSITIVE_INFINITY,
-};
+  maxStringLength: Number.POSITIVE_INFINITY,
+} as const;
 const expected = cases.map((entry) => {
   const value = entry[1]();
-  return { name: entry[0], default: Deno.inspect(value), std: Deno.inspect(value, std) };
+  return { name: entry[0], default: inspect(value), assert: inspect(value, assert) };
 });
-await Deno.writeTextFile(new URL("./expected.json", import.meta.url), `${JSON.stringify(expected, null, 2)}\n`);
+writeFileSync(new URL("./expected.json", import.meta.url), `${JSON.stringify(expected, null, 2)}\n`);

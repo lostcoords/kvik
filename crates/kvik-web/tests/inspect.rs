@@ -1,8 +1,9 @@
-//! `inspect` gives the text of `Deno.inspect` for each value of `tests/inspect/cases.ts`, with the default options and
-//! with the options of `@std/assert`. `tests/inspect/generate.ts` writes the texts of Deno to `expected.json`.
+//! `inspect` gives the text of `util.inspect` of Node for each value of `tests/inspect/cases.ts`, with the default
+//! options and with the options of `kvik:assert`. `tests/inspect/generate.ts` writes the texts of Node to
+//! `expected.json`.
 
 #[tokio::test(flavor = "local")]
-async fn inspect_gives_the_text_of_deno_inspect() {
+async fn inspect_gives_the_text_of_node_util_inspect() {
     let runtime = kvik_core::Runtime::new(kvik_core::Options {
         cache: Some(kvik_core::testing::folder("kvik-web-inspect-cache")),
         internal_imports: true,
@@ -17,17 +18,16 @@ async fn inspect_gives_the_text_of_deno_inspect() {
         import {{ inspect }} from "kvik:internal/web/inspect";
         import {{ cases }} from "{cases}";
         const expected = {expected};
-        const std = {{
-          depth: Infinity, sorted: true, trailingComma: true, compact: false,
-          iterableLimit: Infinity, getters: true, strAbbreviateSize: Infinity,
+        const assert = {{
+          depth: Infinity, sorted: true, compact: false, maxArrayLength: Infinity, getters: true, maxStringLength: Infinity,
         }};
         const differences = [];
         for (const [index, entry] of cases.entries()) {{
           const value = entry[1]();
           const wanted = expected[index];
-          for (const [label, options] of [["default", {{}}], ["std", std]]) {{
+          for (const [label, options] of [["default", {{}}], ["assert", assert]]) {{
             const got = inspect(value, options);
-            if (got !== wanted[label]) differences.push(`${{entry[0]}} (${{label}}):\n${{got}}\n--- Deno:\n${{wanted[label]}}`);
+            if (got !== wanted[label]) differences.push(`${{entry[0]}} (${{label}}):\n${{got}}\n--- Node:\n${{wanted[label]}}`);
           }}
         }}
         globalThis.result = differences.join("\n\n");

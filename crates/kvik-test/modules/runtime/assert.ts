@@ -137,7 +137,7 @@ export function equal(a: unknown, b: unknown): boolean {
 }
 
 /**
- * The text of `value` in a failure, as `format` of std gives it: `Deno.inspect` with the options of std.
+ * The text of `value` in a failure, as `format` of std gives it: `inspect` with the options of std.
  *
  * @param value The value.
  * @returns The text.
@@ -146,11 +146,10 @@ function format(value: unknown): string {
   return inspect(value, {
     depth: Number.POSITIVE_INFINITY,
     sorted: true,
-    trailingComma: true,
     compact: false,
-    iterableLimit: Number.POSITIVE_INFINITY,
+    maxArrayLength: Number.POSITIVE_INFINITY,
     getters: true,
-    strAbbreviateSize: Number.POSITIVE_INFINITY,
+    maxStringLength: Number.POSITIVE_INFINITY,
   });
 }
 
