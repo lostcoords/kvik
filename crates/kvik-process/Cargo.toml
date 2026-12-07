@@ -14,8 +14,8 @@ test = false
 
 [dependencies]
 kvik-core.workspace = true
+libc = "0.2"
 rustix = { workspace = true, features = ["fs", "param", "process", "termios"] }
-signal-hook = { version = "0.4.6", default-features = false }
 tokio = { workspace = true, features = ["io-util", "process", "rt", "signal", "sync", "time"] }
 tokio-util.workspace = true
 

@@ -113,15 +113,16 @@ declare module "kvik:internal/process/native" {
   /** Call `hook` with the name and the number of each signal that a watch receives. It gives whether a listener heard it. */
   export function processSetSignalHook(hook: (name: string, number: number) => boolean): void;
 
-  /** Call `hook` with `beforeExit` and then `exit` at the end of the program; `code` becomes the exit code first. */
+  /** Call `hook` with `beforeExit` and then `exit` at the end of the program; `code` becomes the exit code first when it is 0. */
   export function processSetExitHook(hook: (event: "beforeExit" | "exit", code: number | undefined) => void): void;
 
   /**
    * Give `hook` each uncaught exception and unhandled rejection, with the origin of Node and the promise of a rejection,
-   * before the host reports it. It gives `true` when it handled the fault; its throw is the fault in place of the error.
+   * before the host reports it, when the host runs a main module: a fault ends such a program. The hook returns when it
+   * handled the fault, and throws the error to report.
    */
   export function processSetFaultHook(
-    hook: (error: unknown, origin: "uncaughtException" | "unhandledRejection", promise: unknown) => boolean,
+    hook: (error: unknown, origin: "uncaughtException" | "unhandledRejection", promise: unknown) => void,
   ): void;
 
   /** The bytes of the process: resident on Linux, else allocated by the engine, and the heap of the engine. */

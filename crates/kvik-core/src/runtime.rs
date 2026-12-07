@@ -17,7 +17,7 @@ use kvik_engine::{Ctx, Engine, FromJs, Function, Object, Persistent, Promise, Th
 use tokio::sync::{Notify, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{Error, Level, Origin, Reporter, ScriptError, caught, error_of, offer};
+use crate::error::{Error, Level, Origin, Reporter, ScriptError, caught, error_of, offer, report};
 use crate::extension::Extension;
 use crate::loader::{ModuleLoader, Modules};
 use crate::native::{Stopping, Workers};
@@ -162,21 +162,9 @@ impl Runtime {
             stopped.is_cancelled() || until.get().is_some_and(|deadline| Instant::now() >= deadline)
         });
 
-        let fault = reporter.clone();
-        engine.set_uncaught(move |ctx, error| {
-            if let Some(error) = offer(ctx, error, Origin::Exception, None)
-                && let Error::Script(error) = error_of(ctx, &error)
-            {
-                fault.fault(error);
-            }
-        });
-        let fault = reporter.clone();
-        engine.set_unhandled(move |ctx, promise, reason| {
-            if let Some(error) = offer(ctx, reason.clone(), Origin::Rejection, Some(promise))
-                && let Error::Script(error) = error_of(ctx, &error)
-            {
-                fault.fault(error);
-            }
+        engine.set_uncaught(|ctx, error| report(ctx, error, Origin::Exception, None));
+        engine.set_unhandled(|ctx, promise, reason| {
+            report(ctx, reason.clone(), Origin::Rejection, Some(promise));
             Ok(())
         });
         let wake = Arc::new(Notify::new());
@@ -189,7 +177,7 @@ impl Runtime {
         ctx.set_userdata(Stopping(stop.clone()));
         ctx.set_userdata(Workers::default());
         let started = timers::install(ctx)
-            .and_then(|()| crate::error::install_report_error(ctx, reporter.clone()))
+            .and_then(|()| crate::error::install_report_error(ctx))
             .and_then(|()| crate::error::install_stack_header(ctx));
         caught(ctx, started)?;
 
@@ -284,38 +272,53 @@ impl Runtime {
     ///
     /// Returns the errors of [`Runtime::import`].
     pub async fn import_main(&self, name: &str) -> Result<(), Error> {
+        let main = self.start_main(name)?;
+        tokio::select! {
+            biased;
+            result = main => result,
+            () = self.wait_for_idle() => Err(Error::Unsettled),
+        }
+    }
+
+    /// Start the main module `name` as [`Runtime::import_main`] does, and give the future of its end. The future waits
+    /// as long as the module does, also while the loop is idle: a host such as `kvik run` waits for the idle loop
+    /// beside it, and emits `beforeExit`, which can settle a top-level `await`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the throw of the start, and [`Error::Stopped`] when the runtime has ended. The future gives the errors
+    /// of [`Runtime::import`], and [`Error::Unsettled`] when the engine frees the promise of the module.
+    pub fn start_main(&self, name: &str) -> Result<impl Future<Output = Result<(), Error>> + 'static, Error> {
         let name = name.to_owned();
-        self.settle(
+        self.start(
             move |ctx| {
                 let (promise, resolve, reject) = Promise::new(ctx)?;
-                let settlers = Rc::new((Persistent::save(&resolve), Persistent::save(&reject)));
-                let failed = Rc::clone(&settlers);
-                let on_failed = Function::new(ctx, "failed", 1, move |ctx, args| {
-                    let (settle, value) = match offer(ctx, args.value(0), Origin::Rejection, None) {
-                        None => (failed.0.restore(ctx), ctx.undefined()),
-                        Some(error) => (failed.1.restore(ctx), error),
+                let (resolve, reject) = (Persistent::save(&resolve), Persistent::save(&reject));
+                let start = Function::new(ctx, "runMain", 0, move |ctx, _args| {
+                    let failed = Function::new(ctx, "failed", 1, |ctx, args| {
+                        match offer(ctx, args.value(0), Origin::Rejection, None) {
+                            None => Ok(ctx.undefined()),
+                            Some(error) => Err(ctx.throw(error)),
+                        }
+                    })?;
+                    let ended = match ctx.import_main(&name) {
+                        Ok(evaluation) => {
+                            let then: Function<'_> = Object::from_js(&evaluation)?.get("then")?;
+                            then.call_with_this(&evaluation, &[ctx.undefined(), failed.into_value()])
+                        }
+                        Err(Thrown { .. }) => failed.call(&[ctx.catch()]),
+                    };
+                    let (settle, value) = match ended {
+                        Ok(value) => (resolve.restore(ctx), value),
+                        Err(Thrown { .. }) => (reject.restore(ctx), ctx.catch()),
                     };
                     Function::from_js(&settle)?.call(&[value])
-                })?;
-                let on_failed = Persistent::save(&on_failed);
-                let start = Function::new(ctx, "runMain", 0, move |ctx, _args| {
-                    let on_failed = Function::from_js(&on_failed.restore(ctx))?;
-                    let evaluation = match ctx.import_main(&name) {
-                        Ok(evaluation) => evaluation,
-                        Err(Thrown { .. }) => return on_failed.call(&[ctx.catch()]),
-                    };
-                    let evaluation = Promise::from_value(evaluation)
-                        .ok_or_else(|| ctx.throw_type_error("the import of the main module gave no promise"))?;
-                    let resolve = Function::from_js(&settlers.0.restore(ctx))?;
-                    evaluation.then(&resolve, &on_failed)?;
-                    Ok(ctx.undefined())
                 })?;
                 ctx.enqueue_job(&start)?;
                 Ok(promise.into_value())
             },
             |_ctx, _namespace| Ok(()),
         )
-        .await
     }
 
     /// Wait for the promise that `start` gives, and give `fulfilled` of its value. A rejection gives the error of its
@@ -331,15 +334,26 @@ impl Runtime {
         start: impl FnOnce(Ctx<'_>) -> Result<Value<'_>, Thrown>,
         fulfilled: impl for<'v> FnOnce(Ctx<'v>, Value<'v>) -> Result<T, Error> + 'static,
     ) -> Result<T, Error> {
+        let settled = self.start(start, fulfilled)?;
+        tokio::select! {
+            biased;
+            result = settled => result,
+            () = self.wait_for_idle() => Err(Error::Unsettled),
+        }
+    }
+
+    /// Run `start`, and give the future of `fulfilled` of the value of its promise, as [`Runtime::settle`] says, with
+    /// no end at an idle loop.
+    fn start<T: 'static>(
+        &self,
+        start: impl FnOnce(Ctx<'_>) -> Result<Value<'_>, Thrown>,
+        fulfilled: impl for<'v> FnOnce(Ctx<'v>, Value<'v>) -> Result<T, Error> + 'static,
+    ) -> Result<impl Future<Output = Result<T, Error>> + 'static, Error> {
         let settled = self.with(|ctx| {
             let promise = caught(ctx, start(ctx))?;
             caught(ctx, on_settled(ctx, &promise, fulfilled))
         })?;
-        tokio::select! {
-            biased;
-            result = settled => result.unwrap_or(Err(Error::Unsettled)),
-            () = self.wait_for_idle() => Err(Error::Unsettled),
-        }
+        Ok(async move { settled.await.unwrap_or(Err(Error::Unsettled)) })
     }
 
     /// Wait until the event loop is idle: no timer, no native operation, no hold, and no queued work. A program of

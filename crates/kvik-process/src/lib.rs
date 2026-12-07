@@ -54,11 +54,11 @@ pub fn set_main(runtime: &Runtime, path: &str) {
 
 /// Emit `beforeExit` on `process` with the exit code, as Node does when the event loop has nothing left, and give
 /// whether a listener made the loop alive again: the host then waits for the loop and calls it again. Without
-/// `node:process`, it does nothing.
+/// `node:process`, it does nothing. A throw of a listener is an uncaught exception, as in Node.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Script`] when a listener throws, and [`Error::Stopped`] when the engine has ended.
+/// Returns [`Error::Stopped`] when the engine has ended.
 pub fn emit_before_exit(runtime: &Runtime) -> Result<bool, Error> {
     if !emit(runtime, "beforeExit", None)? {
         return Ok(false);
@@ -66,12 +66,13 @@ pub fn emit_before_exit(runtime: &Runtime) -> Result<bool, Error> {
     runtime.with(|ctx| Ok(ctx.loop_alive()))
 }
 
-/// Emit `exit` on `process` with the exit code, as Node does at the end of the program: with `code`, it becomes the exit
-/// code first, as code 13 of Node for a top-level `await` that never settles. Without `node:process`, it does nothing.
+/// Emit `exit` on `process` with the exit code, as Node does at the end of the program: `code`, such as code 13 of Node
+/// for a top-level `await` that never settles, becomes the exit code first when it is 0. Without `node:process`, it does
+/// nothing. A throw of a listener is an uncaught exception, as in Node.
 ///
 /// # Errors
 ///
-/// Returns [`Error::Script`] when a listener throws, and [`Error::Stopped`] when the engine has ended.
+/// Returns [`Error::Stopped`] when the engine has ended.
 pub fn emit_exit(runtime: &Runtime, code: Option<i32>) -> Result<(), Error> {
     emit(runtime, "exit", code).map(drop)
 }
@@ -89,7 +90,9 @@ fn emit(runtime: &Runtime, event: &str, code: Option<i32>) -> Result<bool, Error
         let arguments = kvik_core::engine::IntoJs::into_js(event, ctx)
             .and_then(|event| Ok([event, kvik_core::engine::IntoJs::into_js(code, ctx)?]));
         let arguments = kvik_core::error::caught(ctx, arguments)?;
-        kvik_core::error::caught(ctx, function.call(&arguments))?;
+        if function.call(&arguments).is_err() {
+            kvik_core::error::report_uncaught(ctx, ctx.catch());
+        }
         Ok(true)
     })
 }
@@ -112,7 +115,7 @@ pub fn set_exit_function(runtime: &Runtime, exit: impl Fn(i32) + 'static) {
 /// # Panics
 ///
 /// Panics when `runtime` lacks `kvik:process`: call [`install`] first.
-pub fn exit_code(runtime: &Runtime) -> impl Fn() -> i32 + 'static {
+pub fn exit_code(runtime: &Runtime) -> impl Fn() -> i32 + Clone + 'static {
     let host = host(runtime);
     move || host.exit_code.get()
 }

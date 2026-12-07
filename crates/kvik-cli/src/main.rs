@@ -7,7 +7,6 @@ use std::convert::Infallible;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::rc::Rc;
 
 use kvik::{Options, Program, Runtime};
 
@@ -242,36 +241,62 @@ async fn run_main(path: &str, file: &str, main: &str, args: Vec<String>, options
             return 1;
         }
     };
-    let exit_code = Rc::new(kvik::process::exit_code(&runtime));
-    let code = Rc::clone(&exit_code);
-    let fault = move |text: &str| fail(text, code());
-    let report = fault.clone();
-    runtime.set_fault_function(move |error| report(&error.to_string()));
+    let exit_code = kvik::process::exit_code(&runtime);
+    let code = exit_code.clone();
+    runtime.set_fault_function(move |error| fail(&error.to_string(), code()));
     kvik::process::set_exit_function(&runtime, |code| end(code));
 
-    match runtime.import_main(path).await {
-        Ok(()) => runtime.wait_for_idle().await,
-        Err(kvik::Error::Unsettled) => {
-            kvik::tui::restore();
-            warn(&format!("kvik: the top-level await of {file} never settled"));
-            if let Err(error) = kvik::process::emit_exit(&runtime, Some(UNSETTLED)) {
-                fault(&error.to_string());
-            }
-            end(UNSETTLED);
-        }
-        Err(error) => fault(&error.to_string()),
-    }
+    let mut main: Option<Main> = match runtime.start_main(path) {
+        Ok(main) => Some(Box::pin(main)),
+        Err(error) => fail(&error.to_string(), exit_code()),
+    };
     loop {
+        if let Err(error) = idle(&runtime, &mut main).await {
+            fail(&error.to_string(), exit_code());
+        }
         match kvik::process::emit_before_exit(&runtime) {
-            Ok(true) => runtime.wait_for_idle().await,
+            Ok(true) => {}
             Ok(false) => break,
-            Err(error) => fault(&error.to_string()),
+            Err(error) => fail(&error.to_string(), exit_code()),
         }
     }
-    if let Err(error) = kvik::process::emit_exit(&runtime, None) {
-        fault(&error.to_string());
+    if let Err(error) = idle(&runtime, &mut main).await {
+        fail(&error.to_string(), exit_code());
+    }
+    if main.is_some() {
+        warn(&format!("kvik: the top-level await of {file} never settled"));
+    }
+    let unsettled = main.is_some().then_some(UNSETTLED);
+    if let Err(error) = kvik::process::emit_exit(&runtime, unsettled) {
+        fail(&error.to_string(), exit_code());
     }
     exit_code()
+}
+
+/// The end of the main module, which `kvik run` waits for beside the event loop.
+type Main = std::pin::Pin<Box<dyn Future<Output = Result<(), kvik::Error>>>>;
+
+/// Wait until the event loop of `runtime` is idle. The main module that ends meanwhile becomes `None`, and its failure
+/// is the error; one whose promise the engine freed counts as waiting.
+async fn idle(runtime: &Runtime, main: &mut Option<Main>) -> Result<(), kvik::Error> {
+    let ended = match main.as_mut() {
+        Some(module) => tokio::select! {
+            biased;
+            result = module.as_mut() => Some(result),
+            () = runtime.wait_for_idle() => None,
+        },
+        None => None,
+    };
+    match ended {
+        None => {}
+        Some(Err(kvik::Error::Unsettled)) => *main = Some(Box::pin(std::future::pending())),
+        Some(result) => {
+            *main = None;
+            result?;
+        }
+    }
+    runtime.wait_for_idle().await;
+    Ok(())
 }
 
 /// The exit code of Node for a top-level `await` that never settles.

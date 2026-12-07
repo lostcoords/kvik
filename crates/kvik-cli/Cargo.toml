@@ -20,6 +20,7 @@ tokio = { workspace = true, features = ["macros", "rt"] }
 
 [dev-dependencies]
 kvik-core = { workspace = true, features = ["testing"] }
+libc = "0.2"
 
 [lints]
 workspace = true

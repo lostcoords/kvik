@@ -28,10 +28,12 @@ try {
 }
 await new Promise((resolve) => {
   storage.run(8, () => {
-    setTimeout(() => seen.push(["timeout", storage.getStore()]), 1);
-    setImmediate(() => seen.push(["immediate", storage.getStore()]));
+    setImmediate(() => {
+      seen.push(["immediate", storage.getStore()]);
+      setTimeout(() => seen.push(["timeout", storage.getStore()]), 1);
+    });
     queueMicrotask(() => seen.push(["microtask", storage.getStore()]));
-    setTimeout(resolve, 5);
+    setTimeout(resolve, 20);
   });
 });
 await new Promise((resolve) => {

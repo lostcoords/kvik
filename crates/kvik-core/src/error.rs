@@ -53,8 +53,8 @@ pub(crate) type ConsoleFunction = Rc<dyn Fn(Level, String)>;
 
 /// The function that sees each fault before the fault function, as `process` of Node sees an uncaught exception: a
 /// module such as `node:process` stores it with [`kvik_engine::Ctx::set_userdata`]. It takes the error, the origin
-/// (`uncaughtException` or `unhandledRejection`), and the promise of an unhandled rejection, and gives `true` when it handled the fault. A throw of it
-/// is the fault in place of the error.
+/// (`uncaughtException` or `unhandledRejection`), and the promise of an unhandled rejection. It returns when it handled
+/// the fault, and throws the error to report when it did not, such as the error itself.
 pub struct FaultHook(pub Persistent);
 
 impl fmt::Debug for FaultHook {
@@ -66,14 +66,14 @@ impl fmt::Debug for FaultHook {
 /// Where a fault comes from, by the names of the origins of Node.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Origin {
-    /// A throw of a callback, a tick, or a job.
+    /// A throw of a callback, a tick, a job, or a listener that a native calls.
     Exception,
     /// A rejection with no handler, or the failure of the main module.
     Rejection,
 }
 
-/// Give `error`, of `origin`, to the [`FaultHook`]: `None` when it handled the fault, else the error to report, which
-/// is the throw of the hook when it threw. An uncatchable error, which stops the JavaScript, goes to no hook.
+/// Give `error`, of `origin`, to the [`FaultHook`]: `None` when it handled the fault, else the error to report. An
+/// uncatchable error, which stops the JavaScript, goes to no hook.
 pub(crate) fn offer<'js>(
     ctx: Ctx<'js>,
     error: Value<'js>,
@@ -90,12 +90,28 @@ pub(crate) fn offer<'js>(
     };
     let called = origin
         .into_js(ctx)
-        .and_then(|origin| function.call(&[error.clone(), origin, promise.cloned().unwrap_or(ctx.undefined())]));
+        .and_then(|origin| function.call(&[error, origin, promise.cloned().unwrap_or(ctx.undefined())]));
     match called {
-        Ok(handled) if handled.as_bool() == Some(true) => None,
-        Ok(_) => Some(error),
+        Ok(_) => None,
         Err(Thrown { .. }) => Some(ctx.catch()),
     }
+}
+
+/// Report `error`, of `origin`: the [`FaultHook`] sees it first, and then the fault function of the host gets what the
+/// hook did not handle.
+pub(crate) fn report<'js>(ctx: Ctx<'js>, error: Value<'js>, origin: Origin, promise: Option<&Value<'js>>) {
+    if let Some(error) = offer(ctx, error, origin, promise)
+        && let Error::Script(error) = error_of(ctx, &error)
+        && let Some(reporter) = ctx.userdata::<Reporter>()
+    {
+        reporter.fault(error);
+    }
+}
+
+/// Report `error`, a throw that no JavaScript caught, such as the throw of a listener that a native calls, as the
+/// engine reports the throw of a callback.
+pub fn report_uncaught<'js>(ctx: Ctx<'js>, error: Value<'js>) {
+    report(ctx, error, Origin::Exception, None);
 }
 
 /// Receives each fault: a throw that belongs to no call, such as a throw in a timer callback or a promise rejection
@@ -332,9 +348,9 @@ pub(crate) fn install_stack_header(ctx: Ctx<'_>) -> Result<(), Thrown> {
 }
 
 /// Add the global `reportError(error)` of the web: it reports `error` as a fault without a throw.
-pub(crate) fn install_report_error(ctx: Ctx<'_>, reporter: Reporter) -> Result<(), Thrown> {
-    let report = Function::new(ctx, "reportError", 1, move |ctx, args| {
-        reporter.fault(ScriptError::from_value(ctx, &args.value(0)));
+pub(crate) fn install_report_error(ctx: Ctx<'_>) -> Result<(), Thrown> {
+    let report = Function::new(ctx, "reportError", 1, |ctx, args| {
+        report_uncaught(ctx, args.value(0));
         Ok(ctx.undefined())
     })?;
     ctx.globals().set("reportError", report)

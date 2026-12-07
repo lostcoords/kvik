@@ -298,7 +298,7 @@ function setExitCode(code: number): void {
 }
 
 native.processSetExitHook((event, code) => {
-  if (code !== undefined) setExitCode(code);
+  if (code !== undefined && (exitCode ?? 0) === 0) setExitCode(code);
   if (event === "beforeExit") {
     process.emit("beforeExit", exitCode ?? 0);
   } else if (!exiting) {
@@ -307,28 +307,65 @@ native.processSetExitHook((event, code) => {
   }
 });
 
-native.processSetFaultHook((error, origin, promise) => {
-  if (promise !== undefined && process.listenerCount("unhandledRejection") > 0) {
-    process.emit("unhandledRejection", error, promise);
-    return true;
+/** The error of Node for a rejection whose reason has no stack, such as `Promise.reject(42)`. */
+class UnhandledPromiseRejection extends Error {
+  code = "ERR_UNHANDLED_REJECTION";
+  override name = "UnhandledPromiseRejection";
+
+  constructor(reason: unknown) {
+    const text =
+      typeof reason === "object" && reason !== null
+        ? `#<${(reason as { constructor?: { name?: string } }).constructor?.name ?? "Object"}>`
+        : String(reason);
+    super(
+      "This error originated either by throwing inside of an async function without a catch block, or by rejecting a " +
+        `promise which was not handled with .catch(). The promise rejected with the reason "${text}".`,
+    );
   }
+}
+
+/** `reason` as Node gives it to `uncaughtException`: an error, an object with a stack, or an `UnhandledPromiseRejection`. */
+function rejectionError(reason: unknown): unknown {
+  const errorLike =
+    reason instanceof Error || (typeof reason === "object" && reason !== null && Object.hasOwn(reason, "stack"));
+  return errorLike ? reason : new UnhandledPromiseRejection(reason);
+}
+
+/**
+ * Handle an uncaught exception as Node does: `uncaughtExceptionMonitor`, then `uncaughtException`. Without a listener,
+ * the exit code becomes 1 and `exit` is emitted, unless `exit` was emitted already, and the error is thrown for the host
+ * to report; a listener that throws makes the code 7, with no `exit`.
+ */
+function uncaught(error: unknown, origin: string): void {
   try {
     process.emit("uncaughtExceptionMonitor", error, origin);
     if (process.listenerCount("uncaughtException") > 0) {
       process.emit("uncaughtException", error, origin);
-      return true;
+      return;
     }
   } catch (thrown) {
     exiting = true;
     setExitCode(7);
     throw thrown;
   }
-  setExitCode(1);
   if (!exiting) {
     exiting = true;
-    process.emit("exit", 1);
+    setExitCode(1);
+    try {
+      process.emit("exit", 1);
+    } catch {}
   }
-  return false;
+  throw error;
+}
+
+native.processSetFaultHook((error, origin, promise) => {
+  if (promise === undefined) return uncaught(error, origin);
+  if (process.listenerCount("unhandledRejection") === 0) return uncaught(rejectionError(error), origin);
+  try {
+    process.emit("unhandledRejection", error, promise);
+  } catch (thrown) {
+    uncaught(thrown, "uncaughtException");
+  }
 });
 
 export const {

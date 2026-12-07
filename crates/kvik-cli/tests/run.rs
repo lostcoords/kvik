@@ -148,6 +148,79 @@ fn a_signal_without_a_listener_left_ends_the_program_by_the_signal() {
     assert_eq!((run.code, run.signal), (None, Some(usr2)));
 }
 
+/// The kernel discards SIGTSTP in an orphaned process group, such as the one of a new session, and so does Node once
+/// the last listener is gone: the program goes on. A stopped program would wait for SIGCONT until the deadline.
+#[test]
+#[expect(
+    unsafe_code,
+    reason = "setsid in the child before exec calls no allocator and touches no lock"
+)]
+fn a_stop_signal_without_a_listener_left_is_discarded_in_an_orphaned_group() {
+    use std::os::unix::process::CommandExt;
+
+    let folder = kvik_core::testing::folder("kvik-cli-signal-orphaned");
+    std::fs::write(
+        folder.join("main.js"),
+        r#"const listener = () => {};
+           process.on("SIGTSTP", listener);
+           process.off("SIGTSTP", listener);
+           setTimeout(() => {
+             process.kill(process.pid, "SIGTSTP");
+             setTimeout(() => console.log("running"), 50);
+           }, 10);"#,
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
+    command
+        .args(["run", "main.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdout(std::process::Stdio::piped());
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut child = command.spawn().unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    if child.try_wait().unwrap().is_none() {
+        child.kill().unwrap();
+    }
+    let output = child.wait_with_output().unwrap();
+
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "running\n");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+/// Node emits `exit` on the way out of an uncaught exception, ignores a throw of its listener there, and prints the
+/// first error.
+#[test]
+fn a_throw_of_an_exit_listener_after_an_uncaught_exception_leaves_the_first_error() {
+    let run = kvik(
+        "exit-listener-throws",
+        &[(
+            "main.js",
+            r#"process.on("exit", (code) => {
+                 console.log("exit", code);
+                 throw new Error("from exit");
+               });
+               setTimeout(() => { throw new Error("first"); }, 0);"#,
+        )],
+        &["run", "main.js"],
+    );
+
+    assert_eq!(run.stdout, "exit 1\n");
+    assert!(run.stderr.contains("Error: first"), "{}", run.stderr);
+    assert!(!run.stderr.contains("from exit"), "{}", run.stderr);
+    assert_eq!(run.code, Some(1));
+}
+
 #[test]
 fn exit_ends_the_program_at_once_with_its_code() {
     let run = kvik(

@@ -89,24 +89,22 @@ fn watch_signal(ctx: Ctx<'_>, name: String, number: i32) -> rustix::io::Result<(
     tokio::task::spawn_local(async move {
         while stream.recv().await.is_some() {
             let heard = handle.with(|ctx| {
-                let called = ctx.userdata::<SignalHook>().map(|hook| {
-                    let function = Function::from_value(hook.0.restore(ctx));
-                    let call = function.map(|function| {
-                        let arguments = [name.as_str().into_js(ctx)?, number.into_js(ctx)?];
-                        function.call(&arguments)
-                    });
-                    call.transpose()
-                });
-                match kvik_core::error::caught(ctx, called.transpose().map(Option::flatten)) {
-                    Ok(heard) => Ok(heard.is_some_and(|heard| heard.as_bool() == Some(true))),
-                    Err(kvik_core::Error::Script(error)) => {
-                        if let Ok(reporter) = state::<kvik_core::error::Reporter>(ctx) {
-                            reporter.fault(error);
-                        }
-                        Ok(true)
-                    }
-                    Err(error) => Err(error),
+                let Some(hook) = ctx.userdata::<SignalHook>() else {
+                    return Ok(false);
+                };
+                let Some(function) = Function::from_value(hook.0.restore(ctx)) else {
+                    return Ok(false);
+                };
+                let called = (name.as_str().into_js(ctx), number.into_js(ctx));
+                let heard = match called {
+                    (Ok(name), Ok(number)) => function.call(&[name, number]),
+                    (Err(thrown), _) | (_, Err(thrown)) => Err(thrown),
+                };
+                if let Ok(heard) = heard {
+                    return Ok(heard.as_bool() == Some(true));
                 }
+                kvik_core::error::report_uncaught(ctx, ctx.catch());
+                Ok(true)
             });
             match heard {
                 Ok(true) => {}
@@ -118,32 +116,27 @@ fn watch_signal(ctx: Ctx<'_>, name: String, number: i32) -> rustix::io::Result<(
     Ok(())
 }
 
-/// Act as the default of the system for the signal `number`, after a write of the buffered output. signal-hook stops
-/// the process with SIGSTOP for SIGTSTP, SIGTTIN, and SIGTTOU, but the kernel discards them in an orphaned process
-/// group, and so does Node.
+/// Act as the default of the system for the signal `number`, after a write of the buffered output, as Node does once
+/// libuv set the default back: give the signal the default action, raise it, and put the handler of tokio back for a
+/// signal that did not end the process. The kernel then decides, so a stop signal in an orphaned process group is
+/// discarded.
+#[expect(
+    unsafe_code,
+    reason = "sigaction reads and writes only the local actions, and raise sends the signal to this thread"
+)]
 fn default_action(number: i32) {
     _ = std::io::stdout().flush();
     _ = std::io::stderr().flush();
-    let stops = [Signal::TSTP, Signal::TTIN, Signal::TTOU]
-        .iter()
-        .any(|signal| signal.as_raw() == number);
-    if !(stops && orphaned()) {
-        _ = signal_hook::low_level::emulate_default_handler(number);
+    let mut default = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
+    let mut previous = std::mem::MaybeUninit::<libc::sigaction>::uninit();
+    unsafe {
+        (*default.as_mut_ptr()).sa_sigaction = libc::SIG_DFL;
+        if libc::sigaction(number, default.as_ptr(), previous.as_mut_ptr()) != 0 {
+            return;
+        }
+        libc::raise(number);
+        libc::sigaction(number, previous.as_ptr(), std::ptr::null_mut());
     }
-}
-
-/// Whether the process group is orphaned for job control, as the parent alone tells: the parent is in the same group,
-/// or in another session, so no shell can continue a stopped group.
-fn orphaned() -> bool {
-    let Some(parent) = rustix::process::getppid() else {
-        return true;
-    };
-    let same_group = rustix::process::getpgid(Some(parent)).is_ok_and(|group| group == rustix::process::getpgrp());
-    let same_session = matches!(
-        (rustix::process::getsid(None), rustix::process::getsid(Some(parent))),
-        (Ok(session), Ok(parent_session)) if session == parent_session
-    );
-    same_group || !same_session
 }
 
 /// The group of a negative `pid`.
@@ -343,7 +336,9 @@ fn add_hooks<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     object.set(
         "processSetFaultHook",
         Function::new(ctx, "processSetFaultHook", 1, |ctx, args| {
-            ctx.set_userdata(FaultHook(Persistent::save(&args.get::<Function<'_>>(0)?)));
+            if state::<Rc<Host>>(ctx)?.main.borrow().is_some() {
+                ctx.set_userdata(FaultHook(Persistent::save(&args.get::<Function<'_>>(0)?)));
+            }
             Ok(ctx.undefined())
         })?,
     )

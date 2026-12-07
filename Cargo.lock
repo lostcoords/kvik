@@ -637,6 +637,7 @@ dependencies = [
  "kvik",
  "kvik-core",
  "kvik-test",
+ "libc",
  "tokio",
 ]
 
@@ -734,8 +735,8 @@ dependencies = [
  "kvik-core",
  "kvik-node",
  "kvik-web",
+ "libc",
  "rustix",
- "signal-hook",
  "tokio",
  "tokio-util",
 ]
