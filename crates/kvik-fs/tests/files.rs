@@ -144,6 +144,6 @@ async fn async_local_storage_follows_its_run_its_bound_functions_the_timers_and_
     let runtime = common::runtime("kvik-fs-async-hooks").await;
     let result = kvik_core::testing::run_module(&runtime, "kvik-fs-async-hooks", &source).await;
 
-    let node = r#"[["s","","default",null],[1,"a","b"],[1,2,null],[3,4,"default"],["enterWith",6],["after","default"],["threw","default"],["microtask",8],["immediate",8],["timeout",8],["after a callback that entered","default"],["readFile callback",9],["lengths",0,1]]"#;
+    let node = r#"[["s","","default",null],[1,"a","b"],[1,2,null],[3,4,"default"],["enterWith",6],["after","default"],["threw","default"],["microtask",8],["immediate",8],["timeout",8],["after a callback that entered","default"],["readFile callback",9],["after a job that entered","default"],["interval","interval"],["interval","interval"],["microtask this",false],["lengths",0,1]]"#;
     assert_eq!(result, node);
 }

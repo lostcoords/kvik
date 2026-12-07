@@ -419,9 +419,10 @@ fn state(ctx: Ctx<'_>) -> &EventLoop {
 }
 
 /// Run the ticks and the jobs until none is left, and then report the unhandled rejections, and run what the report
-/// started.
+/// started. A job that enters an async context leaves it at its end.
 fn checkpoint(ctx: Ctx<'_>) {
     let state = state(ctx);
+    let outer = captured(ctx);
     state.depth.set(state.depth.get() + 1);
     loop {
         loop {
@@ -436,7 +437,10 @@ fn checkpoint(ctx: Ctx<'_>) {
             }
         }
         loop {
-            match ctx.run_job() {
+            let result = ctx.run_job();
+            let entered = state.context.replace(outer.clone());
+            drop(entered);
+            match result {
                 JobResult::Idle => break,
                 JobResult::Ran => {}
                 JobResult::Threw(error) => report_uncaught(ctx, error),

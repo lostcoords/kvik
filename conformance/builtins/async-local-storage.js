@@ -46,5 +46,38 @@ seen.push(
     storage.run(9, () => readFile(import.meta.filename, () => resolve(["readFile callback", storage.getStore()]))),
   ),
 );
+await new Promise((resolve) => {
+  (async () => {
+    await null;
+    storage.enterWith("job");
+  })();
+  queueMicrotask(() => storage.enterWith("microtask"));
+  setTimeout(() => {
+    Promise.resolve().then(() => {
+      seen.push(["after a job that entered", storage.getStore()]);
+      resolve();
+    });
+  }, 1);
+});
+await new Promise((resolve) =>
+  storage.run("interval", () => {
+    let runs = 0;
+    const id = setInterval(() => {
+      seen.push(["interval", storage.getStore()]);
+      storage.enterWith("in the interval");
+      runs += 1;
+      if (runs === 2) {
+        clearInterval(id);
+        resolve();
+      }
+    }, 1);
+  }),
+);
+await new Promise((resolve) =>
+  queueMicrotask(function () {
+    seen.push(["microtask this", this === globalThis]);
+    resolve();
+  }),
+);
 seen.push(["lengths", AsyncLocalStorage.length, AsyncResource.length]);
 console.log(JSON.stringify(seen));
