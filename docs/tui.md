@@ -47,7 +47,7 @@ changes. The numbers come from `docs/benchmarks.md`.
 | --- | --- | --- |
 | `kvik-term` (Rust) | Raw mode, the input parser, the cell grid that diffs frames, kitty images. No JavaScript. | Exists. |
 | `Terminal` of `kvik:tui` | The terminal of a program: open, events, the frame loop, a canvas, close. | Exists, on the natives of `kvik:internal/tui/native`. |
-| Helpers of `kvik:tui` | Elements and their state objects, text helpers, `Markdown`, `fuzzyMatch`, `spinner`. | Exists. More elements come (KVIK-7 to KVIK-10). |
+| Helpers of `kvik:tui` | Elements and their state objects, text helpers, `Markdown`, `spinner`. | Exists. More elements come (KVIK-7 to KVIK-10). |
 | `yuke:tui` (yuke) | The view tree, focus, owners of plugins, the widget registry, commands, keymaps, themes, the view widgets. | Moves to yuke (KVIK-14), from the history of kvik before KVIK-13. |
 
 ## `Terminal`
@@ -208,7 +208,7 @@ help.draw(canvas, footer, keys);
 | Text input | `TextEditor` | `TextInput` (one line) and `TextArea` (many lines), both on `TextEditor` | Bubbles `textinput`, `textarea` |
 | Viewport | `ScrollList`, `TextView` | `Viewport`: scroll any content | Bubbles `viewport` |
 | Markdown | `Markdown` | Keep | |
-| Fuzzy picker | `Picker`, `fuzzyMatch` | Keep | Bubbles `list` with a filter |
+| Fuzzy picker | `Picker` | In yuke | Bubbles `list` with a filter |
 | Spinner, progress | `spinner` | `Spinner`, and a new `Progress` | Bubbles `spinner`, `progress` |
 | Dialogs | `dialog`, `select`, `prompt`, `confirm` | `Dialog`, a widget that draws over the screen. The promise helpers stay in yuke. | ratatui popup: `Clear`, `Block` |
 | Toast, status bar | `notices`, `status` | `Toast`, `StatusBar` | |

@@ -14,7 +14,6 @@ import {
   text,
   textarea,
 } from "kvik:internal/tui/elements";
-import { fuzzyMatch } from "kvik:internal/tui/fuzzy";
 import { InputState, TextareaState } from "kvik:internal/tui/input";
 import { Markdown } from "kvik:internal/tui/markdown";
 import { SPINNER_INTERVAL, spinner } from "kvik:internal/tui/spinner";
@@ -26,7 +25,6 @@ export {
   box,
   column,
   fit,
-  fuzzyMatch,
   graphemes,
   InputState,
   image,

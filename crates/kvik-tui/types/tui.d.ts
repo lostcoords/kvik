@@ -184,19 +184,6 @@ declare module "kvik:tui" {
     rows(width: number): readonly TextRow[];
   }
 
-  /** A fuzzy match: a higher score is a better match, and `ranges` mark the matched letters of the text. */
-  export interface FuzzyMatch {
-    readonly score: number;
-    readonly ranges: readonly OffsetRange[];
-  }
-
-  /**
-   * The fuzzy match of `query` in `text`, or `undefined` when the letters of `query` do not appear in order. The match
-   * ignores case. Consecutive letters and the starts of words score higher. Each range covers whole graphemes. The
-   * score values can change between versions; only their order counts.
-   */
-  export function fuzzyMatch(query: string, text: string): FuzzyMatch | undefined;
-
   /**
    * The size of an element. `width` and `height` are cells, or a percent of the parent such as `"50%"`; without one,
    * the element takes the cells of its content. `grow` shares the cells that are left in its parent by weight, as
