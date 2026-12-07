@@ -6,4 +6,7 @@ declare module "kvik:internal/node/native" {
 
   /** The name of the platform, as `process.platform` in Node: `darwin`, `linux`, `win32`, and so on. */
   export function platform(): string;
+
+  /** Whether `value` is a JavaScript `Proxy`. */
+  export function isProxy(value: unknown): boolean;
 }

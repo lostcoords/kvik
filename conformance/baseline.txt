@@ -1,5 +1,5 @@
 # The result of each case when it was recorded. `mise run conformance -- --update-baseline` rewrites it.
-# builtins: 69/97
+# builtins: 72/98
 # packages: 0/58
 pass builtins/abort-controller
 fail builtins/assert-basics
@@ -16,7 +16,7 @@ pass builtins/console-dir
 pass builtins/console-errors
 pass builtins/console-format
 pass builtins/console-format-number
-fail builtins/console-format-object
+pass builtins/console-format-object
 pass builtins/console-group-count
 pass builtins/console-inspect-basic
 fail builtins/console-inspect-collections
@@ -96,7 +96,8 @@ pass builtins/url-inspect
 fail builtins/url-legacy
 fail builtins/url-parse
 pass builtins/url-search-params
-fail builtins/util-basics
+pass builtins/util-basics
+pass builtins/util-full
 fail builtins/zlib-basics
 fail packages/adm-zip
 fail packages/ansi-colors

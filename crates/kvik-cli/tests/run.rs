@@ -1297,3 +1297,39 @@ fn stdio_lazy_load_shares_node_stream_identity() {
         (Some(0), "", "true true\n")
     );
 }
+
+/// `util.debuglog` honors `NODE_DEBUG` wildcards and `util.styleText` honors `FORCE_COLOR` / `NO_COLOR`.
+#[test]
+fn util_debuglog_and_style_text_honor_environment() {
+    let folder = kvik_core::testing::folder("kvik-cli-util-env");
+    std::fs::write(
+        folder.join("main.js"),
+        r#"import { debuglog, styleText } from "node:util";
+           const log = debuglog("kvik_net");
+           const other = debuglog("other");
+           log("port %d", 8080);
+           other("silent");
+           process.stdout.write(`${log.enabled}:${other.enabled}:${JSON.stringify(styleText("red", "hi"))}\n`);"#,
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args(["run", "main.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .env("NODE_DEBUG", "kvik_*")
+        .env("FORCE_COLOR", "1")
+        .env_remove("NO_COLOR")
+        .env_remove("NODE_DISABLE_COLORS")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "true:false:\"\\u001b[31mhi\\u001b[39m\"\n"
+    );
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        stderr.starts_with("KVIK_NET ") && stderr.ends_with(": port 8080\n"),
+        "stderr: {stderr}"
+    );
+}

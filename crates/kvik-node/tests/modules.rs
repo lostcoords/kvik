@@ -38,15 +38,21 @@ async fn each_module_has_a_default_export_and_named_exports() {
         import url, { fileURLToPath } from "node:url";
         import stream, { Readable, Stream } from "node:stream";
         import promises, { pipeline } from "node:stream/promises";
+        import util, { format, types } from "node:util";
+        import utilTypes, { isDate } from "node:util/types";
         globalThis.result = JSON.stringify([
           buffer.Buffer === Buffer, path.join === join, path.posix === path, posix === path, posixPath === path,
           url.fileURLToPath === fileURLToPath, url.URL === URL, url.URLSearchParams === URLSearchParams,
           stream === Stream, stream.Readable === Readable, stream.promises === promises, promises.pipeline === pipeline,
+          util.format === format, util.types === types, utilTypes === types, utilTypes.isDate === isDate,
         ]);
         "#,
     )
     .await;
-    assert_eq!(result, "[true,true,true,true,true,true,true,true,true,true,true,true]");
+    assert_eq!(
+        result,
+        "[true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true]"
+    );
 }
 
 #[tokio::test(flavor = "local")]
@@ -61,11 +67,13 @@ async fn a_bare_name_is_the_module_of_node() {
         import { basename } from "path/posix";
         import { Readable } from "stream";
         import { finished } from "stream/promises";
-        globalThis.result = [Buffer.from("a").toString("hex"), path.join("a", "b"), fileURLToPath("file:///x"), join("c", "d"), basename("/e/f"), typeof Readable.from, typeof finished].join(" ");
+        import { format } from "util";
+        import { isDate } from "util/types";
+        globalThis.result = [Buffer.from("a").toString("hex"), path.join("a", "b"), fileURLToPath("file:///x"), join("c", "d"), basename("/e/f"), typeof Readable.from, typeof finished, format("%d", 3), isDate(new Date())].join(" ");
         "#,
     )
     .await;
-    assert_eq!(result, "61 a/b /x c/d f function function");
+    assert_eq!(result, "61 a/b /x c/d f function function 3 true");
 }
 
 #[tokio::test(flavor = "local")]

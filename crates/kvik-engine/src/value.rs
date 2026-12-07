@@ -88,6 +88,12 @@ impl<'js> Value<'js> {
         self.raw
     }
 
+    /// Whether this value is a JavaScript `Proxy`.
+    pub fn is_proxy(&self) -> bool {
+        // SAFETY: `self.raw` is a live value owned by this context; `JS_IsProxy` inspects only its tag/class.
+        unsafe { qjs::JS_IsProxy(self.raw) }
+    }
+
     /// The handle of the context of the value.
     pub fn ctx(&self) -> Ctx<'js> {
         self.ctx

@@ -9,11 +9,15 @@ import { promiseState, textWidth } from "kvik:internal/web/native";
 
 /** The options of `inspect`, with the names and the defaults of `util.inspect` of Node. */
 export interface InspectOptions {
+  /** Include non-enumerable own properties and symbols. The default is `false`. */
+  showHidden?: boolean;
   /**
    * The depth of nested objects that the text shows. A deeper object shows as `[Object]`. The default is 2, and `null` has
    * no limit.
    */
   depth?: number | null;
+  /** Style primitives with ANSI escape codes. The default is `false`. */
+  colors?: boolean;
   /** Sort the entries of an object, a map, and a set by their text. */
   sorted?: boolean;
   /** Join up to this count of inner levels on one line, or put each entry on its own line with `false`. */
@@ -28,11 +32,17 @@ export interface InspectOptions {
   breakLength?: number;
   /** Call the `[Symbol.for("nodejs.util.inspect.custom")]` method of a value. The default is `true`. */
   customInspect?: boolean;
+  /** Show Proxy targets and handlers. */
+  showProxy?: boolean;
+  /** Separate digits of numbers with underscores. */
+  numericSeparator?: boolean;
 }
 
 /** The state of one call of `inspect`. */
 interface Context {
+  readonly showHidden: boolean;
   readonly depth: number;
+  readonly colors: boolean;
   readonly sorted: boolean;
   readonly compact: number;
   readonly maxArrayLength: number;
@@ -40,10 +50,37 @@ interface Context {
   readonly maxStringLength: number;
   readonly breakLength: number;
   readonly customInspect: boolean;
+  readonly inspectRef: unknown;
   indentationLevel: number;
   currentDepth: number;
   readonly seen: unknown[];
   readonly circular: Map<unknown, number>;
+}
+
+const ANSI_STRIP_RE =
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: strips ANSI SGR escapes before measuring display width.
+  /\x1b\[[0-?]*[ -/]*[@-~]/g;
+
+/** ANSI SGR open/close pairs used when `colors: true`, matching Node's `util.inspect.styles`. */
+const STYLE_CODES: Readonly<Record<string, readonly [number, number]>> = {
+  special: [36, 39],
+  number: [33, 39],
+  bigint: [33, 39],
+  boolean: [33, 39],
+  undefined: [90, 39],
+  null: [1, 22],
+  string: [32, 39],
+  symbol: [32, 39],
+  date: [35, 39],
+  regexp: [32, 39],
+  module: [4, 24],
+};
+
+/** Wrap `text` in ANSI color codes when `colors` is enabled. */
+function stylize(colors: boolean, text: string, styleType: string): string {
+  if (!colors) return text;
+  const pair = STYLE_CODES[styleType];
+  return pair === undefined ? text : `\u001b[${pair[0]}m${text}\u001b[${pair[1]}m`;
 }
 
 /** The key of the method that tells `inspect` how to show an object: `util.inspect.custom` of Node. */
@@ -68,9 +105,11 @@ const BOXED_TYPES: Readonly<Record<string, string>> = {
  * @param options The options of `util.inspect`.
  * @returns The text.
  */
-export function inspect(value: unknown, options: InspectOptions = {}): string {
+export function inspect(value: unknown, options: InspectOptions = {}, inspectRef?: unknown): string {
   const context: Context = {
+    showHidden: options.showHidden ?? false,
     depth: options.depth === null ? Number.POSITIVE_INFINITY : (options.depth ?? 2),
+    colors: options.colors ?? false,
     sorted: options.sorted ?? false,
     compact: options.compact === false ? 0 : (options.compact ?? 3),
     maxArrayLength: options.maxArrayLength ?? 100,
@@ -78,6 +117,7 @@ export function inspect(value: unknown, options: InspectOptions = {}): string {
     maxStringLength: options.maxStringLength ?? 10_000,
     breakLength: options.breakLength ?? 80,
     customInspect: options.customInspect ?? true,
+    inspectRef: inspectRef ?? inspect,
     indentationLevel: 0,
     currentDepth: 0,
     seen: [],
@@ -96,7 +136,7 @@ export function inspect(value: unknown, options: InspectOptions = {}): string {
  * @returns The text.
  */
 function formatValue(context: Context, value: unknown, recurseTimes: number): string {
-  if (value === null) return "null";
+  if (value === null) return stylize(context.colors, "null", "null");
   if (typeof value !== "object" && typeof value !== "function") return formatPrimitive(context, value);
   const custom: unknown = Reflect.get(value, CUSTOM_INSPECT);
   const owner: unknown = Reflect.get(value, "constructor");
@@ -107,9 +147,9 @@ function formatValue(context: Context, value: unknown, recurseTimes: number): st
     !(typeof owner === "function" && owner.prototype === value)
   ) {
     const options = {
-      showHidden: false,
+      showHidden: context.showHidden,
       depth: context.depth,
-      colors: false,
+      colors: context.colors,
       customInspect: context.customInspect,
       showProxy: false,
       maxArrayLength: context.maxArrayLength,
@@ -118,9 +158,9 @@ function formatValue(context: Context, value: unknown, recurseTimes: number): st
       compact: context.compact === 0 ? false : context.compact,
       sorted: context.sorted,
       getters: context.getters,
-      stylize: (text: string) => text,
+      stylize: (text: string, styleType?: string) => stylize(context.colors, text, styleType ?? ""),
     };
-    const result: unknown = custom.call(value, context.depth - recurseTimes, options, inspect);
+    const result: unknown = custom.call(value, context.depth - recurseTimes, options, context.inspectRef);
     if (result !== value) {
       if (typeof result !== "string") return formatValue(context, result, recurseTimes);
       return result.replaceAll("\n", `\n${" ".repeat(context.indentationLevel)}`);
@@ -132,7 +172,7 @@ function formatValue(context: Context, value: unknown, recurseTimes: number): st
       index = context.circular.size + 1;
       context.circular.set(value, index);
     }
-    return `[Circular *${index}]`;
+    return stylize(context.colors, `[Circular *${index}]`, "special");
   }
   return formatRaw(context, value, recurseTimes);
 }
@@ -148,13 +188,17 @@ function formatValue(context: Context, value: unknown, recurseTimes: number): st
 function formatPrimitive(context: Context, value: unknown, split = true): string {
   switch (typeof value) {
     case "string":
-      return formatString(context, value, split);
+      return stylize(context.colors, formatString(context, value, split), "string");
     case "number":
-      return Object.is(value, -0) ? "-0" : String(value);
+      return stylize(context.colors, Object.is(value, -0) ? "-0" : String(value), "number");
     case "bigint":
-      return `${value}n`;
+      return stylize(context.colors, `${value}n`, "bigint");
     case "symbol":
-      return formatSymbol(value);
+      return stylize(context.colors, formatSymbol(value), "symbol");
+    case "boolean":
+      return stylize(context.colors, String(value), "boolean");
+    case "undefined":
+      return stylize(context.colors, "undefined", "undefined");
     default:
       return String(value);
   }
@@ -289,11 +333,13 @@ function prefixOf(className: string | null, tag: string, fallback: string, size 
  * @param skipIndexes Leave out the keys that are array indexes.
  * @returns The keys.
  */
-function keysOf(value: object, skipIndexes = false): (string | symbol)[] {
-  const names = Object.keys(value).filter((key) => !skipIndexes || !/^(0|[1-9][0-9]*)$/.test(key));
-  const symbols = Object.getOwnPropertySymbols(value).filter((key) =>
-    Object.prototype.propertyIsEnumerable.call(value, key),
-  );
+function keysOf(value: object, skipIndexes = false, showHidden = false): (string | symbol)[] {
+  const rawNames = showHidden ? Object.getOwnPropertyNames(value) : Object.keys(value);
+  const names = rawNames.filter((key) => !skipIndexes || !/^(0|[1-9][0-9]*)$/.test(key));
+  const rawSymbols = Object.getOwnPropertySymbols(value);
+  const symbols = showHidden
+    ? rawSymbols
+    : rawSymbols.filter((key) => Object.prototype.propertyIsEnumerable.call(value, key));
   return [...names, ...symbols];
 }
 
@@ -328,7 +374,8 @@ function formatRaw(context: Context, value: object, recurseTimes: number): strin
 
   if (recurseTimes > context.depth) {
     const name = styleOf(value, className, tag).slice(0, -1);
-    return className === null ? name : `[${name}]`;
+    const label = className === null ? name : `[${name}]`;
+    return stylize(context.colors, label, "special");
   }
   const depth = recurseTimes + 1;
   context.seen.push(value);
@@ -367,18 +414,18 @@ function shapeOf(
     const items = value as ArrayLike<unknown>;
     const plain = isArray && className === "Array" && tag === "";
     const prefix = plain ? "" : prefixOf(className, tag, isArray ? "Array" : "", `(${items.length})`);
-    const keys = keysOf(value, true);
+    const keys = keysOf(value, true, context.showHidden);
     if (items.length === 0 && keys.length === 0) return `${prefix}[]`;
     return { open: `${prefix}[`, items, keys, entries: (depth) => formatArray(context, items, depth) };
   }
   if (value instanceof Set || value instanceof Map) {
     const prefix = prefixOf(className, tag, value instanceof Set ? "Set" : "Map", `(${value.size})`);
-    const keys = keysOf(value);
+    const keys = keysOf(value, false, context.showHidden);
     if (value.size === 0 && keys.length === 0) return `${prefix}{}`;
     return { open: `${prefix}{`, keys, entries: (depth) => formatCollection(context, value, depth) };
   }
 
-  let keys = keysOf(value);
+  let keys = keysOf(value, false, context.showHidden);
   if (Object.prototype.toString.call(value) === "[object Arguments]") {
     return keys.length === 0 ? "[Arguments] {}" : { open: "[Arguments] {", keys };
   }
@@ -389,13 +436,17 @@ function shapeOf(
   let base = "";
   let open = "{";
   if (typeof value === "function") {
-    base = functionBase(value, className, tag);
+    base = stylize(context.colors, functionBase(value, className, tag), "special");
     if (keys.length === 0) return base;
   } else if (value instanceof RegExp) {
-    base = withPrefix(String(value), className, tag, "RegExp");
+    base = stylize(context.colors, withPrefix(String(value), className, tag, "RegExp"), "regexp");
     if (keys.length === 0 || recurseTimes > context.depth) return base;
   } else if (value instanceof Date) {
-    base = withPrefix(Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString(), className, tag, "Date");
+    base = stylize(
+      context.colors,
+      withPrefix(Number.isNaN(value.getTime()) ? "Invalid Date" : value.toISOString(), className, tag, "Date"),
+      "date",
+    );
     if (keys.length === 0) return base;
   } else if (value instanceof Error) {
     base = errorBase(context, value, className);
@@ -657,15 +708,20 @@ function formatProperty(context: Context, value: object, depth: number, key: str
     enumerable: false,
   };
   let text: string;
-  if (descriptor.value !== undefined) {
+  if ("value" in descriptor) {
     context.indentationLevel += 2;
     text = formatValue(context, descriptor.value, depth);
     context.indentationLevel -= 2;
   } else if (descriptor.get !== undefined) {
     const label = descriptor.set === undefined ? "Getter" : "Getter/Setter";
-    text = context.getters ? formatGetter(context, value, descriptor.get, label, depth) : `[${label}]`;
+    text = context.getters
+      ? formatGetter(context, value, descriptor.get, label, depth)
+      : stylize(context.colors, `[${label}]`, "special");
   } else {
-    text = descriptor.set === undefined ? "undefined" : "[Setter]";
+    text =
+      descriptor.set === undefined
+        ? stylize(context.colors, "undefined", "undefined")
+        : stylize(context.colors, "[Setter]", "special");
   }
   if (item) return text;
 
@@ -716,7 +772,7 @@ function isBelowBreakLength(context: Context, output: readonly string[], start: 
   let total = output.length + start;
   if (total + output.length > context.breakLength) return false;
   for (const entry of output) {
-    total += entry.length;
+    total += context.colors ? entry.replace(ANSI_STRIP_RE, "").length : entry.length;
     if (total > context.breakLength) return false;
   }
   return !base.includes("\n");
@@ -816,5 +872,6 @@ function groupArrayElements(context: Context, output: string[], items: ArrayLike
  * @returns The columns.
  */
 export function displayWidth(text: string): number {
-  return /^[\x20-\x7e]*$/.test(text) ? text.length : textWidth(text.normalize("NFC"));
+  const plain = text.includes("\u001b") ? text.replace(ANSI_STRIP_RE, "") : text;
+  return /^[\x20-\x7e]*$/.test(plain) ? plain.length : textWidth(plain.normalize("NFC"));
 }

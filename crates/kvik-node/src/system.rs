@@ -1,9 +1,9 @@
 //! The system function of `kvik:internal/node/native`: the current folder for `path.resolve`, and the platform for the
 //! messages of `node:url`.
 
-use kvik_core::engine::{Ctx, Function, IntoJs, Object, Thrown};
+use kvik_core::engine::{Ctx, Function, IntoJs, Object, Thrown, Value};
 
-/// Add `cwd` and `platform` to `object`, the export object of the native module.
+/// Add `cwd`, `platform`, and `isProxy` to `object`, the export object of the native module.
 pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     object.set(
         "cwd",
@@ -26,6 +26,13 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
                 other => other,
             }
             .into_js(ctx)
+        })?,
+    )?;
+    object.set(
+        "isProxy",
+        Function::new(ctx, "isProxy", 1, |ctx, args| {
+            let value = args.get::<Value<'_>>(0)?;
+            value.is_proxy().into_js(ctx)
         })?,
     )
 }

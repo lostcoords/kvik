@@ -39,3 +39,13 @@ declare module "stream/promises" {
   export * from "node:stream/promises";
   export { default } from "node:stream/promises";
 }
+
+declare module "util" {
+  export * from "node:util";
+  export { default } from "node:util";
+}
+
+declare module "util/types" {
+  export * from "node:util/types";
+  export { default } from "node:util/types";
+}

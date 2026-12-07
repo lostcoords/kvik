@@ -7,6 +7,8 @@ import type * as Path from "../modules/node/path.ts";
 import type * as StreamPromises from "../modules/node/stream/promises.ts";
 import type * as Stream from "../modules/node/stream.ts";
 import type * as Url from "../modules/node/url.ts";
+import type * as UtilTypes from "../modules/node/util/types.ts";
+import type * as Util from "../modules/node/util.ts";
 
 check<Conforms<typeof AsyncHooks, typeof import("node:async_hooks")>>();
 check<Conforms<typeof Buffer, typeof import("node:buffer")>>();
@@ -15,3 +17,5 @@ check<Conforms<typeof Path, typeof import("node:path")>>();
 check<Conforms<typeof Stream, typeof import("node:stream")>>();
 check<Conforms<typeof StreamPromises, typeof import("node:stream/promises")>>();
 check<Conforms<typeof Url, typeof import("node:url")>>();
+check<Conforms<typeof Util, typeof import("node:util")>>();
+check<Conforms<typeof UtilTypes, typeof import("node:util/types")>>();

@@ -1,7 +1,7 @@
 //! The modules of Node that need no file, network, or process: `node:async_hooks`, `node:buffer`, `node:events`,
-//! `node:path` with `node:path/posix`, `node:stream` with `node:stream/promises`, and `node:url`, their bare names, and
-//! the globals `Buffer` and `global`. They read only the working folder, for `path.resolve`. A host adds them to a
-//! runtime with [`install`].
+//! `node:path` with `node:path/posix`, `node:stream` with `node:stream/promises`, `node:url`, and `node:util` with
+//! `node:util/types`, their bare names, and the globals `Buffer` and `global`. They read only the working folder, for
+//! `path.resolve`. A host adds them to a runtime with [`install`].
 
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));
