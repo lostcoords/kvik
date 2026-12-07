@@ -342,6 +342,23 @@ average 4 to 5, release profile, Node 26.10.0, 7 runs, alternating. Median (rang
 | fs-async/stat-sequential x50k | 663 (646–716) | 619 (615–630) | 505 (441–522) | 0.93× |
 | fs-async/stat-parallel 10x5000 | 541 (533–606) | 377 (356–422) | 168 (140–201) | 0.70× |
 
+### A queue with 4 runners for blocking work (KVIK-33, 2026-12-07)
+
+A profile of `stat-parallel` showed half of the engine thread in tokio's `spawn_blocking`: the lock of its pool, shared
+with about 100 threads, and a thread wake for each job. The blocking work now waits in one queue of the runtime that
+at most 4 blocking tasks drain, as the threads of libuv. The first job of a turn starts at once, and the later ones
+start when the turn ends, so a burst pays the lock and the wake once per runner. Against the binary of c54f7225. Apple
+arm64, load average 7 to 8, release profile, Node 26.10.0, 9 runs, alternating. Median (range).
+
+| case | before ms | after ms | node ms | after / before |
+| --- | --- | --- | --- | --- |
+| fs-async/stat-sequential x50k | 615 (599–627) | 627 (622–657) | 509 (491–516) | 1.02× |
+| fs-async/stat-parallel 10x5000 | 374 (357–390) | 207 (204–218) | 163 (144–180) | 0.55× |
+
+A burst of 40x5000 stats runs on 6 threads in place of 114, with 0.4 s of system time in place of 2.7 s. The engine
+thread is now busy for the whole burst, almost all of it in the promise jobs of QuickJS. `stat-sequential` waits on
+the two hand-offs between threads of each call, as Node does.
+
 ## kvik, Node, Bun, and Deno
 
 `mise run bench-runtimes` compares the four runtimes on the work of a CLI. It builds a release kvik, pins Node,

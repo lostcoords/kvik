@@ -1,9 +1,10 @@
 //! The JavaScript engine and the local task that turns its event loop.
 //!
 //! The engine keeps the queues of the loop of Node and runs one turn at a time without blocking. The drive task turns
-//! it, and between turns waits for the next timer, for the waker of the completions of the natives, or for work of
-//! the host. The host enters the engine only between turns, with [`Runtime::with`]: its call is one macrotask, and the
-//! checkpoint runs at its end. The runtime owns the engine: its drop frees the engine at once, and ends the task.
+//! it, hands the blocking work of the turn to the runners of the natives, and between turns waits for the next timer,
+//! for the waker of the completions of the natives, or for work of the host. The host enters the engine only between
+//! turns, with [`Runtime::with`]: its call is one macrotask, and the checkpoint runs at its end. The runtime owns the
+//! engine: its drop frees the engine at once, and ends the task.
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -19,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use crate::error::{Error, Level, Reporter, ScriptError, caught, error_of};
 use crate::extension::Extension;
 use crate::loader::{ModuleLoader, Modules};
-use crate::native::Stopping;
+use crate::native::{Stopping, Workers};
 use crate::strip::Cache;
 use crate::timers;
 
@@ -181,6 +182,7 @@ impl Runtime {
         let ctx = engine.ctx();
         ctx.set_userdata(reporter.clone());
         ctx.set_userdata(Stopping(stop.clone()));
+        ctx.set_userdata(Workers::default());
         let started = timers::install(ctx).and_then(|()| crate::error::install_report_error(ctx, reporter.clone()));
         caught(ctx, started)?;
 
@@ -366,6 +368,9 @@ async fn drive(core: Weak<Core>, stop: CancellationToken) {
             return;
         };
         let turn = strong.engine.turn();
+        if let Some(workers) = strong.engine.ctx().userdata::<Workers>() {
+            workers.end_turn();
+        }
         strong.phase.send_replace(if turn == Turn::Done {
             Phase::Idle
         } else {

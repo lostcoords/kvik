@@ -9,6 +9,7 @@
 //! `Interrupted`.
 
 mod console;
+mod workers;
 
 use std::cell::{Cell, RefCell};
 use std::io;
@@ -19,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::os::OsError;
 use crate::runtime::NativeGroup;
+
+pub(crate) use self::workers::Workers;
 
 /// Throw `record`, the value that the promise of a native rejects with.
 pub fn reject<'js>(ctx: Ctx<'js>, record: impl IntoJs<'js>) -> Thrown {
@@ -100,13 +103,14 @@ where
     }
 }
 
-/// Run `work` on a blocking thread of tokio, and give the promise of its output: `settle` turns the output into the
-/// value of the promise, as [`spawn_promise`] says. The thread sends the output straight to the event loop. A panic of
-/// `work` rejects the promise with `Interrupted`.
+/// Run `work` on a blocking thread, and give the promise of its output: `settle` turns the output into the value of the
+/// promise, as [`spawn_promise`] says. The work runs on one of the few runners of the runtime, as in the pool of libuv;
+/// work after the first of a turn starts when the turn ends. The thread sends the output straight to the event loop. A
+/// panic of `work` rejects the promise with `Interrupted`.
 ///
 /// # Errors
 ///
-/// Returns [`Thrown`] when the engine is out of memory.
+/// Returns [`Thrown`] when the engine is out of memory, and throws an `Error` outside a [`crate::Runtime`].
 ///
 /// # Panics
 ///
@@ -117,8 +121,11 @@ where
     T: Send + 'static,
     S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
 {
+    let workers = ctx
+        .userdata::<Workers>()
+        .ok_or_else(|| ctx.throw_error("the engine has no runtime to run blocking work"))?;
     let (promise, settle) = promise(ctx, settle)?;
-    tokio::task::spawn_blocking(move || settle.complete(work()));
+    workers.run(Box::new(move || settle.complete(work())));
     Ok(promise)
 }
 
