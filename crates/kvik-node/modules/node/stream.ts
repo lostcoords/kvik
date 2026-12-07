@@ -302,8 +302,6 @@ function abortError(signal?: AbortSignal): Error {
   return error;
 }
 
-// Destroy, shared by both sides.
-
 /** Destroy `this`: set the error, call `_destroy`, and emit `error` and `close` in a later tick. */
 function destroy(this: Streaming, error?: Error | null, callback?: Callback): Streaming {
   const r = this._readableState;
@@ -424,8 +422,6 @@ function bindSignal(stream: Streaming, signal: AbortSignal): void {
   }
 }
 
-// Stream.
-
 /** The function `Stream` of Node: an `EventEmitter` with the legacy `pipe`. */
 function Stream(this: EventEmitter, options?: object): void {
   EventEmitter.call(this, options);
@@ -483,8 +479,6 @@ Stream.prototype.pipe = function pipe(this: Loose, dest: Loose, options?: { end?
   dest.emit("pipe", this);
   return dest;
 };
-
-// Readable.
 
 /** The function `Readable` of Node. */
 function Readable(this: Reading, options?: Options): Reading | undefined {
@@ -1374,8 +1368,6 @@ function from(iterable: unknown, options?: Options): Reading {
   return readable;
 }
 
-// Readable operators: each one gives a new Readable in object mode.
-
 /** A `Readable` of the values of `run(signal)`. */
 function operate(run: (signal: AbortSignal) => AsyncIterable<unknown>, options?: { signal?: AbortSignal }): Reading {
   const controller = new AbortController();
@@ -1537,8 +1529,6 @@ readableProto.reduce = async function reduce(this: Reading, reducer: unknown, ..
 };
 
 Object.assign(Readable, { from, ReadableState });
-
-// Writable.
 
 /** The function `Writable` of Node. `instanceof Writable` is also true for a `Duplex`. */
 function Writable(this: Writing, options?: Options): Writing | undefined {
@@ -1841,15 +1831,13 @@ writableProto.end = function end(this: Writing, chunk?: unknown, encoding?: unkn
     state.corked = 1;
     (this as unknown as { uncork: () => void }).uncork();
   }
-  if (error) {
-    // The error of the write goes to the callback.
-  } else if (!state.errored && !state.ending) {
+  if (error === undefined && !state.errored && !state.ending) {
     state.ending = true;
     finishMaybe(this, state, true);
     state.ended = true;
-  } else if (state.finished) {
+  } else if (error === undefined && state.finished) {
     error = coded(Error, "ERR_STREAM_ALREADY_FINISHED", "Cannot call end after a stream was finished");
-  } else if (state.destroyed) {
+  } else if (error === undefined && state.destroyed) {
     error = destroyedError("end");
   }
   if (typeof callback === "function") {
@@ -2014,8 +2002,6 @@ Object.defineProperties(Writable.prototype, {
 
 Object.assign(Writable, { WritableState });
 
-// Duplex.
-
 /** The function `Duplex` of Node: a `Readable` with the methods of a `Writable`. */
 function Duplex(this: Reading & Writing, options?: Options): (Reading & Writing) | undefined {
   if (!(this instanceof Duplex))
@@ -2063,8 +2049,6 @@ Object.defineProperty(Duplex.prototype, "destroy", {
   writable: true,
   configurable: true,
 });
-
-// Transform and PassThrough.
 
 /** The function `Transform` of Node: a `Duplex` whose `_transform` turns each written chunk into readable data. */
 function Transform(this: Transforming, options?: Options): Transforming | undefined {
@@ -2159,8 +2143,6 @@ Object.setPrototypeOf(PassThrough.prototype, Transform.prototype);
 Object.setPrototypeOf(PassThrough, Transform);
 
 (PassThrough.prototype as Transforming)._transform = (chunk, _encoding, callback) => callback(null, chunk);
-
-// The state helpers of Node.
 
 function isNodeStream(value: unknown): value is Loose {
   const stream = value as Loose | null;
@@ -2303,8 +2285,6 @@ function erroredOf(stream: Loose): Error | null {
   );
 }
 
-// finished.
-
 interface FinishedOptions {
   readable?: boolean;
   writable?: boolean;
@@ -2442,8 +2422,6 @@ function finished(stream: Loose, options: FinishedOptions | Callback, callback?:
   }
   return cleanup;
 }
-
-// pipeline.
 
 type Stage = unknown;
 
