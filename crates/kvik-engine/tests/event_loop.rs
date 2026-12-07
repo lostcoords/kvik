@@ -32,13 +32,12 @@ const IO: Duration = Duration::from_millis(30);
 
 /// The shim: `process.nextTick`, the timers, and the immediates of Node, on the natives of the test.
 const SHIM: &str = r"(function (native) {
-  const ticks = [];
   class Timeout {
     constructor(id) { this.id = id; }
   }
   const delay = (ms) => Math.max(1, ms | 0);
   Object.assign(globalThis, {
-    process: { nextTick(fn, ...args) { ticks.push([fn, args]); native.requestTicks(); } },
+    process: { nextTick: (fn, ...args) => native.nextTick(() => fn(...args)) },
     setTimeout: (fn, ms = 1, ...args) => new Timeout(native.setTimer(() => fn(...args), delay(ms), false)),
     setInterval: (fn, ms = 1, ...args) => new Timeout(native.setTimer(() => fn(...args), delay(ms), true)),
     clearTimeout: (timer) => { if (timer) native.clearTimer(timer.id); },
@@ -49,13 +48,6 @@ const SHIM: &str = r"(function (native) {
     readFile: native.readFile,
     callNow: native.callNow,
     emit: native.emit,
-  });
-  native.setTickHook(() => {
-    try {
-      for (let tock; (tock = ticks.shift()); ) tock[0](...tock[1]);
-    } finally {
-      if (ticks.length) native.requestTicks();
-    }
   });
 })";
 
@@ -156,12 +148,8 @@ impl Rig {
             seen.borrow_mut().push(args.get::<String>(0)?);
             Ok(())
         });
-        native(ctx, &natives, "requestTicks", 0, |ctx, _args| {
-            ctx.request_ticks();
-            Ok(())
-        });
-        native(ctx, &natives, "setTickHook", 1, |ctx, args| {
-            ctx.set_tick_hook(&args.get(0)?);
+        native(ctx, &natives, "nextTick", 1, |ctx, args| {
+            ctx.next_tick(&args.get(0)?);
             Ok(())
         });
         native_id(ctx, &natives, "setTimer", 3, |ctx, args| {

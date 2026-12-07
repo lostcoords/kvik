@@ -6,13 +6,13 @@
 //! threads, so a blocking thread sends its result straight to the loop.
 //!
 //! - A **macrotask** is a callback that the loop calls: a timer, a completion, an immediate. After each one, a
-//!   **checkpoint** runs: while a tick was requested or a job waits, call the tick hook, then run every job of the
+//!   **checkpoint** runs: while a tick or a job waits, run every tick, then run every job of the
 //!   engine. When both are empty, the loop reports the promises that are still rejected with no handler. Only the
 //!   outermost entry into JavaScript runs a checkpoint, so native code that calls back into JavaScript never sees the
 //!   jobs of the script run under it.
-//! - The **tick hook** is a JavaScript function that runs the `process.nextTick` queue. JavaScript asks for it with
-//!   [`Ctx::request_ticks`]. A tick that was requested runs before the jobs, as in Node. The top level of an ES module
-//!   runs inside a job ([`Ctx::run_main`]), so its promises run before its ticks.
+//! - A **tick** is a callback of `process.nextTick` ([`Ctx::next_tick`]). The ticks run before the jobs, as in Node,
+//!   and a tick that a tick queues runs in the same drain. The top level of an ES module runs inside a job
+//!   ([`Ctx::run_main`]), so its promises run before its ticks.
 //! - A **turn** runs the phases of Node in order: the timers that are due, the completions, and the immediates that
 //!   were queued before the phase began.
 //! - A **handle** keeps the loop alive: a timer, or a [`Hold`] that the host owns for a socket, a child process, or a
@@ -342,8 +342,7 @@ pub(crate) struct EventLoop {
     queue: Rc<Queue>,
     /// How many entries into JavaScript are open. Only the exit of the last one runs a checkpoint.
     depth: Cell<u32>,
-    ticks_requested: Cell<bool>,
-    tick_hook: RefCell<Option<Persistent>>,
+    ticks: RefCell<VecDeque<Persistent>>,
     uncaught: RefCell<Option<Rc<UncaughtFn>>>,
     unhandled: RefCell<Option<Rc<UnhandledFn>>>,
     timers: RefCell<Timers>,
@@ -384,7 +383,7 @@ impl EventLoop {
             self.timers.take(),
             self.immediates.take(),
             self.rejections.take(),
-            self.tick_hook.take(),
+            self.ticks.take(),
         );
         drop(kept);
     }
@@ -413,11 +412,14 @@ fn checkpoint(ctx: Ctx<'_>) {
     let state = state(ctx);
     state.depth.set(state.depth.get() + 1);
     loop {
-        if state.ticks_requested.replace(false) {
-            let hook = state.tick_hook.borrow().as_ref().map(|hook| hook.restore(ctx));
-            if let Some(hook) = hook
-                && Function::from_value_unchecked(hook).call(&[]).is_err()
-            {
+        loop {
+            let tick = state.ticks.borrow_mut().pop_front();
+            let Some(tick) = tick else {
+                break;
+            };
+            let function = Function::from_value_unchecked(tick.restore(ctx));
+            drop(tick);
+            if function.call(&[]).is_err() {
                 report_uncaught(ctx, ctx.catch());
             }
         }
@@ -428,7 +430,7 @@ fn checkpoint(ctx: Ctx<'_>) {
                 JobResult::Threw(error) => report_uncaught(ctx, error),
             }
         }
-        if !state.ticks_requested.get() && !report_rejections(ctx) {
+        if state.ticks.borrow().is_empty() && !report_rejections(ctx) {
             break;
         }
     }
@@ -622,16 +624,9 @@ impl<'js> Ctx<'js> {
         }
     }
 
-    /// Set the function that runs the `process.nextTick` queue: [`Ctx::request_ticks`] makes the next checkpoint
-    /// call it, before the jobs. It runs the whole queue and returns. A later call replaces the hook.
-    pub fn set_tick_hook(self, hook: &Function<'js>) {
-        drop(state(self).tick_hook.replace(Some(Persistent::save(hook))));
-    }
-
-    /// Ask the next checkpoint to call the tick hook. JavaScript asks once for each tick it queues, and again when a
-    /// tick threw and left the queue with entries.
-    pub fn request_ticks(self) {
-        state(self).ticks_requested.set(true);
+    /// Call `callback` with no argument in the next checkpoint, before the jobs, as `process.nextTick` does.
+    pub fn next_tick(self, callback: &Function<'js>) {
+        state(self).ticks.borrow_mut().push_back(Persistent::save(callback));
     }
 
     /// Run `f`, a call of JavaScript from the host, as a macrotask, and give its result: the exit runs the checkpoint

@@ -20,6 +20,10 @@ declare function setInterval<A extends unknown[]>(callback: (...args: A) => void
 declare function clearTimeout(id?: number): void;
 /** Stop a timer. An unknown id does nothing. */
 declare function clearInterval(id?: number): void;
+/** Run `callback` with `args` in the immediates phase of the next turn of the loop, after the I/O callbacks. */
+declare function setImmediate<A extends unknown[]>(callback: (...args: A) => void, ...args: A): number;
+/** Stop an immediate. An unknown id does nothing. */
+declare function clearImmediate(id?: number): void;
 
 /** Report `error` as a fault of the runtime without a throw, as the web `reportError` does. */
 declare function reportError(error: unknown): void;

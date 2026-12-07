@@ -1,9 +1,10 @@
-//! The timer globals `setTimeout`, `setInterval`, `clearTimeout`, and `clearInterval`, on the timers of the event
-//! loop. A timer callback runs as a macrotask in the timers phase, in the order of the due times, then of the sets.
+//! The timer globals `setTimeout`, `setInterval`, `clearTimeout`, `clearInterval`, `setImmediate`, and
+//! `clearImmediate`, on the event loop. A timer callback runs as a macrotask in the timers phase, in the order of the
+//! due times, then of the sets. An immediate runs in the immediates phase of the next turn, after the completions.
 
 use std::time::Duration;
 
-use kvik_engine::{Args, Ctx, FromJs, Function, IntoJs, Thrown, TimerId, Value};
+use kvik_engine::{Args, Ctx, FromJs, Function, ImmediateId, IntoJs, Object, Thrown, TimerId, Value};
 
 /// The longest delay. A longer delay is 1 ms, as in Node.
 const LONGEST_DELAY: f64 = i32::MAX as f64;
@@ -35,10 +36,10 @@ fn delay_of<'js>(ctx: Ctx<'js>, value: &Value<'js>) -> Result<Duration, Thrown> 
     Ok(Duration::from_millis(milliseconds.floor() as u64))
 }
 
-/// The callback of a timer: the function of the first argument, bound to the arguments after the delay.
-fn callback_of<'js>(ctx: Ctx<'js>, args: &Args<'_, 'js>) -> Result<Function<'js>, Thrown> {
+/// The callback of a timer: the function of the first argument, bound to the arguments from the index `first`.
+pub(crate) fn callback_of<'js>(ctx: Ctx<'js>, args: &Args<'_, 'js>, first: usize) -> Result<Function<'js>, Thrown> {
     let callback: Function<'js> = args.get(0)?;
-    let extra: Vec<Value<'js>> = (2..args.len()).map(|index| args.value(index)).collect();
+    let extra: Vec<Value<'js>> = (first..args.len()).map(|index| args.value(index)).collect();
     if extra.is_empty() {
         return Ok(callback);
     }
@@ -52,12 +53,12 @@ pub(crate) fn install(ctx: Ctx<'_>) -> Result<(), Thrown> {
     let globals = ctx.globals();
     let set_timeout = Function::new(ctx, "setTimeout", 2, |ctx, args| {
         let delay = delay_of(ctx, &args.value(1))?;
-        ctx.start_timer(&callback_of(ctx, args)?, delay).into_js(ctx)
+        ctx.start_timer(&callback_of(ctx, args, 2)?, delay).into_js(ctx)
     })?;
     globals.set("setTimeout", set_timeout)?;
     let set_interval = Function::new(ctx, "setInterval", 2, |ctx, args| {
         let delay = delay_of(ctx, &args.value(1))?;
-        ctx.start_interval(&callback_of(ctx, args)?, delay).into_js(ctx)
+        ctx.start_interval(&callback_of(ctx, args, 2)?, delay).into_js(ctx)
     })?;
     globals.set("setInterval", set_interval)?;
     for name in ["clearTimeout", "clearInterval"] {
@@ -73,5 +74,28 @@ pub(crate) fn install(ctx: Ctx<'_>) -> Result<(), Thrown> {
         })?;
         globals.set(name, clear)?;
     }
-    Ok(())
+    let set_immediate = Function::new(ctx, "setImmediate", 1, |ctx, args| {
+        ctx.set_immediate(&callback_of(ctx, args, 1)?).into_js(ctx)
+    })?;
+    globals.set("setImmediate", set_immediate)?;
+    let clear_immediate = Function::new(ctx, "clearImmediate", 1, |ctx, args| {
+        let id = args.value(0);
+        if id.as_number().is_some() {
+            match ImmediateId::from_js(&id) {
+                Ok(id) => ctx.clear_immediate(id),
+                Err(Thrown { .. }) => drop(ctx.catch()),
+            }
+        }
+        Ok(ctx.undefined())
+    })?;
+    globals.set("clearImmediate", clear_immediate)
+}
+
+/// Add `nextTick(callback, ...args)` to `object`, the export object of the general native module: `process.nextTick`.
+pub(crate) fn add_next_tick<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
+    let next_tick = Function::new(ctx, "nextTick", 1, |ctx, args| {
+        ctx.next_tick(&callback_of(ctx, args, 1)?);
+        Ok(ctx.undefined())
+    })?;
+    object.set("nextTick", next_tick)
 }

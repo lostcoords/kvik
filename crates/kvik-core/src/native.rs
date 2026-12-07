@@ -247,7 +247,7 @@ impl Drop for Operations {
 pub const GENERAL: &str = "kvik:internal/native";
 
 /// The general native groups.
-pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[console::add];
+pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[console::add, crate::timers::add_next_tick];
 
 /// A copy of the app data of type `T`, which the host stored with [`crate::Runtime::set_app_data`]. A native reads it
 /// at each call and keeps no copy, as a Deno op reads its `OpState`: the engine drops the app data before it frees its
