@@ -14,6 +14,7 @@ use rustix::process::{Pid, Signal};
 
 use crate::Host;
 use crate::programs::signal_of;
+use crate::signals;
 
 /// The start of the clocks of `hrtime` and `uptime`.
 static START: OnceLock<Instant> = OnceLock::new();
@@ -21,8 +22,7 @@ static START: OnceLock<Instant> = OnceLock::new();
 /// The function of `node:process` that emits `beforeExit` and `exit`, which the host calls at the end.
 pub(crate) struct ExitHook(pub(crate) Persistent);
 
-/// The function of `node:process` that emits a signal: it takes the name and the number, and gives whether a listener
-/// heard the signal.
+/// The function of `node:process` that emits a signal: it takes the name and the number.
 struct SignalHook(Persistent);
 
 /// The name of the platform as Node names it.
@@ -72,95 +72,73 @@ fn failure<'js>(ctx: Ctx<'js>, errno: rustix::io::Errno, syscall: &'static str) 
     Ok(record.into_value())
 }
 
-/// Receive the signal `number`, named `name`, from now until the runtime ends, once for each runtime, or give the
-/// handler back after [`unwatch_signal`]: each one calls the signal hook of `node:process`, and a signal that no
-/// listener hears, which came before the unwatch, acts as the default of the system. The watch keeps no hold: a program with only a
-/// listener of a signal ends, as in Node. Two differences from Node: tokio merges the signals that come before the watch
-/// runs into one, and its handler stays for the life of the process, so after the runtime ends the signal does nothing.
+/// Receive the signal `number`, named `name`, until [`unwatch_signal`] or the runtime ends: each delivery calls the
+/// signal hook of `node:process`. The watch keeps no hold: a program with only a listener of a signal ends, as in Node.
 fn watch_signal(ctx: Ctx<'_>, name: String, number: i32) -> rustix::io::Result<()> {
     let host = state::<Rc<Host>>(ctx).map_err(|_| rustix::io::Errno::INVAL)?;
-    if host.signals.borrow().contains(&number) {
-        let mut stopped = host.stopped.borrow_mut();
-        if let Some(index) = stopped.iter().position(|(signal, _)| *signal == number) {
-            set_action(number, &stopped.swap_remove(index).1);
-        }
+    if host.signals.borrow().iter().any(|(signal, _, _)| *signal == number) {
         return Ok(());
     }
-    let handle = host.handle.get().cloned().ok_or(rustix::io::Errno::INVAL)?;
-    let mut stream = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(number))
-        .map_err(|_| rustix::io::Errno::INVAL)?;
-    host.signals.borrow_mut().push(number);
-    tokio::task::spawn_local(async move {
-        while stream.recv().await.is_some() {
-            let heard = handle.with(|ctx| {
-                let Some(hook) = ctx.userdata::<SignalHook>() else {
-                    return Ok(false);
-                };
-                let Some(function) = Function::from_value(hook.0.restore(ctx)) else {
-                    return Ok(false);
-                };
-                let called = (name.as_str().into_js(ctx), number.into_js(ctx));
-                let heard = match called {
-                    (Ok(name), Ok(number)) => function.call(&[name, number]),
-                    (Err(thrown), _) | (_, Err(thrown)) => Err(thrown),
-                };
-                if let Ok(heard) = heard {
-                    return Ok(heard.as_bool() == Some(true));
-                }
-                kvik_core::error::report_uncaught(ctx, ctx.catch());
-                Ok(true)
-            });
-            match heard {
-                Ok(true) => {}
-                Ok(false) => default_action(number),
-                Err(_) => return,
-            }
-        }
-    });
+    let tx = if let Some(tx) = host.signal_tx.get() {
+        tx.clone()
+    } else {
+        let tx = start_signal_dispatch(&host)?;
+        _ = host.signal_tx.set(tx.clone());
+        tx
+    };
+    let subscription = signals::subscribe(number, tx)?;
+    host.signals.borrow_mut().push((number, name, subscription));
     Ok(())
 }
 
-/// Act as the default of the system for the signal `number`, after a write of the buffered output: give the signal the
-/// default action, raise it, and put the handler back for a signal that did not end the process. The kernel then
-/// decides, so a stop signal in an orphaned process group is discarded.
-#[expect(unsafe_code, reason = "raise sends the signal to this thread")]
-fn default_action(number: i32) {
-    _ = std::io::stdout().flush();
-    _ = std::io::stderr().flush();
-    if let Some(previous) = set_default(number) {
-        unsafe { libc::raise(number) };
-        set_action(number, &previous);
-    }
+/// Start the local dispatch task for `host`, returning its sender. The task holds a weak reference to `host` so it does
+/// not keep `host` alive past the end of its runtime.
+fn start_signal_dispatch(host: &Rc<Host>) -> rustix::io::Result<tokio::sync::mpsc::UnboundedSender<i32>> {
+    let handle = host.handle.get().cloned().ok_or(rustix::io::Errno::INVAL)?;
+    let weak = Rc::downgrade(host);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    tokio::task::spawn_local(async move {
+        while let Some(number) = rx.recv().await {
+            let Some(host) = weak.upgrade() else {
+                return;
+            };
+            let name = host
+                .signals
+                .borrow()
+                .iter()
+                .find(|(signal, _, _)| *signal == number)
+                .map(|(_, name, _)| name.clone());
+            let Some(name) = name else {
+                continue;
+            };
+            let delivered = handle.with(|ctx| {
+                let Some(hook) = ctx.userdata::<SignalHook>() else {
+                    return Ok(());
+                };
+                let Some(function) = Function::from_value(hook.0.restore(ctx)) else {
+                    return Ok(());
+                };
+                let called = (name.as_str().into_js(ctx), number.into_js(ctx));
+                let result = match called {
+                    (Ok(name), Ok(number)) => function.call(&[name, number]),
+                    (Err(thrown), _) | (_, Err(thrown)) => Err(thrown),
+                };
+                if result.is_err() {
+                    kvik_core::error::report_uncaught(ctx, ctx.catch());
+                }
+                Ok(())
+            });
+            if delivered.is_err() {
+                return;
+            }
+        }
+    });
+    Ok(tx)
 }
 
-/// Give the signal `number` the default action of the system, and give the action before it.
-#[expect(unsafe_code, reason = "sigaction reads and writes only the local actions")]
-fn set_default(number: i32) -> Option<libc::sigaction> {
-    let mut default = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
-    let mut previous = std::mem::MaybeUninit::<libc::sigaction>::uninit();
-    unsafe {
-        (*default.as_mut_ptr()).sa_sigaction = libc::SIG_DFL;
-        (libc::sigaction(number, default.as_ptr(), previous.as_mut_ptr()) == 0).then(|| previous.assume_init())
-    }
-}
-
-/// Give the signal `number` the action `action`, which [`set_default`] gave.
-#[expect(unsafe_code, reason = "sigaction reads only the action")]
-fn set_action(number: i32, action: &libc::sigaction) {
-    unsafe { libc::sigaction(number, action, std::ptr::null_mut()) };
-}
-
-/// Give the signal `number` the default action while it has no listener, as libuv does when Node removes the last
-/// one, so a signal that comes then, also one that the program sends itself, acts at once. The handler of the watch
-/// waits in the host for the next listener.
+/// Drop this runtime's subscription for `number`, restoring the original OS disposition when no subscriber remains.
 fn unwatch_signal(host: &Host, number: i32) {
-    let stopped = host.stopped.borrow().iter().any(|(signal, _)| *signal == number);
-    if !stopped
-        && host.signals.borrow().contains(&number)
-        && let Some(handler) = set_default(number)
-    {
-        host.stopped.borrow_mut().push((number, handler));
-    }
+    host.signals.borrow_mut().retain(|(signal, _, _)| *signal != number);
 }
 
 /// The group of a negative `pid`.

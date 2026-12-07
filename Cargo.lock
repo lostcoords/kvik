@@ -738,6 +738,7 @@ dependencies = [
  "kvik-web",
  "libc",
  "rustix",
+ "signal-hook",
  "tokio",
  "tokio-util",
 ]

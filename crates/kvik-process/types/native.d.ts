@@ -116,8 +116,8 @@ declare module "kvik:internal/process/native" {
    */
   export function processUnwatchSignal(name: string): void;
 
-  /** Call `hook` with the name and the number of each signal that a watch receives. It gives whether a listener heard it. */
-  export function processSetSignalHook(hook: (name: string, number: number) => boolean): void;
+  /** Call `hook` with the name and the number of each signal that a watch receives. */
+  export function processSetSignalHook(hook: (name: string, number: number) => void): void;
 
   /** Call `hook` with `beforeExit` and then `exit` at the end of the program; `code` becomes the exit code first when it is 0. */
   export function processSetExitHook(hook: (event: "beforeExit" | "exit", code: number | undefined) => void): void;

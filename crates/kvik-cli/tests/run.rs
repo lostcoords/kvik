@@ -266,6 +266,115 @@ fn a_signal_without_a_listener_acts_inside_kill() {
     assert_eq!((run.stdout.as_str(), run.signal), ("", Some(15)));
 }
 
+/// `kvik test` runs each test file in its own runtime inside one process: a signal unwatched in an earlier file can
+/// still be watched in a later file without leaving the OS disposition at `SIG_DFL`.
+#[test]
+fn kvik_test_re_watches_a_signal_across_test_files() {
+    let run = kvik(
+        "test-signal-rewatch",
+        &[
+            (
+                "a.test.js",
+                r#"import { test } from "kvik:test";
+                   test("watch and unwatch", () => {
+                     const fn = () => {};
+                     process.on("SIGUSR1", fn);
+                     process.off("SIGUSR1", fn);
+                   });"#,
+            ),
+            (
+                "b.test.js",
+                r#"import { test } from "kvik:test";
+                   test("watch again", async () => {
+                     let heard = 0;
+                     const keep = setTimeout(() => {}, 5000);
+                     const done = new Promise((resolve) => {
+                       process.once("SIGUSR1", () => {
+                         heard += 1;
+                         clearTimeout(keep);
+                         resolve();
+                       });
+                     });
+                     process.kill(process.pid, "SIGUSR1");
+                     await done;
+                     if (heard !== 1) throw new Error(`expected 1, got ${heard}`);
+                   });"#,
+            ),
+        ],
+        &["test"],
+    );
+
+    assert_eq!((run.code, run.signal), (Some(0), None), "stderr:\n{}", run.stderr);
+}
+
+/// Rust and Node ignore `SIGPIPE` at startup so writes to a closed pipe fail with `EPIPE` instead of killing the
+/// process; adding and removing a `SIGPIPE` listener must preserve `SIG_IGN`.
+#[test]
+fn sigpipe_stays_ignored_after_on_and_off() {
+    let folder = kvik_core::testing::folder("kvik-cli-sigpipe-ignored");
+    std::fs::write(
+        folder.join("main.js"),
+        r#"const fn = () => {};
+           process.on("SIGPIPE", fn);
+           process.off("SIGPIPE", fn);
+           process.stdout.on("error", (error) => {
+             process.stderr.write(`caught ${error.code}\n`);
+           });
+           setTimeout(() => process.stdout.write("hello\n"), 50);"#,
+    )
+    .unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args(["run", "main.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    drop(child.stdout.take());
+    let output = child.wait_with_output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stderr).unwrap(), "caught EPIPE\n");
+}
+
+/// A signal that started as `SIG_IGN` (such as `SIGHUP` under `nohup`) must stay ignored after `on` and `off`.
+#[test]
+#[expect(unsafe_code, reason = "pre_exec sets SIGHUP to SIG_IGN in the child before exec")]
+fn a_signal_ignored_at_start_stays_ignored_after_on_and_off() {
+    use std::os::unix::process::CommandExt;
+
+    let folder = kvik_core::testing::folder("kvik-cli-sighup-ignored");
+    std::fs::write(
+        folder.join("main.js"),
+        r#"const fn = () => {};
+           process.on("SIGHUP", fn);
+           process.off("SIGHUP", fn);
+           process.kill(process.pid, "SIGHUP");
+           console.log("survived");"#,
+    )
+    .unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
+    command
+        .args(["run", "main.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    unsafe {
+        command.pre_exec(|| {
+            if libc::signal(libc::SIGHUP, libc::SIG_IGN) == libc::SIG_ERR {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let output = command.output().unwrap();
+
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "survived\n");
+}
+
 /// Node warns of an unsettled top-level `await` only when the exit code is 0: a code that the program set stays, quietly.
 #[test]
 fn an_unsettled_top_level_await_with_an_exit_code_ends_with_that_code_and_no_warning() {

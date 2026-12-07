@@ -3,3 +3,4 @@
 mod errors;
 mod exit;
 mod natives;
+mod signals;

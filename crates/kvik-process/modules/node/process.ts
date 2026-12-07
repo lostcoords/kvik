@@ -277,9 +277,8 @@ Object.defineProperty(process, "exitCode", {
 });
 
 native.processSetSignalHook((name, number) => {
-  if (process.listenerCount(name) === 0) return false;
+  if (process.listenerCount(name) === 0) return;
   process.emit(name, name, number);
-  return true;
 });
 
 process.on("removeListener", function unwatchSignal(name: unknown) {
@@ -317,12 +316,49 @@ native.processSetExitHook((event, code) => {
 });
 
 /** The value of the data property `key` of `object` or of its prototypes, read without a call of a getter. */
-function dataProperty(object: object, key: string): unknown {
+function dataProperty(object: object, key: PropertyKey): unknown {
   for (let current: object | null = object; current !== null; current = Object.getPrototypeOf(current)) {
     const descriptor = Object.getOwnPropertyDescriptor(current, key);
     if (descriptor !== undefined) return descriptor.value;
   }
   return undefined;
+}
+
+/** The built-in `Symbol.toStringTag` getter of `%TypedArray%.prototype`, which reads only the internal brand. */
+const typedArrayTag = Object.getOwnPropertyDescriptor(
+  Object.getPrototypeOf(Uint8Array.prototype),
+  Symbol.toStringTag,
+)?.get;
+
+/** Built-in slot readers that throw `TypeError` when `this` lacks the brand, invoking no user code. */
+const brandChecks: ReadonlyArray<readonly [string, () => unknown]> = [
+  ["Date", Date.prototype.getTime],
+  ["RegExp", Object.getOwnPropertyDescriptor(RegExp.prototype, "dotAll")?.get ?? RegExp.prototype.toString],
+  ["Boolean", Boolean.prototype.valueOf],
+  ["Number", Number.prototype.valueOf],
+  ["String", String.prototype.valueOf],
+  ["Map", Object.getOwnPropertyDescriptor(Map.prototype, "size")?.get ?? (() => {})],
+  ["Set", Object.getOwnPropertyDescriptor(Set.prototype, "size")?.get ?? (() => {})],
+  ["ArrayBuffer", Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")?.get ?? (() => {})],
+  ["DataView", Object.getOwnPropertyDescriptor(DataView.prototype, "byteLength")?.get ?? (() => {})],
+];
+
+/** The tag of `value` for `[object Tag]`, read without calling any user getter. */
+function objectTag(value: object): string {
+  const tag = dataProperty(value, Symbol.toStringTag);
+  if (typeof tag === "string") return tag;
+  if (Array.isArray(value)) return "Array";
+  if (ArrayBuffer.isView(value)) {
+    const name = typedArrayTag?.call(value);
+    if (typeof name === "string") return name;
+  }
+  for (const [name, check] of brandChecks) {
+    try {
+      check.call(value);
+      return name;
+    } catch {}
+  }
+  return "Object";
 }
 
 /** `text` cut as V8 cuts a long text of a reason: over 128 characters, `head` first and `tail` last ones. */
@@ -338,19 +374,20 @@ function describe(value: unknown): string {
   if (typeof value === "function") return cut(Function.prototype.toString.call(value), 111, 2);
   if (typeof value === "symbol") return `Symbol(${cut(value.description ?? "", 56, 56)})`;
   if (typeof value !== "object" || value === null) return String(value);
-  if (value instanceof Error) {
+  const stringify = dataProperty(value, "toString");
+  if (stringify === Error.prototype.toString) {
     const name = dataProperty(value, "name");
     const message = dataProperty(value, "message");
-    const head = typeof name === "string" ? name : "Error";
+    const head = typeof name === "string" ? name : "";
     const text = typeof message === "string" ? message : "";
     return head === "" ? text : text === "" ? head : `${head}: ${text}`;
   }
   const maker = dataProperty(value, "constructor");
   const name = typeof maker === "function" ? dataProperty(maker, "name") : undefined;
-  if (dataProperty(value, "toString") === Object.prototype.toString && typeof name === "string" && name !== "") {
+  if (stringify === Object.prototype.toString && typeof name === "string" && name !== "") {
     return `#<${name}>`;
   }
-  return Object.prototype.toString.call(value);
+  return `[object ${objectTag(value)}]`;
 }
 
 /** The error of Node for a rejection whose reason has no stack, such as `Promise.reject(42)`. */

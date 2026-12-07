@@ -8,6 +8,7 @@ mod baked {
 mod node;
 mod process;
 mod programs;
+mod signals;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::io::Write;
@@ -116,8 +117,8 @@ pub fn set_exit_function(runtime: &Runtime, exit: impl Fn(i32) + 'static) {
 ///
 /// Panics when `runtime` lacks `kvik:process`: call [`install`] first.
 pub fn exit_code(runtime: &Runtime) -> impl Fn() -> i32 + Clone + 'static {
-    let host = host(runtime);
-    move || host.exit_code.get()
+    let code = Rc::clone(&host(runtime).exit_code);
+    move || code.get()
 }
 
 /// The part of `kvik:process` that the host gives and reads.
@@ -125,14 +126,14 @@ struct Host {
     args: RefCell<Rc<[String]>>,
     /// The path of the main module, the second item of `process.argv`.
     main: RefCell<Option<String>>,
-    exit_code: Cell<i32>,
+    exit_code: Rc<Cell<i32>>,
     exit: RefCell<Rc<dyn Fn(i32)>>,
     /// The runtime, which a watch of a signal calls.
     handle: OnceCell<Handle>,
-    /// The numbers of the signals that a watch receives.
-    signals: RefCell<Vec<i32>>,
-    /// The signals of a watch that have no listener, which have the default action, with the handler of the watch.
-    stopped: RefCell<Vec<(i32, libc::sigaction)>>,
+    /// The signals watched by this runtime, with their subscriptions. Dropping one unsubscribes it.
+    signals: RefCell<Vec<(i32, String, signals::Subscription)>>,
+    /// The channel into the local signal dispatch task of this runtime.
+    signal_tx: OnceCell<tokio::sync::mpsc::UnboundedSender<i32>>,
 }
 
 impl Default for Host {
@@ -140,7 +141,7 @@ impl Default for Host {
         Self {
             args: RefCell::default(),
             main: RefCell::default(),
-            exit_code: Cell::new(0),
+            exit_code: Rc::new(Cell::new(0)),
             exit: RefCell::new(Rc::new(|code| {
                 _ = std::io::stdout().flush();
                 _ = std::io::stderr().flush();
@@ -148,7 +149,7 @@ impl Default for Host {
             })),
             handle: OnceCell::new(),
             signals: RefCell::default(),
-            stopped: RefCell::default(),
+            signal_tx: OnceCell::new(),
         }
     }
 }
