@@ -19,3 +19,8 @@ declare module "url" {
   export * from "node:url";
   export { default } from "node:url";
 }
+
+declare module "async_hooks" {
+  export * from "node:async_hooks";
+  export { default } from "node:async_hooks";
+}

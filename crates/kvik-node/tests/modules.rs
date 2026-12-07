@@ -119,3 +119,16 @@ async fn the_stack_of_an_error_of_node_starts_in_the_public_function() {
     .await;
     assert_eq!(result, "false join\nfalse basename");
 }
+
+#[tokio::test(flavor = "local")]
+async fn async_local_storage_follows_its_run_its_bound_functions_and_the_timers_as_in_node() {
+    let source = include_str!("../../../conformance/builtins/async-local-storage.js").replace(
+        "console.log(JSON.stringify(seen));",
+        "globalThis.result = JSON.stringify(seen);",
+    );
+
+    let result = run("kvik-node-async-hooks", &source).await;
+
+    let node = r#"[["s","","default",null],[1,"a","b"],[1,2,null],[3,4,"default"],["enterWith",6],["after","default"],["threw","default"],["microtask",8],["immediate",8],["timeout",8],["lengths",0,1]]"#;
+    assert_eq!(result, node);
+}
