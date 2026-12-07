@@ -12,7 +12,7 @@ use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::imageops::FilterType as ScaleFilter;
 use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageReader, ImageResult, Rgba};
-use kvik_core::engine::{Ctx, Function, IntoJs, Object, Uint8Array};
+use kvik_core::engine::{Ctx, Function, IntoJs, Object, Promise, Uint8Array};
 use kvik_term::{Color, Pixels, Rgb, Screen, Style, kitty};
 use tokio::sync::oneshot;
 
@@ -148,15 +148,12 @@ fn add_live<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kv
                 size(&bytes).map_err(|error| ctx.throw_error(&format!("the image does not decode: {error}")))?;
             let shown = (width, height);
             let Some(display) = held.image_display() else {
-                return Ok(
-                    kvik_core::native::spawn_promise(ctx, async move { shown }, |ctx, (width, height)| {
-                        let o = Object::new(ctx)?;
-                        o.set("width", width)?;
-                        o.set("height", height)?;
-                        Ok(o.into_value())
-                    })?
-                    .into_value(),
-                );
+                let size = Object::new(ctx)?;
+                size.set("width", width)?;
+                size.set("height", height)?;
+                let (promise, resolve, _reject) = Promise::new(ctx)?;
+                resolve.call(&[size.into_value()])?;
+                return Ok(promise.into_value());
             };
             let (update, receiver) = oneshot::channel();
             if let Some(id) = image_id(args.get(0)?) {
