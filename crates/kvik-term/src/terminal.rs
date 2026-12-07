@@ -21,11 +21,11 @@ use crate::reader::{Reader, read_input, wait, window_size};
 use crate::screen::Size;
 
 /// The alternate screen, bracketed paste, mouse reports in SGR form, focus reports, color scheme reports, kitty keys
-/// with the disambiguate and alternate-key flags, and a push of the window title.
+/// with the disambiguate flag, and a push of the window title.
 ///
 /// External: a terminal ignores each mode that it does not know, and a later mouse mode replaces an earlier one, so a
 /// terminal without `1003`, such as Termux, keeps `1002`.
-const ENTER: &[u8] = b"\x1b[?1049h\x1b[?2004h\x1b[?1002;1003;1004;1006h\x1b[?2031h\x1b[>5u\x1b[22;2t";
+const ENTER: &[u8] = b"\x1b[?1049h\x1b[?2004h\x1b[?1002;1003;1004;1006h\x1b[?2031h\x1b[>1u\x1b[22;2t";
 
 /// xterm modifyOtherKeys level 2.
 const MODIFY_OTHER_KEYS_ON: &[u8] = b"\x1b[>4;2m";

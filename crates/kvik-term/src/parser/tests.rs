@@ -254,6 +254,9 @@ fn kitty_keys_skip_their_alternate_keys() {
     let mut expected = Key::new(Code::Char('й'));
     expected.modifiers = Modifiers::CTRL;
     assert_eq!(parse_all("\x1b[1081:1049:113;5u".as_bytes()), [Event::Key(expected)]);
+    let mut empty_shifted = Key::new(Code::Char('a'));
+    empty_shifted.modifiers = Modifiers::CTRL;
+    assert_eq!(parse_all(b"\x1b[97::113;5u"), [Event::Key(empty_shifted)]);
 }
 
 #[test]

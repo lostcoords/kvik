@@ -123,7 +123,7 @@ fn the_drop_turns_off_each_mode_that_the_open_turned_on_and_restores_the_device(
     let leave = read_until(&mut controller, b"\x1b[23;2t");
     assert_eq!(private_modes(&leave, b'l'), private_modes(&entry, b'h'));
     let has = |bytes: &[u8], part: &[u8]| bytes.windows(part.len()).any(|window| window == part);
-    assert!(has(&entry, b"\x1b[>5u") && has(&leave, b"\x1b[<u"));
+    assert!(has(&entry, b"\x1b[>1u") && has(&leave, b"\x1b[<u"));
     assert!(has(&entry, b"\x1b[22;2t"));
     assert!(!has(&leave, b"\x1b[>4m"));
 }
