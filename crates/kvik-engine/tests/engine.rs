@@ -226,25 +226,6 @@ fn a_thrown_message_keeps_all_its_text_and_a_key_keeps_its_zero_byte() {
     assert_eq!(object.get::<Option<u32>>("a\0b").unwrap(), None);
 }
 
-#[test]
-fn json_crosses_both_ways_and_a_value_without_json_gives_none() {
-    let engine = Engine::new(STACK);
-    let ctx = engine.ctx();
-
-    let value = ctx.parse_json(r#"{"a":[1,"é"],"b":null}"#).unwrap();
-    assert_eq!(
-        ctx.stringify_json(&value).unwrap().as_deref(),
-        Some(r#"{"a":[1,"é"],"b":null}"#)
-    );
-    assert_eq!(ctx.stringify_json(&ctx.undefined()).unwrap(), None);
-
-    assert!(ctx.parse_json("{").is_err());
-    assert!(caught_message(ctx).is_some());
-    let cycle = ctx.eval("const o = {}; o.o = o; o", "test.js").unwrap();
-    assert!(ctx.stringify_json(&cycle).is_err());
-    drop(ctx.catch());
-}
-
 /// Host data that holds a JavaScript object.
 struct Held(kvik_engine::Persistent);
 

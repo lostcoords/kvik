@@ -26,7 +26,6 @@ kvik-tui = { path = "crates/kvik-tui" }
 kvik-web = { path = "crates/kvik-web" }
 base64 = "0.23.1"
 rustix = { version = "1.1", default-features = false, features = ["std"] }
-serde_json = "1.0.151"
 tokio = "1.53"
 tokio-util = "0.7.19"
 url = "2.5.8"

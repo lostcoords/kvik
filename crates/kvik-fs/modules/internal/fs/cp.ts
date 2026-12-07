@@ -4,9 +4,8 @@
  * that may give a promise.
  */
 
-import { wrappedError } from "kvik:internal/errors";
 import type { PathLike } from "kvik:internal/fs/core";
-import { bitsOf, pathOf, Stats, validateBoolean } from "kvik:internal/fs/core";
+import { bitsOf, pathOf, Stats, validateBoolean, wrappedError } from "kvik:internal/fs/core";
 import * as native from "kvik:internal/fs/native";
 import { coded, describe, invalidArgType } from "kvik:internal/node/errors";
 import { validateObject } from "kvik:internal/node/validators";

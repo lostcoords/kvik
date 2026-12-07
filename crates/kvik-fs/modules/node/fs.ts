@@ -3,8 +3,6 @@
  * `kvik:internal/fs/async`, and `promises`. Its declaration is `types/fs.d.ts`.
  */
 
-import type { ErrnoError } from "kvik:internal/errors";
-import { rmError } from "kvik:internal/errors";
 import type {
   EncodingOptions,
   ReadFileOptions,
@@ -14,6 +12,7 @@ import type {
 } from "kvik:internal/fs/async";
 import * as operations from "kvik:internal/fs/async";
 import type {
+  ErrnoError,
   Mode,
   OpenMode,
   PathLike,
@@ -41,6 +40,7 @@ import {
   readdirOptionsOf,
   readdirResult,
   readPlanOf,
+  rmError,
   rmOptionsOf,
   Stats,
   secondsOf,

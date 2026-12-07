@@ -12,8 +12,6 @@ publish = false
 kvik-build.workspace = true
 rustix.workspace = true
 kvik-engine.workspace = true
-serde = "1.0.229"
-serde_json.workspace = true
 sha2 = { version = "0.11.0", default-features = false }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tokio-util.workspace = true

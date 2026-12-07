@@ -3,7 +3,6 @@
  * the callback form of `node:fs` throws a bad argument, and `node:fs/promises` rejects with it.
  */
 
-import { rmError } from "kvik:internal/errors";
 import type {
   Mode,
   OpenMode,
@@ -31,6 +30,7 @@ import {
   readdirOptionsOf,
   readdirResult,
   readPlanOf,
+  rmError,
   rmOptionsOf,
   Stats,
   secondsOf,

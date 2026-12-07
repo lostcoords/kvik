@@ -146,28 +146,6 @@ pub struct ScriptError {
 }
 
 impl ScriptError {
-    /// Throw this error again in `ctx`: an error of the global class of its name, with its message and its stack. An
-    /// error without a name, or with the name of no class, is an `Error`.
-    pub fn rethrow(&self, ctx: Ctx<'_>) -> Thrown {
-        let globals = ctx.globals();
-        let class = self
-            .name
-            .as_deref()
-            .and_then(|name| globals.get::<Function<'_>>(name).ok())
-            .map_or_else(|| globals.get::<Function<'_>>("Error"), Ok);
-        let built = class.and_then(|class| {
-            let error = class.construct(&[kvik_engine::IntoJs::into_js(self.message.as_str(), ctx)?])?;
-            if let (Some(stack), Some(object)) = (&self.stack, Object::from_value(error.clone())) {
-                object.set("stack", stack.as_str())?;
-            }
-            Ok(error)
-        });
-        match built {
-            Ok(error) => ctx.throw(error),
-            Err(thrown) => thrown,
-        }
-    }
-
     /// Copy the thrown `value` out of the engine.
     pub fn from_value<'js>(ctx: Ctx<'js>, value: &Value<'js>) -> Self {
         let error = value.is_error().then(|| Object::from_value(value.clone())).flatten();

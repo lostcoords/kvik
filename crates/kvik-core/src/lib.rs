@@ -18,7 +18,6 @@ mod baked {
 extern crate self as kvik_core;
 pub mod error;
 mod extension;
-pub mod json;
 mod loader;
 pub mod native;
 pub mod os;
