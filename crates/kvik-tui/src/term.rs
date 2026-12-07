@@ -695,27 +695,41 @@ fn fit(text: &str, cells: usize) -> i32 {
     length
 }
 
-/// Wrap `text` at `width` cells, as `[start, end, soft]` triples of UTF-16 offsets. A line end (`\n` or `\r\n`) ends
-/// a row (soft 0). A soft break (soft 1) comes before a grapheme that is no space and does not fit. A tab counts as a
-/// space. The break goes after the last space when the text from that space to the grapheme fits, else before the
-/// grapheme. Spaces never break, and one wide grapheme can exceed `width`. Without a width, the text is one row. A
-/// nonzero `head` keeps only the first `head` rows.
+/// The rows of `text` at `width` cells, as `[start, end, soft]` triples of UTF-16 offsets, or one row without a width.
+/// A nonzero `head` keeps only the first `head` rows.
 pub(super) fn wrap(text: &str, width: Option<usize>, head: usize) -> Vec<i32> {
     let Some(width) = width else {
         return vec![0, units(text), 0];
     };
+    wrap_rows(text, width, head, |grapheme| grapheme.encode_utf16().count())
+        .into_iter()
+        .flat_map(|(start, end, soft)| [small(start), small(end), i32::from(soft)])
+        .collect()
+}
+
+/// The rows of `text` at `width` cells, as `(start, end, soft)` offsets in the unit of `length`. A line end (`\n` or
+/// `\r\n`) ends a row. A soft break comes before a grapheme that is no space and does not fit. A tab counts as a
+/// space. The break goes after the last space when the text from that space to the grapheme fits, else before the
+/// grapheme. Spaces never break, and one wide grapheme can exceed `width`. A nonzero `head` keeps only the first `head`
+/// rows.
+pub(super) fn wrap_rows(
+    text: &str,
+    width: usize,
+    head: usize,
+    length: impl Fn(&str) -> usize,
+) -> Vec<(usize, usize, bool)> {
     let mut rows = Vec::new();
-    let full = |rows: &Vec<i32>| head > 0 && rows.len() == head * 3;
+    let full = |rows: &Vec<(usize, usize, bool)>| head > 0 && rows.len() == head;
     let (mut start, mut offset) = (0, 0);
     let (mut cells, mut break_at, mut break_cells) = (0, None, 0);
     for (grapheme, grapheme_cells) in graphemes(text) {
-        let length = units(grapheme);
+        let size = length(grapheme);
         if grapheme == "\n" || grapheme == "\r\n" {
-            rows.extend([start, offset, 0]);
+            rows.push((start, offset, false));
             if full(&rows) {
                 return rows;
             }
-            start = offset + length;
+            start = offset + size;
             cells = 0;
             break_at = None;
         } else {
@@ -723,7 +737,7 @@ pub(super) fn wrap(text: &str, width: Option<usize>, head: usize) -> Vec<i32> {
             if !space && cells + grapheme_cells > width && offset > start {
                 let broke = break_at.filter(|&at| at > start && cells - break_cells + grapheme_cells <= width);
                 let end = broke.unwrap_or(offset);
-                rows.extend([start, end, 1]);
+                rows.push((start, end, true));
                 if full(&rows) {
                     return rows;
                 }
@@ -733,13 +747,13 @@ pub(super) fn wrap(text: &str, width: Option<usize>, head: usize) -> Vec<i32> {
             }
             cells += grapheme_cells;
             if space {
-                break_at = Some(offset + length);
+                break_at = Some(offset + size);
                 break_cells = cells;
             }
         }
-        offset += length;
+        offset += size;
     }
-    rows.extend([start, offset, 0]);
+    rows.push((start, offset, false));
     rows
 }
 

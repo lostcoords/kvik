@@ -376,40 +376,19 @@ fn position(value: Option<f64>) -> Option<usize> {
     value.filter(|value| *value >= 0.0).map(|value| value as usize)
 }
 
-/// The rows of `text` at `width` cells: a line end ends a row, and a row breaks after its last space that fits, else
-/// before the grapheme that does not fit.
+/// The rows of `text` at `width` cells, as [`super::wrap_rows`] breaks them, without the space at each soft break.
 fn wrap_rows(text: &str, width: u16) -> Vec<&str> {
-    let width = usize::from(width.max(1));
-    let mut rows = Vec::new();
-    let (mut start, mut cells, mut space) = (0, 0, None::<(usize, usize)>);
-    let mut offset = 0;
-    for (grapheme, grapheme_cells) in graphemes(text) {
-        let next = offset + grapheme.len();
-        if grapheme == "\n" {
-            rows.push(&text[start..offset]);
-            (start, cells, space) = (next, 0, None);
-        } else {
-            if cells + grapheme_cells > width && offset > start {
-                if let Some((space_at, space_cells)) = space {
-                    rows.push(&text[start..space_at]);
-                    start = space_at + 1;
-                    cells -= space_cells + 1;
-                } else {
-                    rows.push(&text[start..offset]);
-                    start = offset;
-                    cells = 0;
-                }
-                space = None;
+    super::wrap_rows(text, usize::from(width.max(1)), 0, str::len)
+        .into_iter()
+        .map(|(start, end, soft)| {
+            let row = &text[start..end];
+            if soft {
+                row.strip_suffix([' ', '\t']).unwrap_or(row)
+            } else {
+                row
             }
-            if grapheme == " " {
-                space = Some((offset, cells));
-            }
-            cells += grapheme_cells;
-        }
-        offset = next;
-    }
-    rows.push(&text[start..]);
-    rows
+        })
+        .collect()
 }
 
 fn measure(text: &str) -> u16 {
@@ -497,7 +476,7 @@ impl Node {
                 (Axis::Horizontal, _) => 0,
                 (Axis::Vertical, Rows::Count(rows)) => count(*rows),
                 (Axis::Vertical, Rows::Wrap(text)) => {
-                    count(super::wrap(text, Some(usize::from(cross.max(1))), 0).len() / 3)
+                    count(super::wrap_rows(text, usize::from(cross.max(1)), 0, str::len).len())
                 }
             },
             Self::Picture {
@@ -1011,6 +990,20 @@ mod tests {
         let (lines, _) = drawn(&tree, 12, 4, 0);
 
         assert_eq!(lines, ["╭A long ti…╮", "│one two   │", "│three four│", "╰──────────╯"]);
+    }
+
+    #[test]
+    fn a_text_wraps_as_a_textarea_and_drops_the_space_at_a_break() {
+        let content = "one\r\ntwo three";
+        let mut tree = text(content, Sizing::default());
+        if let Node::Text { align, .. } = &mut tree {
+            *align = Align::Right;
+        }
+
+        let (lines, _) = drawn(&tree, 5, 3, 0);
+
+        assert_eq!(lines, ["  one", "  two", "three"]);
+        assert_eq!(super::super::wrap(content, Some(5), 0).len() / 3, lines.len());
     }
 
     #[test]
