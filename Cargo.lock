@@ -781,6 +781,7 @@ dependencies = [
  "kvik-build",
  "kvik-core",
  "tokio",
+ "unicode-width",
  "url",
 ]
 

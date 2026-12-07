@@ -150,7 +150,7 @@ function group(...data: unknown[]): void {
 }
 
 /** The text table of the items of `data`, an array or an object. Another value writes as `log`. */
-function table(data: unknown, properties?: readonly string[]): void {
+function table(data: unknown = undefined, properties: readonly string[] | undefined = undefined): void {
   if (typeof data !== "object" || data === null) {
     write("debug", format([data]));
     return;
@@ -194,7 +194,7 @@ export const console = {
   info: method("info", "info"),
   warn: method("warn", "warn"),
   error: method("error", "error"),
-  assert(condition?: unknown, ...data: unknown[]): void {
+  assert(condition: unknown = undefined, ...data: unknown[]): void {
     if (condition) return;
     const [first, ...rest] = data;
     const message = typeof first === "string" ? [`Assertion failed: ${first}`, ...rest] : ["Assertion failed", ...data];
@@ -222,7 +222,7 @@ export const console = {
   },
   dirxml: method("dirxml", "debug"),
   group,
-  groupCollapsed: group,
+  groupCollapsed: Object.defineProperty((...data: unknown[]) => group(...data), "name", { value: "groupCollapsed" }),
   groupEnd(): void {
     depth = Math.max(0, depth - 1);
   },

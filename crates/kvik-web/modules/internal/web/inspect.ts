@@ -5,7 +5,7 @@
  * `util.inspect` of Node.
  */
 
-import { promiseState } from "kvik:internal/web/native";
+import { promiseState, textWidth } from "kvik:internal/web/native";
 
 /** The options of `inspect`, with the names and the defaults of `util.inspect` of Node. */
 export interface InspectOptions {
@@ -402,7 +402,7 @@ function shapeOf(
     const text = base;
     keys = keys.filter((key) => {
       const own: unknown = Reflect.get(value, key);
-      return !(["name", "message", "stack"].includes(String(key)) && typeof own === "string" && text.includes(own));
+      return !(["name", "message", "stack"].includes(String(key)) && (typeof own !== "string" || text.includes(own)));
     });
     if (Object.hasOwn(value, "cause") && !keys.includes("cause")) keys.push("cause");
     if (Array.isArray(Reflect.get(value, "errors")) && !keys.includes("errors")) keys.push("errors");
@@ -520,12 +520,13 @@ function functionBase(value: { readonly name: string }, className: string | null
  * @returns The text.
  */
 function errorBase(context: Context, error: Error, className: string | null): string {
-  const name = String(error.name);
-  const head = error.message === "" ? name : `${name}: ${error.message}`;
+  const name = error.name == null ? "Error" : String(error.name);
+  const message = error.message == null ? "" : String(error.message);
+  const head = name === "" ? message : message === "" ? name : `${name}: ${message}`;
   const stack = typeof error.stack === "string" ? error.stack.trimEnd() : "";
   let text = stack === "" ? head : /^\s+at /.test(stack) ? `${head}\n${stack}` : stack;
   text = withClassName(text, className, name);
-  if (stack === "") return `[${text}]`;
+  if (!text.includes("\n    at")) text = `[${text}]`;
   return context.indentationLevel === 0 ? text : text.replaceAll("\n", `\n${" ".repeat(context.indentationLevel)}`);
 }
 
@@ -809,57 +810,11 @@ function groupArrayElements(context: Context, output: string[], items: ArrayLike
 }
 
 /**
- * The columns that `text` takes in a terminal, as `getStringWidth` of Node counts them without ICU: 2 for a wide East
- * Asian character or an emoji, 0 for a control or a combining character, and 1 for the rest.
+ * The columns that `text` takes in a terminal, as `getStringWidth` of Node counts them: each code point of the NFC form.
  *
  * @param text The text.
  * @returns The columns.
  */
 function displayWidth(text: string): number {
-  if (/^[\x20-\x7e]*$/.test(text)) return text.length;
-  let width = 0;
-  for (const character of text.normalize("NFC")) {
-    const code = character.codePointAt(0) ?? 0;
-    if (isWide(code)) width += 2;
-    else if (!isZeroWidth(code)) width += 1;
-  }
-  return width;
-}
-
-/** Whether the code point `code` takes two columns, as `isFullWidthCodePoint` of Node says. */
-function isWide(code: number): boolean {
-  return (
-    code >= 0x11_00 &&
-    (code <= 0x11_5f ||
-      code === 0x23_29 ||
-      code === 0x23_2a ||
-      (code >= 0x2e_80 && code <= 0x32_47 && code !== 0x30_3f) ||
-      (code >= 0x32_50 && code <= 0x4d_bf) ||
-      (code >= 0x4e_00 && code <= 0xa4_c6) ||
-      (code >= 0xa9_60 && code <= 0xa9_7c) ||
-      (code >= 0xac_00 && code <= 0xd7_a3) ||
-      (code >= 0xf9_00 && code <= 0xfa_ff) ||
-      (code >= 0xfe_10 && code <= 0xfe_19) ||
-      (code >= 0xfe_30 && code <= 0xfe_6b) ||
-      (code >= 0xff_01 && code <= 0xff_60) ||
-      (code >= 0xff_e0 && code <= 0xff_e6) ||
-      (code >= 0x1_b0_00 && code <= 0x1_b0_01) ||
-      (code >= 0x1_f2_00 && code <= 0x1_f2_51) ||
-      (code >= 0x1_f3_00 && code <= 0x1_f6_4f) ||
-      (code >= 0x2_00_00 && code <= 0x3_ff_fd))
-  );
-}
-
-/** Whether the code point `code` takes no column, as `isZeroWidthCodePoint` of Node says. */
-function isZeroWidth(code: number): boolean {
-  return (
-    code <= 0x1f ||
-    (code >= 0x7f && code <= 0x9f) ||
-    (code >= 0x3_00 && code <= 0x3_6f) ||
-    (code >= 0x20_0b && code <= 0x20_0f) ||
-    (code >= 0x20_d0 && code <= 0x20_ff) ||
-    (code >= 0xfe_00 && code <= 0xfe_0f) ||
-    (code >= 0xfe_20 && code <= 0xfe_2f) ||
-    (code >= 0xe_01_00 && code <= 0xe_01_ef)
-  );
+  return /^[\x20-\x7e]*$/.test(text) ? text.length : textWidth(text.normalize("NFC"));
 }

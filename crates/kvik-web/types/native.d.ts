@@ -12,6 +12,12 @@ declare module "kvik:internal/web/native" {
     stream: boolean,
   ): { readonly text: string; readonly rest: number };
 
+  /**
+   * The terminal columns of `text`, as `util.inspect` of Node counts them for each code point: 2 for a wide East Asian
+   * character or an emoji, 0 for a control or a combining character, and 1 for the rest.
+   */
+  export function textWidth(text: string): number;
+
   /** The values of the getters of a `URL` in their fixed order. */
   export type UrlParts = readonly [
     href: string,

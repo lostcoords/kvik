@@ -525,6 +525,41 @@
     "assert": "[\n  Error: one\n      at a (f.js:1:1),\n  2\n]"
   },
   {
+    "name": "error without a stack in an object",
+    "default": "{\n  a: [Error: l1\n  l2]\n}",
+    "assert": "{\n  a: [Error: l1\n  l2]\n}"
+  },
+  {
+    "name": "error with a stack without frames",
+    "default": "[custom]",
+    "assert": "[custom]"
+  },
+  {
+    "name": "error subclass with a header stack",
+    "default": "[ConfigError: ns]",
+    "assert": "[ConfigError: ns]"
+  },
+  {
+    "name": "error with no name",
+    "default": "[Error: r]",
+    "assert": "[Error: r]"
+  },
+  {
+    "name": "error with an empty name",
+    "default": "[r]",
+    "assert": "[r]"
+  },
+  {
+    "name": "flags and symbols in columns",
+    "default": "[\n  '🇯🇵', '🚀',\n  '⭐',   '❌',\n  'x',    'yy',\n  'zzz'\n]",
+    "assert": "[\n  '🇯🇵',\n  '🚀',\n  '⭐',\n  '❌',\n  'x',\n  'yy',\n  'zzz'\n]"
+  },
+  {
+    "name": "scripts in columns",
+    "default": "[\n  'สวัสดี', 'नमस्ते',\n  'שָׁלוֹם', 'مَرْحَبًا',\n  'a',    'b',\n  'c'\n]",
+    "assert": "[\n  'สวัสดี',\n  'नमस्ते',\n  'שָׁלוֹם',\n  'مَرْحَبًا',\n  'a',\n  'b',\n  'c'\n]"
+  },
+  {
     "name": "wide strings in columns",
     "default": "[ '日本語', 'こんにちは', '中文', '한국어', 'ab', 'c', 'テスト', 'x' ]",
     "assert": "[\n  '日本語',\n  'こんにちは',\n  '中文',\n  '한국어',\n  'ab',\n  'c',\n  'テスト',\n  'x'\n]"

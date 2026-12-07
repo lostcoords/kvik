@@ -1,9 +1,10 @@
-//! The UTF-8 functions of `kvik:internal/web/native` for `TextEncoder` and `TextDecoder`. The text that reaches them is well
-//! formed: `TextEncoder` replaces each lone surrogate first.
+//! The text functions of `kvik:internal/web/native`: UTF-8 for `TextEncoder` and `TextDecoder`, whose text is well
+//! formed because `TextEncoder` replaces each lone surrogate first, and the width of text for `inspect`.
 
 use kvik_core::engine::{Ctx, Function, IntoJs, Object, Thrown};
+use unicode_width::UnicodeWidthChar;
 
-/// Add `encodeText` and `decodeText` to `object`, the export object of the native module.
+/// Add `encodeText`, `decodeText`, and `textWidth` to `object`, the export object of the native module.
 pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     object.set(
         "encodeText",
@@ -23,7 +24,23 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
             decoded.set("rest", rest)?;
             Ok(decoded.into_value())
         })?,
+    )?;
+    object.set(
+        "textWidth",
+        Function::new(ctx, "textWidth", 1, |ctx, args| {
+            let text = args.get::<String>(0)?;
+            text.chars().map(column_width).sum::<usize>().into_js(ctx)
+        })?,
     )
+}
+
+/// The columns of `c`, as ICU counts them for Node: a regional indicator, half of a flag, takes 2.
+fn column_width(c: char) -> usize {
+    if ('\u{1F1E6}'..='\u{1F1FF}').contains(&c) {
+        2
+    } else {
+        c.width().unwrap_or(0)
+    }
 }
 
 /// Decode `bytes` as UTF-8. Each invalid sequence becomes U+FFFD, or fails with `None` when `fatal`. With `stream`, an
