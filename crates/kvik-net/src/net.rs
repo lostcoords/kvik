@@ -14,6 +14,7 @@ use kvik_core::native::{Operations, reject, spawn_result};
 use kvik_core::os::OsError;
 use rustix::io::Errno;
 use rustix::net::{Shutdown, shutdown};
+use tokio::io::Interest;
 use tokio::net::{UnixListener, UnixStream};
 
 /// The most bytes of one read.
@@ -94,21 +95,12 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
             let stream = Rc::clone(&connection.data().stream);
             connection.data().operations.result(ctx, async move {
                 let mut buffer = vec![0; CHUNK];
-                let read = async {
-                    loop {
-                        stream.readable().await?;
-                        match stream.try_read(&mut buffer) {
-                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                            read => return read,
-                        }
-                    }
-                }
-                .await
-                .map_err(|error| OsError::new(&error))?;
-                Ok::<Option<Vec<u8>>, OsError>(match read {
-                    0 => None,
-                    count => Some(buffer[..count].to_vec()),
-                })
+                let read = stream
+                    .async_io(Interest::READABLE, || Ok(rustix::io::read(&*stream, &mut buffer)?))
+                    .await
+                    .map_err(|error| OsError::new(&error))?;
+                buffer.truncate(read);
+                Ok::<Option<Vec<u8>>, OsError>((read > 0).then_some(buffer))
             })
         })?,
     )?;
@@ -119,22 +111,18 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
             let bytes = args.get::<Uint8Array<'_>>(1)?.to_vec()?;
             let stream = Rc::clone(&connection.data().stream);
             connection.data().operations.result(ctx, async move {
-                let written = async {
-                    let mut written = 0;
-                    while written < bytes.len() {
-                        stream.writable().await?;
-                        match stream.try_write(&bytes[written..]) {
-                            Ok(0) => return Err(io::Error::from(io::ErrorKind::WriteZero)),
-                            Ok(count) => written += count,
-                            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-                            Err(error) => return Err(error),
-                        }
-                    }
-                    Ok(written)
+                let mut written = 0;
+                while written < bytes.len() {
+                    let write = || match rustix::io::write(&*stream, &bytes[written..])? {
+                        0 => Err(io::Error::from(io::ErrorKind::WriteZero)),
+                        count => Ok(count),
+                    };
+                    written += stream
+                        .async_io(Interest::WRITABLE, write)
+                        .await
+                        .map_err(|error| OsError::new(&error))?;
                 }
-                .await
-                .map_err(|error| OsError::new(&error))?;
-                Ok::<usize, OsError>(written)
+                Ok::<(), OsError>(())
             })
         })?,
     )?;
