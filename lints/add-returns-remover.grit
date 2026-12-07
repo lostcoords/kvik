@@ -7,6 +7,7 @@ or {
   $name <: r"add[A-Z].*",
   not $name <: "addEventListener",
   not $name <: "addListener",
+  not $name <: "addAbortListener",
   not $return <: r"\(\)\s*=>\s*void",
   register_diagnostic(span = $name, message = "An add* registration returns its remover: `() => void`.")
 }

@@ -479,3 +479,16 @@ webClass(CustomEvent, "CustomEvent");
 webClass(EventTarget, "EventTarget");
 webClass(AbortSignal, "AbortSignal");
 webClass(AbortController, "AbortController");
+
+/**
+ * The callbacks of the listeners of `type` on `target`, for `getEventListeners` of `node:events`.
+ *
+ * @param target The target.
+ * @param type The type of the event.
+ * @returns The callbacks, in order.
+ */
+export function targetListeners(target: EventTarget, type: string): EventListenerOrEventListenerObject[] {
+  return listenersOf(target)
+    .filter((listener) => listener.type === type && !listener.removed)
+    .map((listener) => listener.callback);
+}

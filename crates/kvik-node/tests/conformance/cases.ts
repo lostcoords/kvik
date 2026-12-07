@@ -965,7 +965,7 @@ function logged(run: (emitter: EventEmitter, log: unknown[]) => unknown): () => 
 }
 
 cases.push(
-  ["events exports", () => [Object.keys(events).filter((name) => !["init", "listenerCount", "usingDomains", "captureRejectionSymbol", "captureRejections", "EventEmitterAsyncResource", "addAbortListener", "defaultMaxListeners"].includes(name)).sort(), typeof EventEmitter, EventEmitter.name, EventEmitter.length, events.EventEmitter === EventEmitter, EventEmitter.EventEmitter === EventEmitter, EventEmitter.once === events.once, String(events.errorMonitor)]],
+  ["events exports", () => [Object.keys(events).filter((name) => !["usingDomains", "captureRejectionSymbol", "captureRejections", "EventEmitterAsyncResource"].includes(name)).sort(), typeof EventEmitter, EventEmitter.name, EventEmitter.length, events.EventEmitter === EventEmitter, EventEmitter.EventEmitter === EventEmitter, EventEmitter.once === events.once, String(events.errorMonitor)]],
   ["events new fields", () => {
     const emitter = new EventEmitter();
     return [Object.keys(emitter), Object.getPrototypeOf(emitter._events), emitter._eventsCount, emitter._maxListeners, emitter.getMaxListeners(), emitter.eventNames()];
@@ -1073,6 +1073,65 @@ cases.push(
     legacy.on("a", (value) => log.push(value));
     return [legacy.emit("a", 1), log, legacy instanceof EventEmitter, Object.keys(legacy)];
   }],
+  ["events on is addListener", () => [EventEmitter.prototype.on === EventEmitter.prototype.addListener, EventEmitter.prototype.off === EventEmitter.prototype.removeListener, EventEmitter.prototype.on.name]],
+  ["events once through an overridden on", () => {
+    const log: string[] = [];
+    class Stream extends EventEmitter {
+      override on(name: string | symbol, listener: (...args: unknown[]) => void): this {
+        log.push(`on:${String(name)}`);
+        return super.on(name, listener);
+      }
+      override removeListener(name: string | symbol, listener: (...args: unknown[]) => void): this {
+        log.push(`remove:${String(name)}`);
+        return super.removeListener(name, listener);
+      }
+    }
+    const stream = new Stream();
+    stream.once("data", () => log.push("data"));
+    stream.emit("data");
+    stream.on("end", () => {});
+    stream.removeAllListeners("end");
+    return log;
+  }],
+  ["events a warned emitter", () => {
+    const emitter = new EventEmitter();
+    emitter.setMaxListeners(1);
+    const listener = () => {};
+    emitter.on("a", listener).on("a", listener).on("b", listener);
+    emitter.removeAllListeners("a");
+    return [emitter.eventNames(), emitter._eventsCount, Object.getOwnPropertySymbols(emitter._events).length];
+  }],
+  ["events error with an object", () => new EventEmitter().emit("error", { a: 1 })],
+  ["events listenerCount with null", () => {
+    const emitter = new EventEmitter().on("a", () => {});
+    return [emitter.listenerCount("a", null as never), emitter.listenerCount("a", undefined), events.listenerCount(emitter, "a")];
+  }],
+  ["events init keeps a zero maximum out", () => {
+    const emitter = Object.create(EventEmitter.prototype) as EventEmitter;
+    emitter._maxListeners = 0;
+    EventEmitter.init.call(emitter);
+    return [Object.keys(emitter), emitter._maxListeners];
+  }],
+  ["events targets", () => {
+    const target = new EventTarget();
+    const listener = () => {};
+    target.addEventListener("x", listener);
+    events.setMaxListeners(3, target);
+    const signal = new AbortController().signal;
+    events.setMaxListeners(Infinity, signal);
+    return [events.getMaxListeners(target), events.getEventListeners(target, "x").length, events.getEventListeners(target, "x")[0] === listener, events.getMaxListeners(new EventEmitter())];
+  }],
+  ...over("events bad emitter", [5, {}], (value) => events.getEventListeners(value as EventEmitter, "x")),
+  ["events once with a bad emitter rejects", () => events.once(5 as unknown as EventEmitter, "x").catch(() => {}) instanceof Promise],
+  ["events addAbortListener", () => {
+    const controller = new AbortController();
+    const log: unknown[] = [];
+    const disposable = events.addAbortListener(controller.signal, () => log.push("aborted"));
+    const kept = typeof disposable[Symbol.dispose];
+    controller.abort();
+    return [log, kept];
+  }],
+  ...over("events addAbortListener bad", [5, undefined], (value) => events.addAbortListener(value as AbortSignal, () => {})),
   ["events subclass", () => {
     class Child extends EventEmitter {
       value = 1;

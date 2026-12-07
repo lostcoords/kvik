@@ -45,11 +45,18 @@ declare module "node:events" {
     readonly getEventListeners: typeof getEventListeners;
     readonly getMaxListeners: typeof getMaxListeners;
     readonly setMaxListeners: typeof setMaxListeners;
-    /** Set the fields of an emitter that a constructor of a CommonJS package made. */
-    init: (this: EventEmitter) => void;
+    readonly listenerCount: typeof listenerCount;
+    readonly addAbortListener: typeof addAbortListener;
+    readonly init: typeof init;
   }
 
   export const EventEmitter: EventEmitterConstructor;
+
+  /** Set the fields of an emitter that a constructor of a CommonJS package made. */
+  export function init(this: EventEmitter): void;
+
+  /** The maximum of listeners of one name of a new emitter, at the time of the import. */
+  export const defaultMaxListeners: number;
 
   /** The name of the listeners that see each `"error"` event first, also when it has no other listener. */
   export const errorMonitor: unique symbol;
@@ -72,16 +79,24 @@ declare module "node:events" {
     emitter: EventEmitter | EventTarget,
     name: Name,
     options?: { signal?: AbortSignal; close?: readonly Name[] },
-  ): AsyncIterableIterator<unknown[]>;
+  ): AsyncIterableIterator<unknown[]> & AsyncDisposable;
 
-  /** The listeners of `name` of `emitter`. */
-  export function getEventListeners(emitter: EventEmitter, name: Name): Listener[];
+  /** The listeners of `name` of an emitter or of an `EventTarget`. */
+  export function getEventListeners(emitter: EventEmitter | EventTarget, name: Name): unknown[];
 
-  /** The maximum of listeners of one name of `emitter`. */
-  export function getMaxListeners(emitter: EventEmitter): number;
+  /** The maximum of listeners of one name of an emitter or of an `EventTarget`. */
+  export function getMaxListeners(emitter: EventEmitter | EventTarget): number;
 
-  /** Set the maximum of listeners of each emitter, or the default of new emitters without one. */
-  export function setMaxListeners(n?: number, ...emitters: EventEmitter[]): void;
+  /** Set the maximum of listeners of each emitter or `EventTarget`, or the default of new emitters without one. */
+  export function setMaxListeners(n?: number, ...emitters: (EventEmitter | EventTarget)[]): void;
+
+  /** How many listeners `name` has on `emitter`. */
+  export function listenerCount(emitter: EventEmitter, name: Name): number;
+
+  /**
+   * Call `listener` once when `signal` aborts, or soon when it is aborted already, until the result is disposed.
+   */
+  export function addAbortListener(signal: AbortSignal, listener: (event?: Event) => void): Disposable;
 
   export default EventEmitter;
 }
