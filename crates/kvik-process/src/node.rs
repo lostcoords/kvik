@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use std::time::Instant;
 
 use kvik_core::engine::{Ctx, Function, IntoJs, Object, Persistent, Thrown, Value};
+use kvik_core::error::FaultHook;
 use kvik_core::native::{reject, state};
 use kvik_core::os::SystemError;
 use rustix::process::{Pid, Signal};
@@ -169,6 +170,7 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
     add_facts(ctx, object)?;
     add_memory(ctx, object)?;
     add_signals(ctx, object)?;
+    add_hooks(ctx, object)?;
     add_io(ctx, object)
 }
 
@@ -319,17 +321,35 @@ fn add_signals<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
                 Some(Ok(())) | None => Ok(ctx.undefined()),
             }
         })?,
-    )?;
+    )
+}
+
+/// Add the natives that give the hooks of `node:process`: the signals, the faults, and the end.
+fn add_hooks<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     object.set(
         "processSetSignalHook",
         Function::new(ctx, "processSetSignalHook", 1, |ctx, args| {
             ctx.set_userdata(SignalHook(Persistent::save(&args.get::<Function<'_>>(0)?)));
             Ok(ctx.undefined())
         })?,
+    )?;
+    object.set(
+        "processSetExitHook",
+        Function::new(ctx, "processSetExitHook", 1, |ctx, args| {
+            ctx.set_userdata(ExitHook(Persistent::save(&args.get::<Function<'_>>(0)?)));
+            Ok(ctx.undefined())
+        })?,
+    )?;
+    object.set(
+        "processSetFaultHook",
+        Function::new(ctx, "processSetFaultHook", 1, |ctx, args| {
+            ctx.set_userdata(FaultHook(Persistent::save(&args.get::<Function<'_>>(0)?)));
+            Ok(ctx.undefined())
+        })?,
     )
 }
 
-/// Add the natives of the standard streams, the clock, and the exit hook.
+/// Add the natives of the standard streams and the clock.
 fn add_io<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     object.set(
         "processWrite",
@@ -369,13 +389,6 @@ fn add_io<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
             let elapsed = START.get_or_init(Instant::now).elapsed();
             let seconds = u32::try_from(elapsed.as_secs()).unwrap_or(u32::MAX);
             vec![seconds, elapsed.subsec_nanos()].into_js(ctx)
-        })?,
-    )?;
-    object.set(
-        "processSetExitHook",
-        Function::new(ctx, "processSetExitHook", 1, |ctx, args| {
-            ctx.set_userdata(ExitHook(Persistent::save(&args.get::<Function<'_>>(0)?)));
-            Ok(ctx.undefined())
         })?,
     )
 }

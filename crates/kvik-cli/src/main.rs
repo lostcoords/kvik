@@ -7,6 +7,7 @@ use std::convert::Infallible;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 
 use kvik::{Options, Program, Runtime};
 
@@ -120,11 +121,12 @@ fn end(code: i32) -> ! {
     std::process::exit(code);
 }
 
-/// Restore the terminal, write `text` to stderr, and end the process with code 1.
-fn fail(text: &str) -> ! {
+/// Restore the terminal, write `text` to stderr, and end the process with `code`, or with 1 when `code` is 0: the
+/// exit code that `process` gives a fault, as Node does.
+fn fail(text: &str, code: i32) -> ! {
     kvik::tui::restore();
     warn(text);
-    end(1);
+    end(if code == 0 { 1 } else { code });
 }
 
 fn main() -> ExitCode {
@@ -240,26 +242,40 @@ async fn run_main(path: &str, file: &str, main: &str, args: Vec<String>, options
             return 1;
         }
     };
-    runtime.set_fault_function(|fault| fail(&fault.to_string()));
+    let exit_code = Rc::new(kvik::process::exit_code(&runtime));
+    let code = Rc::clone(&exit_code);
+    let fault = move |text: &str| fail(text, code());
+    let report = fault.clone();
+    runtime.set_fault_function(move |error| report(&error.to_string()));
     kvik::process::set_exit_function(&runtime, |code| end(code));
 
     match runtime.import_main(path).await {
         Ok(()) => runtime.wait_for_idle().await,
-        Err(kvik::Error::Unsettled) => fail(&format!("kvik: the top-level await of {file} never settled")),
-        Err(error) => fail(&error.to_string()),
+        Err(kvik::Error::Unsettled) => {
+            kvik::tui::restore();
+            warn(&format!("kvik: the top-level await of {file} never settled"));
+            if let Err(error) = kvik::process::emit_exit(&runtime, Some(UNSETTLED)) {
+                fault(&error.to_string());
+            }
+            end(UNSETTLED);
+        }
+        Err(error) => fault(&error.to_string()),
     }
     loop {
         match kvik::process::emit_before_exit(&runtime) {
             Ok(true) => runtime.wait_for_idle().await,
             Ok(false) => break,
-            Err(error) => fail(&error.to_string()),
+            Err(error) => fault(&error.to_string()),
         }
     }
-    if let Err(error) = kvik::process::emit_exit(&runtime) {
-        fail(&error.to_string());
+    if let Err(error) = kvik::process::emit_exit(&runtime, None) {
+        fault(&error.to_string());
     }
-    kvik::process::exit_code(&runtime)
+    exit_code()
 }
+
+/// The exit code of Node for a top-level `await` that never settles.
+const UNSETTLED: i32 = 13;
 
 /// Run the test files of `paths`, or of the current folder, with `options`, and give the exit code, as `deno test`.
 async fn test(paths: Vec<PathBuf>, options: kvik_test::Options) -> i32 {

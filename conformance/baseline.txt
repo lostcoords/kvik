@@ -1,5 +1,5 @@
 # The result of each case when it was recorded. `mise run conformance -- --update-baseline` rewrites it.
-# builtins: 53/83
+# builtins: 58/87
 # packages: 0/58
 pass builtins/abort-controller
 fail builtins/assert-basics
@@ -55,12 +55,16 @@ pass builtins/path-parse-format
 pass builtins/path-posix
 fail builtins/path-variants
 pass builtins/process-basics
+pass builtins/process-exit-after-uncaught
 pass builtins/process-exit-call
 pass builtins/process-exit-code
 pass builtins/process-nexttick-order
-fail builtins/process-on-uncaught
+pass builtins/process-on-uncaught
 pass builtins/process-signals
 pass builtins/process-stdout-write
+pass builtins/process-uncaught-handler-throws
+pass builtins/process-uncaught-origin
+pass builtins/process-unsettled-await
 fail builtins/promise-combinators
 fail builtins/readline-basics
 pass builtins/regexp-and-strings

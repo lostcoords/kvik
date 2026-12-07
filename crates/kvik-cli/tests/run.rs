@@ -242,8 +242,9 @@ fn a_throw_of_the_main_module_ends_the_program_with_code_1() {
     assert_eq!(run.code, Some(1));
 }
 
+/// Node ends such a program with code 13.
 #[test]
-fn a_top_level_await_that_never_settles_ends_the_program_with_code_1() {
+fn a_top_level_await_that_never_settles_ends_the_program_with_code_13() {
     let run = kvik(
         "never",
         &[("main.js", "await new Promise(() => {});\nconsole.log(\"after\");")],
@@ -252,7 +253,7 @@ fn a_top_level_await_that_never_settles_ends_the_program_with_code_1() {
 
     assert_eq!(run.stdout, "");
     assert_eq!(run.stderr, "kvik: the top-level await of main.js never settled\n");
-    assert_eq!(run.code, Some(1));
+    assert_eq!(run.code, Some(13));
 }
 
 #[test]

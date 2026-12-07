@@ -5,7 +5,7 @@ use std::fmt;
 use std::io::{self, Write};
 use std::rc::Rc;
 
-use kvik_engine::{Ctx, Function, Object, Str, Thrown, Value};
+use kvik_engine::{Ctx, Function, IntoJs, Object, Persistent, Str, Thrown, Value};
 
 /// The failure of a call into the runtime.
 #[derive(Debug)]
@@ -50,6 +50,53 @@ impl Level {
 
 /// Receives each entry of `console`: its level and its formatted text. An error gives its stack frames on more lines.
 pub(crate) type ConsoleFunction = Rc<dyn Fn(Level, String)>;
+
+/// The function that sees each fault before the fault function, as `process` of Node sees an uncaught exception: a
+/// module such as `node:process` stores it with [`kvik_engine::Ctx::set_userdata`]. It takes the error, the origin
+/// (`uncaughtException` or `unhandledRejection`), and the promise of an unhandled rejection, and gives `true` when it handled the fault. A throw of it
+/// is the fault in place of the error.
+pub struct FaultHook(pub Persistent);
+
+impl fmt::Debug for FaultHook {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FaultHook").finish_non_exhaustive()
+    }
+}
+
+/// Where a fault comes from, by the names of the origins of Node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Origin {
+    /// A throw of a callback, a tick, or a job.
+    Exception,
+    /// A rejection with no handler, or the failure of the main module.
+    Rejection,
+}
+
+/// Give `error`, of `origin`, to the [`FaultHook`]: `None` when it handled the fault, else the error to report, which
+/// is the throw of the hook when it threw. An uncatchable error, which stops the JavaScript, goes to no hook.
+pub(crate) fn offer<'js>(
+    ctx: Ctx<'js>,
+    error: Value<'js>,
+    origin: Origin,
+    promise: Option<&Value<'js>>,
+) -> Option<Value<'js>> {
+    let hook = ctx.userdata::<FaultHook>().filter(|_| !error.is_uncatchable());
+    let Some(function) = hook.and_then(|hook| Function::from_value(hook.0.restore(ctx))) else {
+        return Some(error);
+    };
+    let origin = match origin {
+        Origin::Exception => "uncaughtException",
+        Origin::Rejection => "unhandledRejection",
+    };
+    let called = origin
+        .into_js(ctx)
+        .and_then(|origin| function.call(&[error.clone(), origin, promise.cloned().unwrap_or(ctx.undefined())]));
+    match called {
+        Ok(handled) if handled.as_bool() == Some(true) => None,
+        Ok(_) => Some(error),
+        Err(Thrown { .. }) => Some(ctx.catch()),
+    }
+}
 
 /// Receives each fault: a throw that belongs to no call, such as a throw in a timer callback or a promise rejection
 /// with no handler.

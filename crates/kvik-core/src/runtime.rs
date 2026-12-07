@@ -17,7 +17,7 @@ use kvik_engine::{Ctx, Engine, FromJs, Function, Object, Persistent, Promise, Th
 use tokio::sync::{Notify, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{Error, Level, Reporter, ScriptError, caught, error_of};
+use crate::error::{Error, Level, Origin, Reporter, ScriptError, caught, error_of, offer};
 use crate::extension::Extension;
 use crate::loader::{ModuleLoader, Modules};
 use crate::native::{Stopping, Workers};
@@ -164,13 +164,17 @@ impl Runtime {
 
         let fault = reporter.clone();
         engine.set_uncaught(move |ctx, error| {
-            if let Error::Script(error) = error_of(ctx, &error) {
+            if let Some(error) = offer(ctx, error, Origin::Exception, None)
+                && let Error::Script(error) = error_of(ctx, &error)
+            {
                 fault.fault(error);
             }
         });
         let fault = reporter.clone();
-        engine.set_unhandled(move |ctx, _promise, reason| {
-            if let Error::Script(error) = error_of(ctx, reason) {
+        engine.set_unhandled(move |ctx, promise, reason| {
+            if let Some(error) = offer(ctx, reason.clone(), Origin::Rejection, Some(promise))
+                && let Error::Script(error) = error_of(ctx, &error)
+            {
                 fault.fault(error);
             }
             Ok(())
@@ -273,7 +277,8 @@ impl Runtime {
 
     /// Import the module `name` as [`Runtime::import`] does, as the main module of the program: its `import.meta.main`
     /// is `true`, as in Deno. Its top level runs in a job, as in Node, so its promises run before its ticks. Give one
-    /// main module to a runtime.
+    /// main module to a runtime. Its failure goes to the [`FaultHook`](crate::error::FaultHook) first, as the
+    /// rejection of the main module of Node goes to `uncaughtException`; a failure that the hook handles is no error.
     ///
     /// # Errors
     ///
@@ -283,13 +288,27 @@ impl Runtime {
         self.settle(
             move |ctx| {
                 let (promise, resolve, reject) = Promise::new(ctx)?;
-                let (resolve, reject) = (Persistent::save(&resolve), Persistent::save(&reject));
-                let start = Function::new(ctx, "runMain", 0, move |ctx, _args| {
-                    let (settle, value) = match ctx.import_main(&name) {
-                        Ok(module) => (resolve.restore(ctx), module),
-                        Err(Thrown { .. }) => (reject.restore(ctx), ctx.catch()),
+                let settlers = Rc::new((Persistent::save(&resolve), Persistent::save(&reject)));
+                let failed = Rc::clone(&settlers);
+                let on_failed = Function::new(ctx, "failed", 1, move |ctx, args| {
+                    let (settle, value) = match offer(ctx, args.value(0), Origin::Rejection, None) {
+                        None => (failed.0.restore(ctx), ctx.undefined()),
+                        Some(error) => (failed.1.restore(ctx), error),
                     };
                     Function::from_js(&settle)?.call(&[value])
+                })?;
+                let on_failed = Persistent::save(&on_failed);
+                let start = Function::new(ctx, "runMain", 0, move |ctx, _args| {
+                    let on_failed = Function::from_js(&on_failed.restore(ctx))?;
+                    let evaluation = match ctx.import_main(&name) {
+                        Ok(evaluation) => evaluation,
+                        Err(Thrown { .. }) => return on_failed.call(&[ctx.catch()]),
+                    };
+                    let evaluation = Promise::from_value(evaluation)
+                        .ok_or_else(|| ctx.throw_type_error("the import of the main module gave no promise"))?;
+                    let resolve = Function::from_js(&settlers.0.restore(ctx))?;
+                    evaluation.then(&resolve, &on_failed)?;
+                    Ok(ctx.undefined())
                 })?;
                 ctx.enqueue_job(&start)?;
                 Ok(promise.into_value())

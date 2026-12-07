@@ -291,13 +291,44 @@ process.on("newListener", function watchSignal(name: unknown) {
   }
 });
 
-native.processSetExitHook((event) => {
+/** Make `code` the exit code, as an end that the program did not choose does. */
+function setExitCode(code: number): void {
+  exitCode = code;
+  native.processSetExitCode(code);
+}
+
+native.processSetExitHook((event, code) => {
+  if (code !== undefined) setExitCode(code);
   if (event === "beforeExit") {
     process.emit("beforeExit", exitCode ?? 0);
   } else if (!exiting) {
     exiting = true;
     process.emit("exit", exitCode ?? 0);
   }
+});
+
+native.processSetFaultHook((error, origin, promise) => {
+  if (promise !== undefined && process.listenerCount("unhandledRejection") > 0) {
+    process.emit("unhandledRejection", error, promise);
+    return true;
+  }
+  try {
+    process.emit("uncaughtExceptionMonitor", error, origin);
+    if (process.listenerCount("uncaughtException") > 0) {
+      process.emit("uncaughtException", error, origin);
+      return true;
+    }
+  } catch (thrown) {
+    exiting = true;
+    setExitCode(7);
+    throw thrown;
+  }
+  setExitCode(1);
+  if (!exiting) {
+    exiting = true;
+    process.emit("exit", 1);
+  }
+  return false;
 });
 
 export const {

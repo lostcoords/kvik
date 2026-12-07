@@ -49,7 +49,7 @@ async fn the_exit_code_of_a_script_reaches_the_host() {
     .await;
 
     assert_eq!(result, "0 3");
-    assert_eq!(kvik_process::exit_code(&runtime), 3);
+    assert_eq!(kvik_process::exit_code(&runtime)(), 3);
 }
 
 #[tokio::test(flavor = "local")]

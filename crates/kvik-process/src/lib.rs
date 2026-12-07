@@ -60,24 +60,24 @@ pub fn set_main(runtime: &Runtime, path: &str) {
 ///
 /// Returns [`Error::Script`] when a listener throws, and [`Error::Stopped`] when the engine has ended.
 pub fn emit_before_exit(runtime: &Runtime) -> Result<bool, Error> {
-    if !emit(runtime, "beforeExit")? {
+    if !emit(runtime, "beforeExit", None)? {
         return Ok(false);
     }
     runtime.with(|ctx| Ok(ctx.loop_alive()))
 }
 
-/// Emit `exit` on `process` with the exit code, as Node does at the end of the program. Without `node:process`, it does
-/// nothing.
+/// Emit `exit` on `process` with the exit code, as Node does at the end of the program: with `code`, it becomes the exit
+/// code first, as code 13 of Node for a top-level `await` that never settles. Without `node:process`, it does nothing.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Script`] when a listener throws, and [`Error::Stopped`] when the engine has ended.
-pub fn emit_exit(runtime: &Runtime) -> Result<(), Error> {
-    emit(runtime, "exit").map(drop)
+pub fn emit_exit(runtime: &Runtime, code: Option<i32>) -> Result<(), Error> {
+    emit(runtime, "exit", code).map(drop)
 }
 
-/// Call the exit hook of `node:process` with `event`, and give whether it ran.
-fn emit(runtime: &Runtime, event: &str) -> Result<bool, Error> {
+/// Call the exit hook of `node:process` with `event` and `code`, and give whether it ran.
+fn emit(runtime: &Runtime, event: &str, code: Option<i32>) -> Result<bool, Error> {
     runtime.with(|ctx| {
         let Some(hook) = ctx.userdata::<node::ExitHook>() else {
             return Ok(false);
@@ -86,8 +86,10 @@ fn emit(runtime: &Runtime, event: &str) -> Result<bool, Error> {
         let Some(function) = function else {
             return Ok(false);
         };
-        let event = kvik_core::error::caught(ctx, kvik_core::engine::IntoJs::into_js(event, ctx))?;
-        kvik_core::error::caught(ctx, function.call(&[event]))?;
+        let arguments = kvik_core::engine::IntoJs::into_js(event, ctx)
+            .and_then(|event| Ok([event, kvik_core::engine::IntoJs::into_js(code, ctx)?]));
+        let arguments = kvik_core::error::caught(ctx, arguments)?;
+        kvik_core::error::caught(ctx, function.call(&arguments))?;
         Ok(true)
     })
 }
@@ -103,14 +105,16 @@ pub fn set_exit_function(runtime: &Runtime, exit: impl Fn(i32) + 'static) {
     *host(runtime).exit.borrow_mut() = Rc::new(exit);
 }
 
-/// The `exitCode` of `kvik:process`, as `Deno.exitCode`: the exit code at the normal end of the program. It is 0 until
-/// the script sets it.
+/// A reader of the `exitCode` of `kvik:process`, as `Deno.exitCode`: the exit code at the normal end of the program. It
+/// is 0 until the script sets it. An uncaught exception sets it as Node does, 1, or 7 when a listener of
+/// `uncaughtException` throws, so a fault function of the host reads it too.
 ///
 /// # Panics
 ///
 /// Panics when `runtime` lacks `kvik:process`: call [`install`] first.
-pub fn exit_code(runtime: &Runtime) -> i32 {
-    host(runtime).exit_code.get()
+pub fn exit_code(runtime: &Runtime) -> impl Fn() -> i32 + 'static {
+    let host = host(runtime);
+    move || host.exit_code.get()
 }
 
 /// The part of `kvik:process` that the host gives and reads.
