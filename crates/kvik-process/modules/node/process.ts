@@ -307,19 +307,39 @@ native.processSetExitHook((event, code) => {
   }
 });
 
+/** The value of the data property `key` of `object` or of its prototypes, read without a call of a getter. */
+function dataProperty(object: object, key: string): unknown {
+  for (let current: object | null = object; current !== null; current = Object.getPrototypeOf(current)) {
+    const descriptor = Object.getOwnPropertyDescriptor(current, key);
+    if (descriptor !== undefined) return descriptor.value;
+  }
+  return undefined;
+}
+
+/**
+ * `value` as V8 writes a reason without a call of its methods: the source of a function, `Name: message` of an error,
+ * `#<Name>` for an object whose `toString` is the one of `Object`, else its tag.
+ */
+function describe(value: unknown): string {
+  if (typeof value === "function") return Function.prototype.toString.call(value);
+  if (typeof value !== "object" || value === null) return String(value);
+  if (value instanceof Error) return Error.prototype.toString.call(value);
+  const name = (dataProperty(value, "constructor") as { name?: unknown } | undefined)?.name;
+  if (dataProperty(value, "toString") === Object.prototype.toString && typeof name === "string" && name !== "") {
+    return `#<${name}>`;
+  }
+  return Object.prototype.toString.call(value);
+}
+
 /** The error of Node for a rejection whose reason has no stack, such as `Promise.reject(42)`. */
 class UnhandledPromiseRejection extends Error {
   code = "ERR_UNHANDLED_REJECTION";
   override name = "UnhandledPromiseRejection";
 
   constructor(reason: unknown) {
-    const text =
-      typeof reason === "object" && reason !== null
-        ? `#<${(reason as { constructor?: { name?: string } }).constructor?.name ?? "Object"}>`
-        : String(reason);
     super(
       "This error originated either by throwing inside of an async function without a catch block, or by rejecting a " +
-        `promise which was not handled with .catch(). The promise rejected with the reason "${text}".`,
+        `promise which was not handled with .catch(). The promise rejected with the reason "${describe(reason)}".`,
     );
   }
 }
@@ -327,20 +347,22 @@ class UnhandledPromiseRejection extends Error {
 /** `reason` as Node gives it to `uncaughtException`: an error, an object with a stack, or an `UnhandledPromiseRejection`. */
 function rejectionError(reason: unknown): unknown {
   const errorLike =
-    reason instanceof Error || (typeof reason === "object" && reason !== null && Object.hasOwn(reason, "stack"));
+    Error.isError(reason) || (typeof reason === "object" && reason !== null && Object.hasOwn(reason, "stack"));
   return errorLike ? reason : new UnhandledPromiseRejection(reason);
 }
 
 /**
  * Handle an uncaught exception as Node does: `uncaughtExceptionMonitor`, then `uncaughtException`. Without a listener,
  * the exit code becomes 1 and `exit` is emitted, unless `exit` was emitted already, and the error is thrown for the host
- * to report; a listener that throws makes the code 7, with no `exit`.
+ * to report; a listener that throws makes the code 7, with no `exit`. A handled exception queues an empty immediate, so
+ * the loop turns once more and `beforeExit` comes again.
  */
 function uncaught(error: unknown, origin: string): void {
   try {
     process.emit("uncaughtExceptionMonitor", error, origin);
     if (process.listenerCount("uncaughtException") > 0) {
       process.emit("uncaughtException", error, origin);
+      setImmediate(() => {});
       return;
     }
   } catch (thrown) {

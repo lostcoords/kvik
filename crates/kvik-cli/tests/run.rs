@@ -198,6 +198,74 @@ fn a_stop_signal_without_a_listener_left_is_discarded_in_an_orphaned_group() {
     assert_eq!(output.status.code(), Some(0));
 }
 
+/// A group that is not orphaned stops at SIGTSTP once the last listener is gone, as Node's does, and goes on at SIGCONT.
+#[test]
+#[expect(unsafe_code, reason = "waitpid writes only the local status")]
+fn a_stop_signal_without_a_listener_left_stops_a_group_that_is_not_orphaned() {
+    use std::os::unix::process::CommandExt;
+
+    let folder = kvik_core::testing::folder("kvik-cli-signal-stop");
+    std::fs::write(
+        folder.join("main.js"),
+        r#"const listener = () => {};
+           process.on("SIGTSTP", listener);
+           process.off("SIGTSTP", listener);
+           setTimeout(() => {
+             process.kill(process.pid, "SIGTSTP");
+             console.log("continued");
+           }, 10);"#,
+    )
+    .unwrap();
+    let child = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args(["run", "main.js"])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdout(std::process::Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .unwrap();
+    let pid = libc::pid_t::try_from(child.id()).unwrap();
+    let mut status = 0;
+    let waited = unsafe { libc::waitpid(pid, &raw mut status, libc::WUNTRACED) };
+    assert!(
+        waited == pid && libc::WIFSTOPPED(status),
+        "the wait gave {waited} with the status {status:#x}"
+    );
+    send_signal(pid, libc::SIGCONT);
+    let output = child.wait_with_output().unwrap();
+
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "continued\n");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+/// Send `signal` to the process `pid`.
+#[expect(unsafe_code, reason = "kill takes only numbers")]
+fn send_signal(pid: libc::pid_t, signal: libc::c_int) {
+    assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
+}
+
+/// Only a program with a main module ends at a fault, so `kvik test` emits no `exit` for one and keeps `exitCode`.
+#[test]
+fn kvik_test_emits_no_exit_for_a_fault() {
+    let run = kvik(
+        "test-no-exit",
+        &[(
+            "a.test.js",
+            r#"import { test } from "kvik:test";
+               process.on("exit", (code) => console.log("exit listener", code));
+               test("one", async () => {
+                 setTimeout(() => { throw new Error("late"); }, 0);
+                 await new Promise((resolve) => setTimeout(resolve, 20));
+               });
+               test("two", () => console.log("exitCode", process.exitCode));"#,
+        )],
+        &["test"],
+    );
+
+    assert!(!run.stdout.contains("exit listener"), "{}", run.stdout);
+    assert!(run.stdout.contains("exitCode undefined"), "{}", run.stdout);
+}
+
 /// Node emits `exit` on the way out of an uncaught exception, ignores a throw of its listener there, and prints the
 /// first error.
 #[test]

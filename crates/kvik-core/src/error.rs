@@ -100,8 +100,14 @@ pub(crate) fn offer<'js>(
 /// Report `error`, of `origin`: the [`FaultHook`] sees it first, and then the fault function of the host gets what the
 /// hook did not handle.
 pub(crate) fn report<'js>(ctx: Ctx<'js>, error: Value<'js>, origin: Origin, promise: Option<&Value<'js>>) {
-    if let Some(error) = offer(ctx, error, origin, promise)
-        && let Error::Script(error) = error_of(ctx, &error)
+    if let Some(error) = offer(ctx, error, origin, promise) {
+        fault(ctx, &error);
+    }
+}
+
+/// Give `error` to the fault function of the host, past the hook. An uncatchable error goes nowhere.
+pub(crate) fn fault<'js>(ctx: Ctx<'js>, error: &Value<'js>) {
+    if let Error::Script(error) = error_of(ctx, error)
         && let Some(reporter) = ctx.userdata::<Reporter>()
     {
         reporter.fault(error);

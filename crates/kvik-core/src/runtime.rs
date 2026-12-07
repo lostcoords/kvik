@@ -17,7 +17,7 @@ use kvik_engine::{Ctx, Engine, FromJs, Function, Object, Persistent, Promise, Th
 use tokio::sync::{Notify, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{Error, Level, Origin, Reporter, ScriptError, caught, error_of, offer, report};
+use crate::error::{Error, Level, Origin, Reporter, ScriptError, caught, error_of, fault, offer, report};
 use crate::extension::Extension;
 use crate::loader::{ModuleLoader, Modules};
 use crate::native::{Stopping, Workers};
@@ -272,7 +272,7 @@ impl Runtime {
     ///
     /// Returns the errors of [`Runtime::import`].
     pub async fn import_main(&self, name: &str) -> Result<(), Error> {
-        let main = self.start_main(name)?;
+        let main = self.main(name, false)?;
         tokio::select! {
             biased;
             result = main => result,
@@ -280,24 +280,36 @@ impl Runtime {
         }
     }
 
-    /// Start the main module `name` as [`Runtime::import_main`] does, and give the future of its end. The future waits
-    /// as long as the module does, also while the loop is idle: a host such as `kvik run` waits for the idle loop
-    /// beside it, and emits `beforeExit`, which can settle a top-level `await`.
+    /// Start the main module `name` as a program does, and give the future of its end. A failure that the
+    /// [`FaultHook`](crate::error::FaultHook) does not handle goes to the fault function at once, as a fault of Node
+    /// ends the process before more JavaScript runs, and the future then ends with `Ok`. The future waits as long as
+    /// the module does, also while the loop is idle: a host such as `kvik run` waits for the idle loop beside it, and
+    /// emits `beforeExit`, which can settle a top-level `await`.
     ///
     /// # Errors
     ///
-    /// Returns the throw of the start, and [`Error::Stopped`] when the runtime has ended. The future gives the errors
-    /// of [`Runtime::import`], and [`Error::Unsettled`] when the engine frees the promise of the module.
+    /// Returns the throw of the start, and [`Error::Stopped`] when the runtime has ended. The future gives
+    /// [`Error::Unsettled`] when the engine frees the promise of the module.
     pub fn start_main(&self, name: &str) -> Result<impl Future<Output = Result<(), Error>> + 'static, Error> {
+        self.main(name, true)
+    }
+
+    /// Start the main module `name`, and give the future of its end: a failure that the hook does not handle goes to
+    /// the fault function when `faults`, else to the future.
+    fn main(&self, name: &str, faults: bool) -> Result<impl Future<Output = Result<(), Error>> + 'static, Error> {
         let name = name.to_owned();
         self.start(
             move |ctx| {
                 let (promise, resolve, reject) = Promise::new(ctx)?;
                 let (resolve, reject) = (Persistent::save(&resolve), Persistent::save(&reject));
                 let start = Function::new(ctx, "runMain", 0, move |ctx, _args| {
-                    let failed = Function::new(ctx, "failed", 1, |ctx, args| {
+                    let failed = Function::new(ctx, "failed", 1, move |ctx, args| {
                         match offer(ctx, args.value(0), Origin::Rejection, None) {
                             None => Ok(ctx.undefined()),
+                            Some(error) if faults => {
+                                fault(ctx, &error);
+                                Ok(ctx.undefined())
+                            }
                             Some(error) => Err(ctx.throw(error)),
                         }
                     })?;

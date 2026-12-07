@@ -263,7 +263,7 @@ async fn run_main(path: &str, file: &str, main: &str, args: Vec<String>, options
     if let Err(error) = idle(&runtime, &mut main).await {
         fail(&error.to_string(), exit_code());
     }
-    if main.is_some() {
+    if main.is_some() && exit_code() == 0 {
         warn(&format!("kvik: the top-level await of {file} never settled"));
     }
     let unsettled = main.is_some().then_some(UNSETTLED);
@@ -276,8 +276,8 @@ async fn run_main(path: &str, file: &str, main: &str, args: Vec<String>, options
 /// The end of the main module, which `kvik run` waits for beside the event loop.
 type Main = std::pin::Pin<Box<dyn Future<Output = Result<(), kvik::Error>>>>;
 
-/// Wait until the event loop of `runtime` is idle. The main module that ends meanwhile becomes `None`, and its failure
-/// is the error; one whose promise the engine freed counts as waiting.
+/// Wait until the event loop of `runtime` is idle. The main module that ends meanwhile becomes `None`; one whose promise
+/// the engine freed counts as waiting. Its failure went to the fault function already, which ended the program.
 async fn idle(runtime: &Runtime, main: &mut Option<Main>) -> Result<(), kvik::Error> {
     let ended = match main.as_mut() {
         Some(module) => tokio::select! {
