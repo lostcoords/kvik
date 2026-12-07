@@ -3,7 +3,7 @@
  * no byte stream, no BYOB reader, no `tee`, no pipe, and no `ReadableStream.from`. `kvik:internal/web` installs the
  * classes as globals.
  */
-import { dictionary, webClass } from "kvik:internal/web/webidl";
+import { dictionary, stateOf, webClass } from "kvik:internal/web/webidl";
 
 interface StreamState {
   state: "readable" | "closed" | "errored";
@@ -36,23 +36,10 @@ const streams = new WeakMap<ReadableStream, StreamState>();
 const readers = new WeakMap<ReadableStreamDefaultReader, ReaderState>();
 const controllers = new WeakMap<ReadableStreamDefaultController, ControllerState>();
 
-function streamState(value: unknown): StreamState {
-  const state = streams.get(value as ReadableStream);
-  if (state === undefined) throw new TypeError("the value is not a ReadableStream");
-  return state;
-}
-
-function readerState(value: unknown): ReaderState {
-  const state = readers.get(value as ReadableStreamDefaultReader);
-  if (state === undefined) throw new TypeError("the value is not a ReadableStreamDefaultReader");
-  return state;
-}
-
-function controllerState(value: unknown): ControllerState {
-  const state = controllers.get(value as ReadableStreamDefaultController);
-  if (state === undefined) throw new TypeError("the value is not a ReadableStreamDefaultController");
-  return state;
-}
+const streamState = (value: unknown): StreamState => stateOf(streams, value, "a ReadableStream");
+const readerState = (value: unknown): ReaderState => stateOf(readers, value, "a ReadableStreamDefaultReader");
+const controllerState = (value: unknown): ControllerState =>
+  stateOf(controllers, value, "a ReadableStreamDefaultController");
 
 export class ReadableStream<R = unknown> {
   constructor(underlyingSource?: unknown, strategy?: unknown) {

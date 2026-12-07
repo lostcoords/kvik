@@ -1,5 +1,12 @@
 /** The Web IDL conversions of the internal web classes. */
 
+/** The state of `value` in `states`, or a `TypeError` that names the class of `article` (such as `an Event`). */
+export function stateOf<K extends object, V>(states: WeakMap<K, V>, value: unknown, article: string): V {
+  const state = states.get(value as K);
+  if (state === undefined) throw new TypeError(`the value is not ${article}`);
+  return state;
+}
+
 /** Convert `value` as a Web IDL `DOMString`. A symbol throws a `TypeError`. */
 export function domString(value: unknown): string {
   return `${value as string}`;

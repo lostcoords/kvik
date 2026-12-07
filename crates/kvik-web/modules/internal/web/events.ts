@@ -2,7 +2,7 @@
  * The web classes `Event`, `CustomEvent`, `EventTarget`, `AbortSignal`, and `AbortController` for targets without a
  * tree. `kvik:internal/web` installs them as globals.
  */
-import { dictionary, domString, webClass } from "kvik:internal/web/webidl";
+import { dictionary, domString, stateOf, webClass } from "kvik:internal/web/webidl";
 
 interface EventState {
   readonly type: string;
@@ -59,23 +59,9 @@ const collected = new FinalizationRegistry<{
   readonly ref: WeakRef<AbortSignal>;
 }>((held) => held.dependents.delete(held.ref));
 
-function eventState(value: unknown): EventState {
-  const state = events.get(value as Event);
-  if (state === undefined) throw new TypeError("the value is not an Event");
-  return state;
-}
-
-function listenersOf(value: unknown): Listener[] {
-  const listeners = targets.get(value as EventTarget);
-  if (listeners === undefined) throw new TypeError("the value is not an EventTarget");
-  return listeners;
-}
-
-function signalState(value: unknown): SignalState {
-  const state = signals.get(value as AbortSignal);
-  if (state === undefined) throw new TypeError("the value is not an AbortSignal");
-  return state;
-}
+const eventState = (value: unknown): EventState => stateOf(events, value, "an Event");
+const listenersOf = (value: unknown): Listener[] => stateOf(targets, value, "an EventTarget");
+const signalState = (value: unknown): SignalState => stateOf(signals, value, "an AbortSignal");
 
 /** Convert `value` as a Web IDL nullable `EventListener`. */
 function callbackOf(value: unknown): EventListenerOrEventListenerObject | null {

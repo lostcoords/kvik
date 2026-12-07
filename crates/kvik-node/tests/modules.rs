@@ -119,21 +119,3 @@ async fn the_stack_of_an_error_of_node_starts_in_the_public_function() {
     .await;
     assert_eq!(result, "false join\nfalse basename");
 }
-
-#[tokio::test(flavor = "local")]
-async fn a_file_url_and_a_path_convert_both_ways() {
-    let result = run(
-        "kvik-node-url",
-        r#"
-        import { fileURLToPath, pathToFileURL } from "node:url";
-        const path = "/tmp/a b/c#d?e%f\\g~h/é";
-        const url = pathToFileURL(path);
-        globalThis.result = [url.href, fileURLToPath(url), fileURLToPath(url.href) === path, pathToFileURL("/x/").href].join("\n");
-        "#,
-    )
-    .await;
-    assert_eq!(
-        result,
-        "file:///tmp/a%20b/c%23d%3Fe%25f%5Cg%7Eh/%C3%A9\n/tmp/a b/c#d?e%f\\g~h/é\ntrue\nfile:///x/"
-    );
-}

@@ -10,7 +10,7 @@ import {
   type UrlComponent,
   updateUrl,
 } from "kvik:internal/web/native";
-import { pairIterable, pairsOf, usvString, webClass } from "kvik:internal/web/webidl";
+import { pairIterable, pairsOf, stateOf, usvString, webClass } from "kvik:internal/web/webidl";
 
 type Pair = [name: string, value: string];
 
@@ -49,17 +49,8 @@ interface QueryState {
 const urls = new WeakMap<URL, UrlState>();
 const queries = new WeakMap<URLSearchParams, QueryState>();
 
-function urlState(value: unknown): UrlState {
-  const state = urls.get(value as URL);
-  if (state === undefined) throw new TypeError("the value is not a URL");
-  return state;
-}
-
-function queryState(value: unknown): QueryState {
-  const state = queries.get(value as URLSearchParams);
-  if (state === undefined) throw new TypeError("the value is not a URLSearchParams");
-  return state;
-}
+const urlState = (value: unknown): UrlState => stateOf(urls, value, "a URL");
+const queryState = (value: unknown): QueryState => stateOf(queries, value, "a URLSearchParams");
 
 /** The parts of `url` against `base`, or `undefined` when either one is not valid. */
 function parse(url: string | URL, base?: string | URL): UrlParts | undefined {
