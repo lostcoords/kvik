@@ -124,3 +124,22 @@ async fn a_dropped_runtime_frees_its_engine_at_once() {
     second.import(main.to_str().unwrap()).await.unwrap();
     assert_eq!(global(&second, "done"), "true");
 }
+
+#[tokio::test(flavor = "local", start_paused = true)]
+async fn under_a_paused_clock_a_timer_fires_without_a_wait_of_wall_time() {
+    let (runtime, main) = runtime_with_main(
+        "idle-paused",
+        "globalThis.fired = false; setTimeout(() => { globalThis.fired = true; }, 6000);",
+    );
+    runtime.import(&main).await.unwrap();
+    let started = std::time::Instant::now();
+
+    runtime.wait_for_idle().await;
+
+    assert_eq!(global(&runtime, "fired"), "true");
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the timer waited {:?} of wall time",
+        started.elapsed()
+    );
+}

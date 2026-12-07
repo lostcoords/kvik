@@ -178,6 +178,7 @@ impl Runtime {
         let wake = Arc::new(Notify::new());
         let waker = Arc::clone(&wake);
         engine.set_waker(move || waker.notify_one());
+        engine.set_clock(|| tokio::time::Instant::now().into_std());
 
         let ctx = engine.ctx();
         ctx.set_userdata(reporter.clone());

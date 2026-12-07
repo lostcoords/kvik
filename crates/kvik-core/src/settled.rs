@@ -23,8 +23,9 @@ impl Drop for Wait {
 
 /// Wait until no task of the current runtime can run and no `spawn_blocking` task of it runs. Under a paused clock,
 /// tokio moves the clock only when the runtime has nothing else to do, and a running `spawn_blocking` task holds it.
-/// The wait moves tokio time by 1 ms, not wall time. It does not see a later timer, a thread of its own such as the
-/// store thread, a socket peer, or a child process.
+/// The wait moves tokio time by 1 ms, not wall time, and the JavaScript timers follow that clock: a timer due within
+/// the 1 ms runs. It does not see a later timer, a thread of its own such as the store thread, a socket peer, or a
+/// child process.
 ///
 /// # Panics
 ///

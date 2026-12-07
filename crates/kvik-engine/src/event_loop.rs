@@ -240,6 +240,16 @@ struct Timer {
     deadline: Instant,
 }
 
+/// The clock of the timers, which the host sets with [`Engine::set_clock`].
+#[derive(Clone, Copy)]
+struct Clock(fn() -> Instant);
+
+impl Default for Clock {
+    fn default() -> Self {
+        Self(Instant::now)
+    }
+}
+
 /// The timers: the table of the timers themselves, and their deadlines in order, by deadline and then by arming.
 #[derive(Default)]
 struct Timers {
@@ -247,9 +257,14 @@ struct Timers {
     queue: BTreeMap<(Instant, u64), u64>,
     next_id: u64,
     next_seq: u64,
+    clock: Clock,
 }
 
 impl Timers {
+    fn now(&self) -> Instant {
+        (self.clock.0)()
+    }
+
     fn insert(&mut self, callback: Persistent, delay: Duration, repeat: bool) -> u64 {
         self.next_id += 1;
         let id = self.next_id;
@@ -258,7 +273,7 @@ impl Timers {
             delay,
             repeat,
             seq: 0,
-            deadline: Instant::now(),
+            deadline: self.now(),
         };
         self.entries.insert(id, timer);
         self.arm(id);
@@ -267,13 +282,14 @@ impl Timers {
 
     /// Start the delay of the timer `id` now.
     fn arm(&mut self, id: u64) {
+        let now = self.now();
         let Some(timer) = self.entries.get_mut(&id) else {
             return;
         };
         self.queue.remove(&(timer.deadline, timer.seq));
         self.next_seq += 1;
         timer.seq = self.next_seq;
-        timer.deadline = Instant::now() + timer.delay;
+        timer.deadline = now + timer.delay;
         self.queue.insert((timer.deadline, timer.seq), id);
     }
 
@@ -458,7 +474,11 @@ fn callback(ctx: Ctx<'_>, f: impl FnOnce() -> Result<()>) {
 /// Run each timer that is due.
 fn run_timers(ctx: Ctx<'_>) {
     let state = state(ctx);
-    let due = state.timers.borrow_mut().take_due(Instant::now());
+    let due = {
+        let mut timers = state.timers.borrow_mut();
+        let now = timers.now();
+        timers.take_due(now)
+    };
     for id in due {
         let function = state
             .timers
@@ -548,6 +568,13 @@ impl Engine {
         F: for<'v> Fn(Ctx<'v>, &Value<'v>, &Value<'v>) -> Result<()> + 'static,
     {
         *state(self.ctx()).unhandled.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// Read the time of the timers from `clock`, such as the clock of the runtime of the host, which a test can pause.
+    /// The default is [`Instant::now`]. Set it before the first timer: a timer keeps the deadline of the clock that
+    /// armed it.
+    pub fn set_clock(&self, clock: fn() -> Instant) {
+        state(self.ctx()).timers.borrow_mut().clock = Clock(clock);
     }
 
     /// Call `waker` when a completion finds the inbox empty, and when the last referenced [`Hold`] drops or
