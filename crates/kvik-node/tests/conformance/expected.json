@@ -1572,5 +1572,13 @@
 {"name":"events addAbortListener","result":"[[\"aborted\"],\"function\"]"},
 {"name":"events addAbortListener bad #0 5","result":"threw \"TypeError[ERR_INVALID_ARG_TYPE]: The \\\"signal\\\" argument must be an instance of AbortSignal. Received type number (5)\""},
 {"name":"events addAbortListener bad #1 \"undefined\"","result":"threw \"TypeError[ERR_INVALID_ARG_TYPE]: The \\\"signal\\\" argument must be an instance of AbortSignal. Received undefined\""},
+{"name":"events on bad options #0 5","result":"threw \"TypeError[ERR_INVALID_ARG_TYPE]: The \\\"options\\\" argument must be of type object. Received type number (5)\""},
+{"name":"events on bad options #1 null","result":"threw \"TypeError[ERR_INVALID_ARG_TYPE]: The \\\"options\\\" argument must be of type object. Received null\""},
+{"name":"events on bad options #2 \"x\"","result":"threw \"TypeError[ERR_INVALID_ARG_TYPE]: The \\\"options\\\" argument must be of type object. Received type string ('x')\""},
+{"name":"events once bad options rejects","result":"true"},
+{"name":"events defaultMaxListeners export stays","result":"[10,4,4]"},
+{"name":"events listenerCount of a target","result":"2"},
+{"name":"events eventNames skips undefined","result":"[\"a\"]"},
+{"name":"events once wrapper this","result":"true"},
 {"name":"events subclass","result":"[true,\"Child\",[\"_events\",\"_eventsCount\",\"_maxListeners\",\"value\"],false]"}
 ]

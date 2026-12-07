@@ -7,7 +7,7 @@
  */
 
 import { coded, invalidArgType, show } from "kvik:internal/node/errors";
-import { validateNumber } from "kvik:internal/node/validators";
+import { validateNumber, validateObject } from "kvik:internal/node/validators";
 import { emitWarning } from "kvik:internal/node/warnings";
 import { AbortSignal as Signal, targetListeners } from "kvik:internal/web/events";
 import { inspect } from "kvik:internal/web/inspect";
@@ -31,7 +31,11 @@ interface Emitter extends Emitting {
 
 export const errorMonitor: typeof Declared.errorMonitor = Symbol("events.errorMonitor") as never;
 
-export let defaultMaxListeners = 10;
+/** The default of `EventEmitter.defaultMaxListeners`, as the namespace of Node gives it: it never changes. */
+export const defaultMaxListeners = 10;
+
+/** The maximum of listeners of one name of an emitter without its own. */
+let maxListeners = defaultMaxListeners;
 
 /** The lists of listeners that warned of too many listeners. A list that shrinks to one listener is a new list. */
 const warned = new WeakSet<Listener[]>();
@@ -91,7 +95,7 @@ function add(emitter: Emitter, name: Name, listener: unknown, prepend: boolean):
   if (prepend) list.unshift(listener);
   else list.push(listener);
   events[name] = list;
-  const max = emitter._maxListeners ?? defaultMaxListeners;
+  const max = emitter._maxListeners ?? maxListeners;
   if (max > 0 && list.length > max && !warned.has(list)) {
     warned.add(list);
     const label = typeof name === "symbol" ? name.toString() : name;
@@ -110,12 +114,12 @@ function add(emitter: Emitter, name: Name, listener: unknown, prepend: boolean):
 /** `listener` as a listener that runs once for `name` on `emitter`. */
 function onceWrapper(emitter: Emitter, name: Name, listener: Listener): OnceWrapper {
   let fired = false;
-  const wrapper = function (this: unknown, ...args: unknown[]) {
+  const wrapper = ((...args: unknown[]) => {
     if (fired) return undefined;
     fired = true;
     emitter.removeListener(name, wrapper);
-    return Reflect.apply(listener, this, args);
-  } as OnceWrapper;
+    return Reflect.apply(listener, emitter, args);
+  }) as OnceWrapper;
   wrapper.listener = listener;
   return wrapper;
 }
@@ -169,7 +173,7 @@ Object.assign(EventEmitter.prototype, {
   },
 
   getMaxListeners(this: Emitter): number {
-    return this._maxListeners ?? defaultMaxListeners;
+    return this._maxListeners ?? maxListeners;
   },
 
   emit(this: Emitter, name: Name, ...args: unknown[]): boolean {
@@ -255,7 +259,8 @@ Object.assign(EventEmitter.prototype, {
   },
 
   eventNames(this: Emitter): Name[] {
-    return this._eventsCount > 0 ? Reflect.ownKeys(this._events) : [];
+    if (this._eventsCount === 0) return [];
+    return Reflect.ownKeys(this._events).filter((name) => this._events[name] !== undefined);
   },
 });
 
@@ -293,6 +298,7 @@ export function once(
   let source: Emitter | EventTarget;
   try {
     source = checkEmitter(emitter);
+    validateObject(options, "options");
     checkSignal(options.signal);
   } catch (error) {
     return Promise.reject(error);
@@ -351,6 +357,7 @@ function onEach(
   options: { signal?: AbortSignal; close?: readonly Name[] } = {},
 ): AsyncIterableIterator<unknown[]> & AsyncDisposable {
   const source = checkEmitter(emitter);
+  validateObject(options, "options");
   const signal = options.signal;
   checkSignal(signal);
   if (signal?.aborted) throw abortError(signal);
@@ -434,13 +441,13 @@ export function getEventListeners(emitter: Emitting | EventTarget, name: Name): 
 
 export function getMaxListeners(emitter: Emitting | EventTarget): number {
   const source = checkEmitter(emitter);
-  if (isTarget(source)) return targetMaxima.get(source) ?? defaultMaxListeners;
+  if (isTarget(source)) return targetMaxima.get(source) ?? maxListeners;
   return source.getMaxListeners();
 }
 
-export function setMaxListeners(n = defaultMaxListeners, ...emitters: (Emitting | EventTarget)[]): void {
+export function setMaxListeners(n = maxListeners, ...emitters: (Emitting | EventTarget)[]): void {
   validateNumber(n, "setMaxListeners", 0);
-  if (emitters.length === 0) defaultMaxListeners = n;
+  if (emitters.length === 0) maxListeners = n;
   for (const emitter of emitters) {
     const source = checkEmitter(emitter);
     if (isTarget(source)) targetMaxima.set(source, n);
@@ -448,8 +455,10 @@ export function setMaxListeners(n = defaultMaxListeners, ...emitters: (Emitting 
   }
 }
 
-export function listenerCount(emitter: Emitting, name: Name): number {
-  return emitter.listenerCount(name);
+export function listenerCount(emitter: Emitting | EventTarget, name: Name): number {
+  const source = checkEmitter(emitter);
+  if (isTarget(source)) return targetListeners(source, name as string).length;
+  return source.listenerCount(name);
 }
 
 export function addAbortListener(signal: AbortSignal, listener: (event?: Event) => void): Disposable {
@@ -469,10 +478,10 @@ export function addAbortListener(signal: AbortSignal, listener: (event?: Event) 
 
 Object.defineProperty(EventEmitter, "defaultMaxListeners", {
   enumerable: true,
-  get: () => defaultMaxListeners,
+  get: () => maxListeners,
   set: (n: unknown) => {
     validateNumber(n, "defaultMaxListeners", 0);
-    defaultMaxListeners = n;
+    maxListeners = n;
   },
 });
 

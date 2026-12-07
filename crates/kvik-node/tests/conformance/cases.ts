@@ -1132,6 +1132,35 @@ cases.push(
     return [log, kept];
   }],
   ...over("events addAbortListener bad", [5, undefined], (value) => events.addAbortListener(value as AbortSignal, () => {})),
+  ...over("events on bad options", [5, null, "x"], (value) => events.on(new EventEmitter(), "x", value as object)),
+  ["events once bad options rejects", () => events.once(new EventEmitter(), "x", 5 as object).catch((error: Error & { code?: string }) => error.code) instanceof Promise],
+  ["events defaultMaxListeners export stays", () => {
+    const before = EventEmitter.defaultMaxListeners;
+    EventEmitter.defaultMaxListeners = 4;
+    const seen = [events.defaultMaxListeners, EventEmitter.defaultMaxListeners, new EventEmitter().getMaxListeners()];
+    EventEmitter.defaultMaxListeners = before;
+    return seen;
+  }],
+  ["events listenerCount of a target", () => {
+    const target = new EventTarget();
+    target.addEventListener("x", () => {});
+    target.addEventListener("x", { handleEvent() {} });
+    return events.listenerCount(target as unknown as EventEmitter, "x");
+  }],
+  ["events eventNames skips undefined", () => {
+    const emitter = new EventEmitter().on("a", () => {}).on("b", () => {});
+    (emitter._events as Record<string, unknown>).b = undefined;
+    return emitter.eventNames();
+  }],
+  ["events once wrapper this", () => {
+    const emitter = new EventEmitter();
+    let seen: unknown;
+    emitter.once("a", function (this: unknown) {
+      seen = this === emitter;
+    });
+    (emitter.rawListeners("a")[0] as () => void).call({});
+    return seen;
+  }],
   ["events subclass", () => {
     class Child extends EventEmitter {
       value = 1;

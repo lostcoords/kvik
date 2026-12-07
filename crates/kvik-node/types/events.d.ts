@@ -55,7 +55,7 @@ declare module "node:events" {
   /** Set the fields of an emitter that a constructor of a CommonJS package made. */
   export function init(this: EventEmitter): void;
 
-  /** The maximum of listeners of one name of a new emitter, at the time of the import. */
+  /** 10: the first maximum of listeners. `EventEmitter.defaultMaxListeners` changes, and this stays. */
   export const defaultMaxListeners: number;
 
   /** The name of the listeners that see each `"error"` event first, also when it has no other listener. */
@@ -90,8 +90,8 @@ declare module "node:events" {
   /** Set the maximum of listeners of each emitter or `EventTarget`, or the default of new emitters without one. */
   export function setMaxListeners(n?: number, ...emitters: (EventEmitter | EventTarget)[]): void;
 
-  /** How many listeners `name` has on `emitter`. */
-  export function listenerCount(emitter: EventEmitter, name: Name): number;
+  /** How many listeners `name` has on an emitter or an `EventTarget`. */
+  export function listenerCount(emitter: EventEmitter | EventTarget, name: Name): number;
 
   /**
    * Call `listener` once when `signal` aborts, or soon when it is aborted already, until the result is disposed.
