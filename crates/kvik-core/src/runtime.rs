@@ -1,7 +1,7 @@
 //! The JavaScript engine and the local task that turns its event loop.
 //!
 //! The engine keeps the queues of the loop of Node and runs one turn at a time without blocking. The drive task turns
-//! it, and between turns waits for the next timer, for the waker of the local futures of the natives, or for work of
+//! it, and between turns waits for the next timer, for the waker of the completions of the natives, or for work of
 //! the host. The host enters the engine only between turns, with [`Runtime::with`]: its call is one macrotask, and the
 //! checkpoint runs at its end. The runtime owns the engine: its drop frees the engine at once, and ends the task.
 
@@ -9,6 +9,7 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::Instant;
 
 use kvik_engine::{Ctx, Engine, Function, Object, Promise, Thrown, Turn, Value};
@@ -73,7 +74,7 @@ enum Phase {
 struct Core {
     engine: Engine,
     /// Wakes the drive task: a completion, a hold that ends, or work of the host.
-    wake: Rc<Notify>,
+    wake: Arc<Notify>,
     phase: watch::Sender<Phase>,
     /// The built-in modules, which the loader reads and an install adds to.
     modules: Rc<RefCell<Modules>>,
@@ -173,8 +174,8 @@ impl Runtime {
             }
             Ok(())
         });
-        let wake = Rc::new(Notify::new());
-        let waker = Rc::clone(&wake);
+        let wake = Arc::new(Notify::new());
+        let waker = Arc::clone(&wake);
         engine.set_waker(move || waker.notify_one());
 
         let ctx = engine.ctx();
@@ -370,7 +371,7 @@ async fn drive(core: Weak<Core>, stop: CancellationToken) {
         } else {
             Phase::Running
         });
-        let wake = Rc::clone(&strong.wake);
+        let wake = Arc::clone(&strong.wake);
         drop(strong);
         let deadline = match turn {
             Turn::Ready => {

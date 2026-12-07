@@ -1,9 +1,10 @@
 //! The native modules: Rust functions for the built-in modules. `kvik:internal/native` holds the general natives, and a
 //! host adds its own module with [`crate::Runtime::install`]. A native reads its state from the app data at each call.
 //!
-//! A native that waits for the system, such as a read of a file, gives a promise: [`spawn_promise`] runs a future on
-//! the local task set of the runtime, and settles the promise with its output as a macrotask of the event loop. The
-//! future holds no JavaScript value: `settle` turns its output into one on the engine thread. A future that drops
+//! A native that waits for the system gives a promise: [`spawn_promise`] runs a future on the local task set of the
+//! runtime, and [`spawn_blocking`] runs blocking work, such as a read of a file, on a blocking thread of tokio. Each
+//! settles the promise with its output as a macrotask of the event loop. The work holds no JavaScript value: `settle`
+//! turns its output into one on the engine thread. A future that drops
 //! before its output, because [`Operations::close`] aborted it or the runtime stopped, rejects its promise with
 //! `Interrupted`.
 
@@ -33,9 +34,9 @@ pub(crate) struct Stopping(pub(crate) CancellationToken);
 
 /// The completion of a native future. A drop before [`Settle::complete`] completes it with `None`, so the promise
 /// rejects.
-struct Settle<T: 'static>(Option<Completion<Option<T>>>);
+struct Settle<T: Send + 'static>(Option<Completion<Option<T>>>);
 
-impl<T: 'static> Settle<T> {
+impl<T: Send + 'static> Settle<T> {
     fn complete(mut self, output: T) {
         if let Some(completion) = self.0.take() {
             completion.complete(Some(output));
@@ -43,7 +44,7 @@ impl<T: 'static> Settle<T> {
     }
 }
 
-impl<T: 'static> Drop for Settle<T> {
+impl<T: Send + 'static> Drop for Settle<T> {
     fn drop(&mut self) {
         if let Some(completion) = self.0.take() {
             completion.complete(None);
@@ -66,7 +67,7 @@ impl<T: 'static> Drop for Settle<T> {
 pub fn spawn_promise<'js, T, F, S>(ctx: Ctx<'js>, future: F, settle: S) -> Result<Promise<'js>, Thrown>
 where
     F: Future<Output = T> + 'static,
-    T: 'static,
+    T: Send + 'static,
     S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
 {
     spawn(ctx, future, settle).map(|(promise, _task)| promise)
@@ -81,8 +82,8 @@ where
 pub fn spawn_result<'js, F, T, E>(ctx: Ctx<'js>, future: F) -> Result<Value<'js>, Thrown>
 where
     F: Future<Output = Result<T, E>> + 'static,
-    T: for<'v> IntoJs<'v> + 'static,
-    E: for<'v> IntoJs<'v> + 'static,
+    T: for<'v> IntoJs<'v> + Send + 'static,
+    E: for<'v> IntoJs<'v> + Send + 'static,
 {
     spawn(ctx, future, settle_result).map(|(promise, _task)| promise.into_value())
 }
@@ -99,11 +100,52 @@ where
     }
 }
 
+/// Run `work` on a blocking thread of tokio, and give the promise of its output: `settle` turns the output into the
+/// value of the promise, as [`spawn_promise`] says. The thread sends the output straight to the event loop. A panic of
+/// `work` rejects the promise with `Interrupted`.
+///
+/// # Errors
+///
+/// Returns [`Thrown`] when the engine is out of memory.
+///
+/// # Panics
+///
+/// Panics outside a tokio runtime.
+pub fn spawn_blocking<'js, T, W, S>(ctx: Ctx<'js>, work: W, settle: S) -> Result<Promise<'js>, Thrown>
+where
+    W: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+    S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
+{
+    let (promise, settle) = promise(ctx, settle)?;
+    tokio::task::spawn_blocking(move || settle.complete(work()));
+    Ok(promise)
+}
+
 /// Run `future` as [`spawn_promise`] says, and give its promise and the handle that aborts it.
 fn spawn<'js, T, F, S>(ctx: Ctx<'js>, future: F, settle: S) -> Result<(Promise<'js>, AbortHandle), Thrown>
 where
     F: Future<Output = T> + 'static,
-    T: 'static,
+    T: Send + 'static,
+    S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
+{
+    let (promise, settle) = promise(ctx, settle)?;
+    let stopping = ctx
+        .userdata::<Stopping>()
+        .map_or_else(CancellationToken::new, |stopping| stopping.0.clone());
+    let task = tokio::task::spawn_local(async move {
+        tokio::select! {
+            output = future => settle.complete(output),
+            () = stopping.cancelled() => {}
+        }
+    });
+    Ok((promise, task.abort_handle()))
+}
+
+/// A new promise, and the [`Settle`] that settles it with the value that `settle` makes of an output.
+fn promise<'js, T, S>(ctx: Ctx<'js>, settle: S) -> Result<(Promise<'js>, Settle<T>), Thrown>
+where
+    T: Send + 'static,
     S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
 {
     let (promise, resolve, reject) = Promise::new(ctx)?;
@@ -119,17 +161,7 @@ where
         };
         Function::from_js(&function)?.call(&[value]).map(drop)
     });
-    let settle = Settle(Some(completion));
-    let stopping = ctx
-        .userdata::<Stopping>()
-        .map_or_else(CancellationToken::new, |stopping| stopping.0.clone());
-    let task = tokio::task::spawn_local(async move {
-        tokio::select! {
-            output = future => settle.complete(output),
-            () = stopping.cancelled() => {}
-        }
-    });
-    Ok((promise, task.abort_handle()))
+    Ok((promise, Settle(Some(completion))))
 }
 
 /// The error of a native future that dropped before its output.
@@ -154,7 +186,7 @@ impl Operations {
     pub fn promise<'js, T, F, S>(&self, ctx: Ctx<'js>, future: F, settle: S) -> Result<Promise<'js>, Thrown>
     where
         F: Future<Output = T> + 'static,
-        T: 'static,
+        T: Send + 'static,
         S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
     {
         let (promise, task) = spawn(ctx, future, settle)?;
@@ -170,8 +202,8 @@ impl Operations {
     pub fn result<'js, F, T, E>(&self, ctx: Ctx<'js>, future: F) -> Result<Value<'js>, Thrown>
     where
         F: Future<Output = Result<T, E>> + 'static,
-        T: for<'v> IntoJs<'v> + 'static,
-        E: for<'v> IntoJs<'v> + 'static,
+        T: for<'v> IntoJs<'v> + Send + 'static,
+        E: for<'v> IntoJs<'v> + Send + 'static,
     {
         let (promise, task) = spawn(ctx, future, settle_result)?;
         self.track(task);

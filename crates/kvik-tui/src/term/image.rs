@@ -45,17 +45,12 @@ pub(super) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>)
             let bytes = args.get::<Uint8Array<'_>>(0)?.to_vec()?;
             let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             let display = held.image_display();
-            Ok(kvik_core::native::spawn_promise(
+            Ok(kvik_core::native::spawn_blocking(
                 ctx,
-                async move {
-                    tokio::task::spawn_blocking(move || {
-                        size(&bytes)
-                            .map(|(width, height)| (bytes, width, height))
-                            .map_err(|error| error.to_string())
-                    })
-                    .await
-                    .map_err(|error| error.to_string())
-                    .and_then(|result| result)
+                move || {
+                    size(&bytes)
+                        .map(|(width, height)| (bytes, width, height))
+                        .map_err(|error| error.to_string())
                 },
                 move |ctx, result| {
                     let (bytes, width, height) =

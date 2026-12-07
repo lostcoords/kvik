@@ -331,6 +331,17 @@ Median (range).
 The flat stat facts make `statSync` 27% faster than the baseline, and the async stats 15%. `jobs/then-chain` is 7%
 slower, with ranges that do not overlap; the jobs run inside QuickJS, so its cause is open.
 
+### Blocking work sent straight to the loop (KVIK-33, 2026-12-07)
+
+A `Completion` can be sent from any thread, so the blocking thread of an async file call completes its promise
+itself: no local task waits on the join of `spawn_blocking`. Against the binary of 3a857c72. Apple arm64, load
+average 4 to 5, release profile, Node 26.10.0, 7 runs, alternating. Median (range).
+
+| case | before ms | after ms | node ms | after / before |
+| --- | --- | --- | --- | --- |
+| fs-async/stat-sequential x50k | 663 (646–716) | 619 (615–630) | 505 (441–522) | 0.93× |
+| fs-async/stat-parallel 10x5000 | 541 (533–606) | 377 (356–422) | 168 (140–201) | 0.70× |
+
 ## kvik, Node, Bun, and Deno
 
 `mise run bench-runtimes` compares the four runtimes on the work of a CLI. It builds a release kvik, pins Node,

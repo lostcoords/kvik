@@ -12,7 +12,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
 
 use kvik_core::engine::{Ctx, Function, IntoJs, Object, Promise, Thrown, Value};
-use kvik_core::native::{reject, spawn_promise};
+use kvik_core::native::{reject, spawn_blocking};
 use kvik_core::os::SystemError;
 use rustix::fs::{AtFlags, Mode, OFlags, Stat, Timespec, Timestamps};
 use rustix::io::Errno;
@@ -23,25 +23,6 @@ type Done<T> = Result<T, SystemError>;
 /// Turn the result of `work` into a JavaScript value, or throw its system error.
 fn finish<'js, T: IntoJs<'js>>(ctx: Ctx<'js>, done: Done<T>) -> Result<Value<'js>, Thrown> {
     done.map_err(|error| reject(ctx, error))?.into_js(ctx)
-}
-
-/// Run `work` on a blocking thread, and give the promise of its value.
-fn blocking<'js, T: Send + 'static + for<'a> IntoJs<'a>>(
-    ctx: Ctx<'js>,
-    work: impl FnOnce() -> Done<T> + Send + 'static,
-) -> Result<Promise<'js>, Thrown> {
-    spawn_promise(
-        ctx,
-        async move {
-            tokio::task::spawn_blocking(work)
-                .await
-                .map_err(|error| format!("the file operation failed: {error}"))
-        },
-        |ctx, result| match result {
-            Ok(done) => finish(ctx, done),
-            Err(error) => Err(ctx.throw_error(&error)),
-        },
-    )
 }
 
 /// Add the sync function `$name` and the async function `$name` + `Async` for each operation: both run `$body` with
@@ -60,7 +41,7 @@ macro_rules! operations {
                 concat!($name, "Async"),
                 Function::new($ctx, concat!($name, "Async"), $length, |ctx, args| {
                     $(let $argument = args.get::<$type>($index)?;)*
-                    blocking(ctx, move || $body).and_then(|promise| promise.into_js(ctx))
+                    spawn_blocking(ctx, move || $body, |ctx, done| finish(ctx, done)).map(Promise::into_value)
                 })?,
             )?;
         )*

@@ -27,24 +27,21 @@ pub(crate) struct Connection {
     operations: Operations,
 }
 
-impl<'js> IntoJs<'js> for Connection {
+/// A socket that connected: the engine thread makes it a [`Connection`].
+struct Connected(UnixStream);
+
+impl<'js> IntoJs<'js> for Connected {
     fn into_js(self, ctx: Ctx<'js>) -> kvik_core::engine::Result<kvik_core::engine::Value<'js>> {
-        Instance::new(ctx, self).map(Instance::into_value)
+        let connection = Connection {
+            stream: Rc::new(self.0),
+            operations: Operations::default(),
+        };
+        Instance::new(ctx, connection).map(Instance::into_value)
     }
 }
 
 impl Class for Connection {
     const NAME: &'static str = "NetConnection";
-}
-
-impl Connection {
-    /// Make a connection for `stream`.
-    fn of(stream: UnixStream) -> Self {
-        Self {
-            stream: Rc::new(stream),
-            operations: Operations::default(),
-        }
-    }
 }
 
 /// A listener with the socket file that it created. `netUnlisten` or a free by QuickJS closes it and removes the file.
@@ -86,7 +83,7 @@ fn add_connections<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_
             spawn_result(ctx, async move {
                 UnixStream::connect(path)
                     .await
-                    .map(Connection::of)
+                    .map(Connected)
                     .map_err(|error| OsError::new(&error))
             })
         })?,
@@ -187,7 +184,7 @@ fn add_listeners<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_co
             };
             state.operations.result(ctx, async move {
                 let accepted = socket.accept().await.map_err(|error| OsError::new(&error))?;
-                Ok::<Connection, OsError>(Connection::of(accepted.0))
+                Ok::<Connected, OsError>(Connected(accepted.0))
             })
         })?,
     )?;

@@ -2,7 +2,8 @@
 //!
 //! The engine runs no thread and waits for nothing: it keeps the queues, and [`Engine::turn`] runs one iteration of
 //! the loop without blocking. The host sleeps between turns, until the deadline of [`Turn::Wait`] or until the waker
-//! of [`Engine::set_waker`] fires. Everything runs on the thread of the engine.
+//! of [`Engine::set_waker`] fires. Everything runs on the thread of the engine; only a [`Completion`] and the waker cross
+//! threads, so a blocking thread sends its result straight to the loop.
 //!
 //! - A **macrotask** is a callback that the loop calls: a timer, a completion, an immediate. After each one, a
 //!   **checkpoint** runs: while a tick was requested or a job waits, call the tick hook, then run every job of the
@@ -20,10 +21,13 @@
 //! An exception that no JavaScript catches goes to the hook of [`Engine::set_uncaught`], and the host decides: Node
 //! prints it and exits.
 
+use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::fmt;
+use std::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::convert::{FromJs, IntoJs};
@@ -41,11 +45,14 @@ type UncaughtFn = dyn for<'v> Fn(Ctx<'v>, Value<'v>);
 /// The hook of a promise that is rejected with no handler, with the promise and the reason.
 type UnhandledFn = dyn for<'v> Fn(Ctx<'v>, &Value<'v>, &Value<'v>) -> Result<()>;
 
-/// A callback of a completion.
-type Task = Box<dyn for<'v> FnOnce(Ctx<'v>) -> Result<()>>;
+/// The closure of a completion, which waits for its value on the thread of the engine.
+type Finish = Box<dyn for<'v> FnOnce(Ctx<'v>, Box<dyn Any + Send>) -> Result<()>>;
 
-/// The closure of a completion, which waits for its value.
-type Finish<T> = Box<dyn for<'v> FnOnce(Ctx<'v>, T) -> Result<()>>;
+/// The end of a completion that the inbox keeps: its id, and its value, or `None` when it dropped.
+type End = (u64, Option<Box<dyn Any + Send>>);
+
+/// The host's wake, which any thread calls.
+type Waker = Arc<dyn Fn() + Send + Sync>;
 
 /// What a [`Engine::turn`] leaves to the host.
 #[must_use]
@@ -60,49 +67,61 @@ pub enum Turn {
     Wait(Option<Instant>),
 }
 
-/// What the holds and the completions share with the loop: they live outside the borrow of the engine, in the local
-/// futures of the host.
+/// What the completions send from any thread: the value of each completion, or `None` for one that dropped, by its id.
 #[derive(Default)]
-struct Queue {
-    /// The completions that ran their work, in order.
-    tasks: RefCell<VecDeque<Task>>,
-    /// How many holds are referenced.
-    holds: Cell<usize>,
-    waker: RefCell<Option<Rc<dyn Fn()>>>,
-    /// The engine is gone: a completion runs nothing.
-    closed: Cell<bool>,
+struct Inbox {
+    done: Mutex<VecDeque<End>>,
+    waker: Mutex<Option<Waker>>,
 }
 
-impl Queue {
+impl Inbox {
     fn wake(&self) {
-        let waker = self.waker.borrow().clone();
+        let waker = self.waker.lock().unwrap_or_else(PoisonError::into_inner).clone();
         if let Some(waker) = waker {
             waker();
         }
     }
 
-    /// Queue `task`, and wake the host when the queue was empty: a host that wakes runs all of it. A task of a gone
-    /// engine drops.
-    fn push(&self, task: Task) {
-        if self.closed.get() {
-            drop(task);
-            return;
-        }
+    /// Send the end of the completion `id`, and wake the host when the inbox was empty: a host that wakes takes all of
+    /// it. The end of a gone engine drops with the inbox.
+    fn send(&self, id: u64, value: Option<Box<dyn Any + Send>>) {
         let first = {
-            let mut tasks = self.tasks.borrow_mut();
-            tasks.push_back(task);
-            tasks.len() == 1
+            let mut done = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+            done.push_back((id, value));
+            done.len() == 1
         };
         if first {
             self.wake();
         }
     }
 
+    fn take(&self) -> VecDeque<End> {
+        std::mem::take(&mut *self.done.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.done.lock().unwrap_or_else(PoisonError::into_inner).is_empty()
+    }
+}
+
+/// What the holds and the completions share with the loop: the holds live outside the borrow of the engine, in the
+/// futures of the host, and the completions wait in `pending` on the thread of the engine.
+#[derive(Default)]
+struct Queue {
+    inbox: Arc<Inbox>,
+    /// The closures of the completions that wait, by id, each with the hold that keeps the loop alive for it.
+    pending: RefCell<HashMap<u64, (Finish, Hold)>>,
+    next_id: Cell<u64>,
+    /// How many holds are referenced.
+    holds: Cell<usize>,
+}
+
+impl Queue {
     /// Count one less referenced hold, and wake the host after the last one: the loop can end.
     fn release(&self) {
         self.holds.set(self.holds.get() - 1);
         if self.holds.get() == 0 {
-            self.wake();
+            self.inbox.wake();
         }
     }
 }
@@ -148,23 +167,29 @@ impl fmt::Debug for Hold {
     }
 }
 
-/// The way back of a local future: a closure waits for a value of type `T`, and the loop stays alive until the value
-/// comes. [`Ctx::completion`] makes it. A completion that drops without [`complete`](Self::complete) cancels the
-/// closure.
+/// The way back of work that runs outside the engine, on any thread: a closure waits on the thread of the engine for a
+/// value of type `T`, and the loop stays alive until the value comes. [`Ctx::completion`] makes it. A completion that
+/// drops without [`complete`](Self::complete) cancels the closure.
 #[must_use = "a completion that drops cancels its closure"]
 pub struct Completion<T> {
-    armed: Option<(Finish<T>, Hold)>,
+    id: u64,
+    inbox: Option<Arc<Inbox>>,
+    value: PhantomData<fn(T)>,
 }
 
-impl<T: 'static> Completion<T> {
+impl<T: Send + 'static> Completion<T> {
     /// Give `value` to the closure, which runs in the next turn as a macrotask. Nothing runs when the engine is gone.
     pub fn complete(mut self, value: T) {
-        if let Some((finish, hold)) = self.armed.take() {
-            let queue = Rc::clone(&hold.queue);
-            queue.push(Box::new(move |ctx| {
-                let _hold = hold;
-                finish(ctx, value)
-            }));
+        if let Some(inbox) = self.inbox.take() {
+            inbox.send(self.id, Some(Box::new(value)));
+        }
+    }
+}
+
+impl<T> Drop for Completion<T> {
+    fn drop(&mut self) {
+        if let Some(inbox) = self.inbox.take() {
+            inbox.send(self.id, None);
         }
     }
 }
@@ -172,8 +197,9 @@ impl<T: 'static> Completion<T> {
 impl<T> fmt::Debug for Completion<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Completion")
-            .field("pending", &self.armed.is_some())
-            .finish()
+            .field("id", &self.id)
+            .field("pending", &self.inbox.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -330,10 +356,15 @@ impl EventLoop {
     /// Drop everything that the loop keeps, while the runtime is alive: a persistent freed after the runtime frees
     /// nothing. Each queue leaves its borrow before its entries drop, because a finalizer can run.
     pub(crate) fn clear(&self) {
-        self.queue.closed.set(true);
         let kept = (
-            self.queue.tasks.take(),
-            self.queue.waker.take(),
+            self.queue.inbox.take(),
+            self.queue.pending.take(),
+            self.queue
+                .inbox
+                .waker
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take(),
             self.timers.take(),
             self.immediates.take(),
             self.rejections.take(),
@@ -344,7 +375,7 @@ impl EventLoop {
 
     /// What the host does after a turn.
     fn status(&self) -> Turn {
-        if !self.queue.tasks.borrow().is_empty() || !self.immediates.borrow().queue.is_empty() {
+        if !self.queue.inbox.is_empty() || !self.immediates.borrow().queue.is_empty() {
             return Turn::Ready;
         }
         let timers = self.timers.borrow();
@@ -447,11 +478,20 @@ fn run_timers(ctx: Ctx<'_>) {
     }
 }
 
-/// Run each completion that waits.
-fn run_tasks(ctx: Ctx<'_>) {
-    let tasks = state(ctx).queue.tasks.take();
-    for task in tasks {
-        callback(ctx, || task(ctx));
+/// Run the closure of each completion that came, and drop the closure of each one that dropped.
+fn run_completions(ctx: Ctx<'_>) {
+    let queue = &state(ctx).queue;
+    for (id, value) in queue.inbox.take() {
+        let entry = queue.pending.borrow_mut().remove(&id);
+        let Some((finish, hold)) = entry else {
+            continue;
+        };
+        if let Some(value) = value {
+            callback(ctx, || finish(ctx, value));
+        } else {
+            drop(finish);
+        }
+        drop(hold);
     }
 }
 
@@ -486,7 +526,7 @@ impl Engine {
     pub fn turn(&self) -> Turn {
         let ctx = self.ctx();
         run_timers(ctx);
-        run_tasks(ctx);
+        run_completions(ctx);
         run_immediates(ctx);
         state(ctx).status()
     }
@@ -510,11 +550,17 @@ impl Engine {
         *state(self.ctx()).unhandled.borrow_mut() = Some(Rc::new(f));
     }
 
-    /// Call `waker` when a completion finds the queue empty, and when the last referenced [`Hold`] drops or
-    /// unreferences: the host makes its wait end, and turns the loop. A wake that comes while the host is not
+    /// Call `waker` when a completion finds the inbox empty, and when the last referenced [`Hold`] drops or
+    /// unreferences: the host makes its wait end, and turns the loop. A completion calls it from its own thread. A wake that comes while the host is not
     /// waiting must not be lost, as with a permit of `tokio::sync::Notify`. A later call replaces `waker`.
-    pub fn set_waker(&self, waker: impl Fn() + 'static) {
-        *state(self.ctx()).queue.waker.borrow_mut() = Some(Rc::new(waker));
+    pub fn set_waker(&self, waker: impl Fn() + Send + Sync + 'static) {
+        let mut slot = state(self.ctx())
+            .queue
+            .inbox
+            .waker
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *slot = Some(Arc::new(waker));
     }
 }
 
@@ -527,15 +573,25 @@ impl<'js> Ctx<'js> {
         Hold { queue, refed: true }
     }
 
-    /// A [`Completion`] for a local future: when the future calls [`Completion::complete`] with a `T`, `finish` runs
-    /// with it as a macrotask. `finish` keeps the resolvers of a promise in [`Persistent`]s. The loop stays alive
-    /// until the completion completes or drops.
-    pub fn completion<T: 'static>(
+    /// A [`Completion`] for work outside the engine, such as a future or a blocking thread: when the work calls
+    /// [`Completion::complete`] with a `T`, `finish` runs with it as a macrotask. `finish` keeps the resolvers of a
+    /// promise in [`Persistent`]s. The loop stays alive until the completion completes or drops.
+    pub fn completion<T: Send + 'static>(
         self,
         finish: impl for<'v> FnOnce(Ctx<'v>, T) -> Result<()> + 'static,
     ) -> Completion<T> {
+        let queue = &state(self).queue;
+        let id = queue.next_id.get() + 1;
+        queue.next_id.set(id);
+        let finish: Finish = Box::new(move |ctx, value| match value.downcast::<T>() {
+            Ok(value) => finish(ctx, *value),
+            Err(_) => unreachable!("a completion sends the value of its type"),
+        });
+        queue.pending.borrow_mut().insert(id, (finish, self.hold()));
         Completion {
-            armed: Some((Box::new(finish), self.hold())),
+            id,
+            inbox: Some(Arc::clone(&queue.inbox)),
+            value: PhantomData,
         }
     }
 

@@ -9,9 +9,11 @@
     reason = "a test and its helpers fail by panicking"
 )]
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -121,7 +123,7 @@ fn describe(value: &Value<'_>) -> String {
 struct Rig {
     engine: Engine,
     /// How many times the loop woke the host.
-    wakes: Rc<Cell<usize>>,
+    wakes: Arc<AtomicUsize>,
     /// What the scripts emitted, and what the hooks reported, in order.
     events: Rc<RefCell<Vec<String>>>,
     reads: Reads,
@@ -130,11 +132,13 @@ struct Rig {
 impl Rig {
     fn new() -> Self {
         let engine = Engine::new(STACK);
-        let wakes = Rc::new(Cell::new(0));
+        let wakes = Arc::new(AtomicUsize::new(0));
         let events = Rc::new(RefCell::new(Vec::new()));
         let reads: Reads = Rc::new(RefCell::new(Vec::new()));
-        let counted = Rc::clone(&wakes);
-        engine.set_waker(move || counted.set(counted.get() + 1));
+        let counted = Arc::clone(&wakes);
+        engine.set_waker(move || {
+            counted.fetch_add(1, Ordering::Relaxed);
+        });
         let seen = Rc::clone(&events);
         engine.set_uncaught(move |_ctx, error| {
             seen.borrow_mut().push(format!("uncaught:{}", describe(&error)));
@@ -538,12 +542,16 @@ fn a_hold_keeps_the_loop_alive_until_it_drops_or_unreferences_and_a_release_wake
     let mut hold = rig.engine.ctx().hold();
     assert_eq!(rig.engine.turn(), Turn::Wait(None));
     hold.unreference();
-    assert_eq!(rig.wakes.get(), 1, "the last referenced hold released");
+    assert_eq!(
+        rig.wakes.load(Ordering::Relaxed),
+        1,
+        "the last referenced hold released"
+    );
     assert_eq!(rig.engine.turn(), Turn::Done);
     hold.reference();
     assert_eq!(rig.engine.turn(), Turn::Wait(None));
     drop(hold);
-    assert_eq!(rig.wakes.get(), 2, "a hold that drops wakes the host");
+    assert_eq!(rig.wakes.load(Ordering::Relaxed), 2, "a hold that drops wakes the host");
     assert_eq!(rig.engine.turn(), Turn::Done);
 }
 
@@ -567,7 +575,7 @@ fn a_completion_runs_its_closure_as_a_macrotask_and_one_that_drops_cancels_it() 
         "the completion keeps the loop alive"
     );
     completion.complete(7);
-    assert_eq!(rig.wakes.get(), 1, "a completion wakes the host");
+    assert_eq!(rig.wakes.load(Ordering::Relaxed), 1, "a completion wakes the host");
     rig.drive();
     assert_eq!(rig.events(), ["completed:7"]);
 
@@ -582,6 +590,56 @@ fn a_completion_runs_its_closure_as_a_macrotask_and_one_that_drops_cancels_it() 
     drop(abandoned);
     rig.drive();
     assert_eq!(rig.events(), ["completed:7"]);
+}
+
+#[test]
+fn completions_from_another_thread_run_in_the_order_they_came_and_one_that_drops_keeps_nothing_alive() {
+    let rig = Rig::new();
+    let ctx = rig.engine.ctx();
+    let completion = |number: u32| {
+        let events = Rc::clone(&rig.events);
+        ctx.completion(move |_ctx, sent: u32| {
+            events.borrow_mut().push(format!("{number}:{sent}"));
+            Ok(())
+        })
+    };
+    let (first, dropped, last) = (completion(0), completion(1), completion(2));
+    thread::spawn(move || {
+        last.complete(30);
+        drop(dropped);
+        first.complete(10);
+    })
+    .join()
+    .unwrap();
+
+    assert_eq!(rig.wakes.load(Ordering::Relaxed), 1, "the first end wakes the host");
+    assert_eq!(
+        rig.engine.turn(),
+        Turn::Done,
+        "a dropped completion keeps nothing alive"
+    );
+    assert_eq!(rig.events(), ["2:30", "0:10"]);
+
+    let again = completion(3);
+    let wakes = rig.wakes.load(Ordering::Relaxed);
+    thread::spawn(move || again.complete(40)).join().unwrap();
+    assert_eq!(
+        rig.wakes.load(Ordering::Relaxed),
+        wakes + 1,
+        "an end after a drained inbox wakes the host again"
+    );
+}
+
+#[test]
+fn a_completion_that_outlives_its_engine_completes_into_nothing() {
+    let rig = Rig::new();
+    let kept = Persistent::save(&Object::new(rig.engine.ctx()).unwrap().into_value());
+    let completion = rig.engine.ctx().completion(move |_ctx, (): ()| {
+        let _kept = &kept;
+        Ok(())
+    });
+    drop(rig);
+    thread::spawn(move || completion.complete(())).join().unwrap();
 }
 
 #[test]

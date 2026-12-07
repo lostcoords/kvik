@@ -3,7 +3,6 @@
 //! [`Display`] of the runtime and throw without one.
 
 use std::cell::{Cell, RefCell};
-use std::io;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -201,23 +200,16 @@ fn add_open<'js>(ctx: Ctx<'js>, object: &Object<'js>, frames: &Rc<Frames>) -> kv
                 return Err(ctx.throw_error("the terminal is open already"));
             }
             let frames = Rc::clone(&held);
-            Ok(kvik_core::native::spawn_promise(
-                ctx,
-                async move {
-                    tokio::task::spawn_blocking(crate::auto::open_device)
-                        .await
-                        .map_err(io::Error::other)
-                        .flatten()
-                },
-                move |ctx, result| {
+            Ok(
+                kvik_core::native::spawn_blocking(ctx, crate::auto::open_device, move |ctx, result| {
                     frames.opening.set(false);
                     let opened =
                         result.map_err(|error| ctx.throw_error(&format!("the terminal did not open: {error}")))?;
                     crate::auto::start(ctx, &frames, opened);
                     Ok(ctx.undefined())
-                },
-            )?
-            .into_value())
+                })?
+                .into_value(),
+            )
         })?,
     )
 }
