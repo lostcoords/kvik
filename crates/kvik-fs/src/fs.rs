@@ -56,7 +56,7 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
         ("fstat", 1) => |0 => fd: RawFd| {
             on_fd(fd, "fstat", |fd| rustix::fs::fstat(fd)).map(|stat| facts(&stat))
         };
-        ("readFile", 2) => |0 => path: String, 1 => flags: i32| read_file(&path, flags);
+        ("readFile", 3) => |0 => path: String, 1 => flags: i32, 2 => named: bool| read_file(&path, flags, named);
         ("readFd", 3) => |0 => fd: RawFd, 1 => length: Option<usize>, 2 => position: Option<u64>| read_fd(fd, length, position);
         ("writeFile", 5) => |0 => path: String, 1 => data: Vec<u8>, 2 => flags: i32, 3 => mode: u32, 4 => flush: bool| {
             write_file(&path, &data, flags, mode, flush)
@@ -98,15 +98,24 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
         ("mkdtemp", 1) => |0 => prefix: String| make_temporary_dir(&prefix);
     }
     object.set("constants", Function::new(ctx, "constants", 0, constants)?)?;
+    object.set(
+        "exists",
+        Function::new(ctx, "exists", 1, |ctx, args| {
+            let path = args.get::<String>(0)?;
+            rustix::fs::access(path.as_str(), rustix::fs::Access::EXISTS)
+                .is_ok()
+                .into_js(ctx)
+        })?,
+    )?;
     Ok(())
 }
 
-/// The record of `error` from `syscall` on `path`.
+/// The error of `error` from `syscall` on `path`.
 fn failure(error: &io::Error, syscall: &'static str, path: &str) -> SystemError {
     SystemError::new(error, syscall).path(path)
 }
 
-/// The record of `errno` from `syscall` on `path`.
+/// The error of `errno` from `syscall` on `path`.
 fn path_failure(errno: Errno, syscall: &'static str, path: &str) -> SystemError {
     SystemError::from_errno(errno, syscall).path(path)
 }
@@ -133,7 +142,7 @@ fn borrow(fd: RawFd) -> rustix::io::Result<BorrowedFd<'static>> {
     Ok(unsafe { BorrowedFd::borrow_raw(fd) })
 }
 
-/// Run `call` on `fd`. A failure is a record of `syscall` without a path.
+/// Run `call` on `fd`. A failure is an error of `syscall` without a path.
 fn on_fd<T>(fd: RawFd, syscall: &'static str, call: impl FnOnce(BorrowedFd<'_>) -> rustix::io::Result<T>) -> Done<T> {
     borrow(fd)
         .and_then(call)
@@ -220,11 +229,14 @@ fn close(fd: RawFd) -> Done<()> {
     Ok(())
 }
 
-/// `readFile(path, flags)`: the bytes of the file at `path`, from its position to its end.
-fn read_file(path: &str, flags: i32) -> Done<Vec<u8>> {
+/// `readFile(path, flags, named)`: the bytes of the file at `path`, from its position to its end. A failed read names
+/// the path when `named` is set, as the async `readFile` of Node does.
+fn read_file(path: &str, flags: i32, named: bool) -> Done<Vec<u8>> {
     let mut bytes = Vec::new();
-    io::Read::read_to_end(&mut &open_file(path, flags, 0o666)?, &mut bytes)
-        .map_err(|error| SystemError::new(&error, "read"))?;
+    io::Read::read_to_end(&mut &open_file(path, flags, 0o666)?, &mut bytes).map_err(|error| {
+        let failure = SystemError::new(&error, "read");
+        if named { failure.path(path) } else { failure }
+    })?;
     Ok(bytes)
 }
 

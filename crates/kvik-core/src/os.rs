@@ -1,6 +1,6 @@
-//! The errors of the operating system. A module of Node throws a [`SystemError`]: the POSIX name, the error number,
-//! the system call, and the paths, as Node gives them. `kvik:net` and `kvik:process` reject with an [`OsError`], the
-//! class of Deno. `kvik:internal/errors` turns each record into its error.
+//! The errors of the operating system. A module of Node throws a [`SystemError`]: the `Error` of Node with the POSIX
+//! name, the error number, the system call, and the paths. `kvik:net` and `kvik:process` reject with an [`OsError`],
+//! a record that `kvik:internal/errors` turns into the class of Deno.
 
 use std::io;
 
@@ -39,9 +39,9 @@ impl<'js> IntoJs<'js> for OsError {
     }
 }
 
-/// The record of an error of the operating system that a module of Node throws. `kvik:internal/errors` makes the
-/// error of Node from it: `ENOENT: no such file or directory, open 'a.txt'`, with `errno`, `code`, `syscall`, `path`,
-/// and `dest`.
+/// An error of the operating system that a module of Node throws: the `Error` of Node with the message
+/// `ENOENT: no such file or directory, open 'a.txt'`, and `errno`, `code`, `syscall`, `path`, and `dest`, in the order
+/// of Node.
 #[derive(Debug)]
 pub struct SystemError {
     /// The POSIX name of the error, such as `ENOENT`.
@@ -60,19 +60,25 @@ pub struct SystemError {
 
 impl<'js> IntoJs<'js> for SystemError {
     fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
-        let record = Object::new(ctx)?;
-        record.set("code", self.code)?;
-        record.set("errno", self.errno)?;
-        record.set("description", self.description)?;
-        record.set("syscall", self.syscall)?;
-        record.set("path", self.path)?;
-        record.set("dest", self.dest)?;
-        Ok(record.into_value())
+        let path = self.path.as_ref().map_or_default(|path| format!(" '{path}'"));
+        let dest = self.dest.as_ref().map_or_default(|dest| format!(" -> '{dest}'"));
+        let message = format!("{}: {}, {}{path}{dest}", self.code, self.description, self.syscall);
+        let error = ctx.new_error(&message)?;
+        error.set("errno", self.errno)?;
+        error.set("code", self.code)?;
+        error.set("syscall", self.syscall)?;
+        if let Some(path) = self.path {
+            error.set("path", path)?;
+        }
+        if let Some(dest) = self.dest {
+            error.set("dest", dest)?;
+        }
+        Ok(error.into_value())
     }
 }
 
 impl SystemError {
-    /// The record of `error` from the system call `syscall`, without paths. An error without a number takes the code of
+    /// The error of `error` from the system call `syscall`, without paths. An error without a number takes the code of
     /// its kind.
     pub fn new(error: &io::Error, syscall: &'static str) -> Self {
         if let Some(errno) = Errno::from_io_error(error) {
@@ -83,7 +89,7 @@ impl SystemError {
         Self::from_row(errno.raw_os_error(), name, text, syscall)
     }
 
-    /// The record of `errno` from the system call `syscall`, without paths. A number that libuv does not know is
+    /// The error of `errno` from the system call `syscall`, without paths. A number that libuv does not know is
     /// `UNKNOWN`.
     pub fn from_errno(errno: Errno, syscall: &'static str) -> Self {
         let (name, text) = ERRORS
@@ -104,14 +110,14 @@ impl SystemError {
         }
     }
 
-    /// The record with `path` as the path of the call.
+    /// The error with `path` as the path of the call.
     #[must_use]
     pub fn path(mut self, path: impl Into<String>) -> Self {
         self.path = Some(path.into());
         self
     }
 
-    /// The record with `dest` as the second path of the call.
+    /// The error with `dest` as the second path of the call.
     #[must_use]
     pub fn dest(mut self, dest: impl Into<String>) -> Self {
         self.dest = Some(dest.into());

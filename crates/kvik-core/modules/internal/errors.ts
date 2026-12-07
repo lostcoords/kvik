@@ -28,16 +28,14 @@ export function osError(failure: unknown): unknown {
   return error;
 }
 
-/** The record of an error of the operating system that a native of a module of Node throws (`kvik_core::os::SystemError`). */
-export interface SystemErrorRecord {
+/** The failure of the system that a wrapper error of Node names. */
+export interface WrappedFailure {
   readonly code: string;
+  /** The negative error number, as libuv gives it. */
   readonly errno: number;
   readonly description: string;
   readonly syscall: string;
-  readonly path?: string;
-  readonly dest?: string;
-  /** The error of Node that wraps the failure, such as `ERR_FS_EISDIR`. */
-  readonly wrapper?: { readonly code: string; readonly text: string };
+  readonly path: string;
 }
 
 /** An error of the operating system, as Node gives it. */
@@ -51,83 +49,53 @@ export interface ErrnoError extends Error {
   info?: { message: string; path?: string; syscall: string; errno: number; code: string };
 }
 
-/** The wrapper of an `EISDIR` of `rm`, as Node gives it. */
-const RM_DIRECTORY = { code: "ERR_FS_EISDIR", text: "Path is a directory" };
-
 /** The class of an error of Node that wraps a failure of the system. */
 class SystemError extends Error {}
 Object.defineProperty(SystemError.prototype, "name", { value: "SystemError", writable: true, configurable: true });
 
 /**
- * The error of Node for what a native of a module of Node threw: an error stays, and a record becomes an `Error` with
- * the message `ENOENT: no such file or directory, open 'a.txt'` and the fields `errno`, `code`, `syscall`, `path`, and
- * `dest`, in the order of Node. A record with a `wrapper`, and an `EISDIR` of `rm`, becomes the `SystemError` of Node with that code, its `info`,
- * and the message `Path is a directory: rm returned EISDIR (is a directory) a`, with the positive `errno`.
+ * The error of Node that wraps `failure`, such as `ERR_FS_EISDIR`: a `SystemError` with the code `code`, the `info` of
+ * the failure, and the message `Path is a directory: rm returned EISDIR (is a directory) a`, with the positive `errno`.
  *
- * @param failure The throw of a native.
- * @returns The value that the script gets.
+ * @param code The code of the error, such as `ERR_FS_EISDIR`.
+ * @param text The start of the message, such as `Path is a directory`.
+ * @param failure The failure of the system.
+ * @returns The error.
  */
-export function systemError(failure: unknown): unknown {
-  if (failure instanceof Error) return failure;
-  const record = failure as SystemErrorRecord;
-  let error: ErrnoError;
-  const wrapper = record.wrapper ?? (record.syscall === "rm" && record.code === "EISDIR" ? RM_DIRECTORY : undefined);
-  if (wrapper === undefined) {
-    let message = `${record.code}: ${record.description}, ${record.syscall}`;
-    if (record.path !== undefined) message += ` '${record.path}'`;
-    if (record.dest !== undefined) message += ` -> '${record.dest}'`;
-    error = new Error(message) as ErrnoError;
-    error.errno = record.errno;
-    error.code = record.code;
-  } else {
-    const description = wrapper === RM_DIRECTORY ? "is a directory" : record.description;
-    error = new SystemError(
-      `${wrapper.text}: ${record.syscall} returned ${record.code} (${description}) ${record.path}`,
-    ) as ErrnoError;
-    error.code = wrapper.code;
-    error.info = {
-      message: description,
-      path: record.path,
-      syscall: record.syscall,
-      errno: -record.errno,
-      code: record.code,
-    };
-    error.errno = -record.errno;
-  }
-  error.syscall = record.syscall;
-  if (record.path !== undefined) error.path = record.path;
-  if (record.dest !== undefined) error.dest = record.dest;
+export function wrappedError(code: string, text: string, failure: WrappedFailure): ErrnoError {
+  const error = new SystemError(
+    `${text}: ${failure.syscall} returned ${failure.code} (${failure.description}) ${failure.path}`,
+  ) as ErrnoError;
+  error.code = code;
+  error.info = {
+    message: failure.description,
+    path: failure.path,
+    syscall: failure.syscall,
+    errno: -failure.errno,
+    code: failure.code,
+  };
+  error.errno = -failure.errno;
+  error.syscall = failure.syscall;
+  error.path = failure.path;
   (Error as unknown as { captureStackTrace: (error: Error, hide: unknown) => void }).captureStackTrace(
     error,
-    systemError,
+    wrappedError,
   );
   return error;
 }
 
 /**
- * Run `call`, a call of a native of a module of Node, and throw the error of Node for its throw.
+ * What `rm` threw: an `EISDIR` becomes the `ERR_FS_EISDIR` of Node, and any other error stays.
  *
- * @param call The call.
- * @returns The value of the call.
+ * @param failure The throw of `rm`.
+ * @returns The error.
  */
-export function system<T>(call: () => T): T {
-  try {
-    return call();
-  } catch (failure) {
-    throw systemError(failure);
-  }
-}
-
-/**
- * Await `promise`, the promise of a native of a module of Node, and reject with the error of Node for its rejection.
- *
- * @param promise The promise.
- * @returns The value of the promise.
- */
-export async function systemAsync<T>(promise: Promise<T>): Promise<T> {
-  try {
-    return await promise;
-  } catch (failure) {
-    throw systemError(failure);
-  }
+export function rmError(failure: unknown): unknown {
+  const error = failure as ErrnoError;
+  if (error.code !== "EISDIR" || error.syscall !== "rm" || error.path === undefined) return failure;
+  return wrappedError("ERR_FS_EISDIR", "Path is a directory", {
+    ...error,
+    description: "is a directory",
+    path: error.path,
+  });
 }

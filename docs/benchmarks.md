@@ -359,6 +359,21 @@ A burst of 40x5000 stats runs on 6 threads in place of 114, with 0.4 s of system
 thread is now busy for the whole burst, almost all of it in the promise jobs of QuickJS. `stat-sequential` waits on
 the two hand-offs between threads of each call, as Node does.
 
+### Node errors made by the natives (2026-12-07)
+
+The natives of `node:fs` throw and reject with the `Error` of Node itself, so a call of `node:fs/promises` runs no
+JavaScript layer that turns a record into an error: no `systemAsync` and no async wrapper. `existsSync` asks a native
+that gives a boolean, in place of catching the error of `access`. Against the binary of 176c2a3c. Apple arm64, load
+average 5 to 6, release profile, Node 26.10.0, 9 runs, alternating. Median (range).
+
+| case | before ms | after ms | node ms | after / before |
+| --- | --- | --- | --- | --- |
+| fs-async/stat-sequential x50k | 704 (699–718) | 610 (564–645) | 507 (425–516) | 0.87× |
+| fs-async/stat-parallel 10x5000 | 208 (205–222) | 147 (145–159) | 164 (141–169) | 0.71× |
+| fs-sync/statSync x200k | 399 (392–412) | 403 (393–416) | 200 (195–212) | 1.01× |
+| fs-sync/existsSync-missing x200k | 279 (273–292) | 102 (100–105) | 93 (92–106) | 0.37× |
+| fs-sync/readFileSync-utf8 x50k | 710 (695–781) | 698 (685–739) | 531 (525–557) | 0.98× |
+
 ## kvik, Node, Bun, and Deno
 
 `mise run bench-runtimes` compares the four runtimes on the work of a CLI. It builds a release kvik, pins Node,

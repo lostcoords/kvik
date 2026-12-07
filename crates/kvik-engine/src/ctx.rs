@@ -200,14 +200,26 @@ impl<'js> Ctx<'js> {
         self.throw_new("Error", message)
     }
 
-    /// Throw `new <class>(message)`, with the global error class `class`. The constructor keeps the whole message,
-    /// where the `JS_Throw*Error` functions of QuickJS cut it at 255 bytes.
-    fn throw_new(self, class: &str, message: &str) -> Thrown {
-        let made = self
-            .globals()
+    /// A new `Error` with `message`, which holds the stack of the call.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Thrown`] when the engine is out of memory.
+    pub fn new_error(self, message: &str) -> Result<Object<'js>> {
+        self.construct_error("Error", message).map(Object::from_value_unchecked)
+    }
+
+    /// `new <class>(message)`, with the global error class `class`. The constructor keeps the whole message, where the
+    /// `JS_Throw*Error` functions of QuickJS cut it at 255 bytes.
+    fn construct_error(self, class: &str, message: &str) -> Result<Value<'js>> {
+        self.globals()
             .get::<crate::Function<'js>>(class)
-            .and_then(|class| class.construct(&[crate::IntoJs::into_js(message, self)?]));
-        match made {
+            .and_then(|class| class.construct(&[crate::IntoJs::into_js(message, self)?]))
+    }
+
+    /// Throw `new <class>(message)`, as [`Ctx::construct_error`] makes it.
+    fn throw_new(self, class: &str, message: &str) -> Thrown {
+        match self.construct_error(class, message) {
             Ok(error) => self.throw(error),
             Err(thrown) => thrown,
         }

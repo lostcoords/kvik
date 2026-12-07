@@ -4,7 +4,7 @@
  */
 
 import type { ErrnoError } from "kvik:internal/errors";
-import { system, systemError } from "kvik:internal/errors";
+import { rmError } from "kvik:internal/errors";
 import type {
   EncodingOptions,
   ReadFileOptions,
@@ -59,13 +59,12 @@ import promises from "node:fs/promises";
 export { constants, cpSync, Dirent, promises, Stats };
 
 export function accessSync(path: PathLike, mode?: number): void {
-  system(() => native.access(pathOf(path), bitsOf(mode)));
+  native.access(pathOf(path), bitsOf(mode));
 }
 
 export function existsSync(path: PathLike): boolean {
   try {
-    native.access(pathOf(path), 0);
-    return true;
+    return native.exists(pathOf(path));
   } catch {
     return false;
   }
@@ -85,7 +84,7 @@ function facts(path: PathLike, follow: boolean, options?: StatSyncOptions): Stat
   try {
     return new Stats(native.stat(pathOf(path), follow));
   } catch (failure) {
-    const error = systemError(failure) as ErrnoError;
+    const error = failure as ErrnoError;
     if (!settings.throwIfNoEntry && (error.code === "ENOENT" || (follow && error.code === "ENOTDIR"))) return undefined;
     throw error;
   }
@@ -101,7 +100,7 @@ export function lstatSync(path: PathLike, options?: StatSyncOptions): Stats | un
 
 export function fstatSync(fd: number, options?: StatOptions): Stats {
   statOptionsOf(options);
-  return new Stats(system(() => native.fstat(fdOf(fd))));
+  return new Stats(native.fstat(fdOf(fd)));
 }
 
 export function readFileSync(
@@ -118,11 +117,9 @@ export function readFileSync(
   options?: ReadFileOptions | BufferEncoding | null,
 ): string | Buffer {
   const settings = optionsOf<ReadFileOptions>(options);
-  const bytes = system(() =>
-    isFd(path)
-      ? native.readFd(fdOf(path), undefined, null)
-      : native.readFile(pathOf(path), flagsOf(settings.flag, "r")),
-  );
+  const bytes = isFd(path)
+    ? native.readFd(fdOf(path), undefined, null)
+    : native.readFile(pathOf(path), flagsOf(settings.flag, "r"), false);
   return decoded(bytes, settings.encoding);
 }
 
@@ -135,13 +132,13 @@ function writeTo(
 ): void {
   const settings = writeFileOptionsOf(data, options, fallback);
   if (!isFd(path)) {
-    system(() => native.writeFile(pathOf(path), settings.bytes, settings.flags, settings.mode, settings.flush));
+    native.writeFile(pathOf(path), settings.bytes, settings.flags, settings.mode, settings.flush);
     return;
   }
   for (let written = 0; written < settings.bytes.byteLength; ) {
-    written += system(() => native.writeFd(fdOf(path), settings.bytes.subarray(written), null));
+    written += native.writeFd(fdOf(path), settings.bytes.subarray(written), null);
   }
-  if (settings.flush) system(() => native.fsync(fdOf(path)));
+  if (settings.flush) native.fsync(fdOf(path));
 }
 
 export function writeFileSync(
@@ -161,11 +158,11 @@ export function appendFileSync(
 }
 
 export function openSync(path: PathLike, flags?: OpenMode, mode?: Mode): number {
-  return system(() => native.open(pathOf(path), flagsOf(flags, "r"), modeOf(mode, 0o666)));
+  return native.open(pathOf(path), flagsOf(flags, "r"), modeOf(mode, 0o666));
 }
 
 export function closeSync(fd: number): void {
-  system(() => native.close(fdOf(fd)));
+  native.close(fdOf(fd));
 }
 
 export function readSync(fd: number, ...args: unknown[]): number {
@@ -174,37 +171,37 @@ export function readSync(fd: number, ...args: unknown[]): number {
   }
   const plan = readPlanOf(args);
   if (plan.length === 0) return 0;
-  const bytes = system(() => native.readFd(fdOf(fd), plan.length, plan.position));
+  const bytes = native.readFd(fdOf(fd), plan.length, plan.position);
   bytesOf(plan.buffer).set(bytes, plan.offset);
   return bytes.byteLength;
 }
 
 export function writeSync(fd: number, data: unknown, ...args: unknown[]): number {
   const plan = writePlanOf([data, ...args]);
-  return system(() => native.writeFd(fdOf(fd), plan.bytes, plan.position));
+  return native.writeFd(fdOf(fd), plan.bytes, plan.position);
 }
 
 export function fsyncSync(fd: number): void {
-  system(() => native.fsync(fdOf(fd)));
+  native.fsync(fdOf(fd));
 }
 
 export function ftruncateSync(fd: number, length?: number): void {
   const size = lengthOf(length);
-  system(() => native.ftruncate(fdOf(fd), size));
+  native.ftruncate(fdOf(fd), size);
 }
 
 export function fchmodSync(fd: number, mode: Mode): void {
-  system(() => native.fchmod(fdOf(fd), modeOf(mode)));
+  native.fchmod(fdOf(fd), modeOf(mode));
 }
 
 export function futimesSync(fd: number, atime: number | string | Date, mtime: number | string | Date): void {
   const times = [secondsOf(atime, "atime"), secondsOf(mtime, "mtime")] as const;
-  system(() => native.futimes(fdOf(fd), ...times));
+  native.futimes(fdOf(fd), ...times);
 }
 
 export function truncateSync(path: PathLike, length?: number): void {
   const size = lengthOf(length);
-  system(() => native.truncate(pathOf(path), size));
+  native.truncate(pathOf(path), size);
 }
 
 export function readdirSync(path: PathLike, options: ReaddirOptions & { withFileTypes: true }): Dirent[];
@@ -216,107 +213,95 @@ export function readdirSync(path: PathLike, options?: ReaddirOptions | BufferEnc
 export function readdirSync(path: PathLike, options?: ReaddirOptions | BufferEncoding | null): ReaddirEntry[] {
   const target = pathOf(path);
   const settings = readdirOptionsOf(options);
-  return readdirResult(
-    target,
-    settings,
-    system(() => native.readdir(target, settings.recursive === true)),
-  );
+  return readdirResult(target, settings, native.readdir(target, settings.recursive === true));
 }
 
 export function mkdirSync(path: PathLike, options?: { recursive?: boolean; mode?: Mode } | Mode): string | undefined {
   const settings = mkdirOptionsOf(options);
-  return system(() => native.mkdir(pathOf(path), settings.recursive, settings.mode));
+  return native.mkdir(pathOf(path), settings.recursive, settings.mode);
 }
 
 export function rmdirSync(path: PathLike, options?: object): void {
   const target = pathOf(path);
   validateRmdirOptions(options);
-  system(() => native.rmdir(target));
+  native.rmdir(target);
 }
 
 export function unlinkSync(path: PathLike): void {
-  system(() => native.unlink(pathOf(path)));
+  native.unlink(pathOf(path));
 }
 
 export function rmSync(path: PathLike, options?: RmOptions): void {
   const settings = rmOptionsOf(options);
-  system(() => native.rm(pathOf(path), settings.recursive, settings.force));
+  try {
+    native.rm(pathOf(path), settings.recursive, settings.force);
+  } catch (failure) {
+    throw rmError(failure);
+  }
 }
 
 export function renameSync(oldPath: PathLike, newPath: PathLike): void {
-  system(() => native.rename(pathOf(oldPath, "oldPath"), pathOf(newPath, "newPath")));
+  native.rename(pathOf(oldPath, "oldPath"), pathOf(newPath, "newPath"));
 }
 
 export function copyFileSync(source: PathLike, destination: PathLike, mode?: number): void {
   const exclusive = (bitsOf(mode) & 1) !== 0;
-  system(() => native.copyFile(pathOf(source, "src"), pathOf(destination, "dest"), exclusive));
+  native.copyFile(pathOf(source, "src"), pathOf(destination, "dest"), exclusive);
 }
 
 /** The `realpathSync` of Node, which names `lstat` in a failure, and its `native` form, which names `realpath`. */
 export const realpathSync = Object.assign(
   function realpathSync(path: PathLike, options?: EncodingOptions | BufferEncoding | null): string | Buffer {
     const settings = optionsOf<EncodingOptions>(options);
-    return encoded(
-      system(() => native.realpath(pathOf(path), false)),
-      settings.encoding,
-    );
+    return encoded(native.realpath(pathOf(path), false), settings.encoding);
   },
   {
     native: function realpath(path: PathLike, options?: EncodingOptions | BufferEncoding | null): string | Buffer {
       const settings = optionsOf<EncodingOptions>(options);
-      return encoded(
-        system(() => native.realpath(pathOf(path), true)),
-        settings.encoding,
-      );
+      return encoded(native.realpath(pathOf(path), true), settings.encoding);
     },
   },
 );
 
 export function readlinkSync(path: PathLike, options?: EncodingOptions | BufferEncoding | null): string | Buffer {
   const settings = optionsOf<EncodingOptions>(options);
-  return encoded(
-    system(() => native.readlink(pathOf(path))),
-    settings.encoding,
-  );
+  return encoded(native.readlink(pathOf(path)), settings.encoding);
 }
 
 export function symlinkSync(target: PathLike, path: PathLike, type?: string | null): void {
   validateSymlinkType(type);
-  system(() => native.symlink(pathOf(target, "target"), pathOf(path)));
+  native.symlink(pathOf(target, "target"), pathOf(path));
 }
 
 export function linkSync(existingPath: PathLike, newPath: PathLike): void {
-  system(() => native.link(pathOf(existingPath, "existingPath"), pathOf(newPath, "newPath")));
+  native.link(pathOf(existingPath, "existingPath"), pathOf(newPath, "newPath"));
 }
 
 export function chmodSync(path: PathLike, mode: Mode): void {
-  system(() => native.chmod(pathOf(path), modeOf(mode)));
+  native.chmod(pathOf(path), modeOf(mode));
 }
 
 export function chownSync(path: PathLike, uid: number, gid: number): void {
-  system(() => native.chown(pathOf(path), ownerOf(uid, "uid"), ownerOf(gid, "gid"), true));
+  native.chown(pathOf(path), ownerOf(uid, "uid"), ownerOf(gid, "gid"), true);
 }
 
 export function lchownSync(path: PathLike, uid: number, gid: number): void {
-  system(() => native.chown(pathOf(path), ownerOf(uid, "uid"), ownerOf(gid, "gid"), false));
+  native.chown(pathOf(path), ownerOf(uid, "uid"), ownerOf(gid, "gid"), false);
 }
 
 export function utimesSync(path: PathLike, atime: number | string | Date, mtime: number | string | Date): void {
   const times = [secondsOf(atime), secondsOf(mtime)] as const;
-  system(() => native.utimes(pathOf(path), ...times, true));
+  native.utimes(pathOf(path), ...times, true);
 }
 
 export function lutimesSync(path: PathLike, atime: number | string | Date, mtime: number | string | Date): void {
   const times = [secondsOf(atime), secondsOf(mtime)] as const;
-  system(() => native.utimes(pathOf(path), ...times, false));
+  native.utimes(pathOf(path), ...times, false);
 }
 
 export function mkdtempSync(prefix: string, options?: EncodingOptions | BufferEncoding | null): string | Buffer {
   const settings = optionsOf<EncodingOptions>(options);
-  return encoded(
-    system(() => native.mkdtemp(pathOf(prefix, "prefix"))),
-    settings.encoding,
-  );
+  return encoded(native.mkdtemp(pathOf(prefix, "prefix")), settings.encoding);
 }
 
 /** The callback of an operation: an error, or `null` and the values. A declared callback takes typed values. */

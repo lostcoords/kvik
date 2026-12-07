@@ -1,7 +1,7 @@
 /**
  * The native module of `node:fs`: the file operations. Each one takes its arguments by position. A sync function
- * throws, and its `Async` twin rejects with, the record of `kvik:internal/errors` `systemError`. A relative path starts
- * in the working folder of the process. A file descriptor is the number of the system.
+ * throws, and its `Async` twin rejects with, the `Error` of Node with `errno`, `code`, `syscall`, `path`, and `dest`. A
+ * relative path starts in the working folder of the process. A file descriptor is the number of the system.
  */
 
 declare module "kvik:internal/fs/native" {
@@ -26,6 +26,9 @@ declare module "kvik:internal/fs/native" {
   /** The flags of `open(2)` and the bits of `access(2)` on this system, by the names of Node. */
   export function constants(): Record<string, number>;
 
+  /** Whether `path` exists. A failure of the check gives `false`. */
+  export function exists(path: string): boolean;
+
   export function access(path: string, mode: number): undefined;
   export function accessAsync(path: string, mode: number): Promise<undefined>;
   /** The facts of `path`, of the target of a link when `follow`. */
@@ -34,8 +37,8 @@ declare module "kvik:internal/fs/native" {
   export function fstat(fd: number): Facts;
   export function fstatAsync(fd: number): Promise<Facts>;
   /** The bytes of the file at `path`, opened with the bits `flags`, from its position to its end. */
-  export function readFile(path: string, flags: number): Uint8Array;
-  export function readFileAsync(path: string, flags: number): Promise<Uint8Array>;
+  export function readFile(path: string, flags: number, named: boolean): Uint8Array;
+  export function readFileAsync(path: string, flags: number, named: boolean): Promise<Uint8Array>;
   /** At most `length` bytes of `fd` from `position`, or from its position when `null`. Without `length`, each byte to the end. */
   export function readFd(fd: number, length: number | undefined, position: number | null): Uint8Array;
   export function readFdAsync(fd: number, length: number | undefined, position: number | null): Promise<Uint8Array>;

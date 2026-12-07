@@ -32,7 +32,14 @@ function rejecting<A extends unknown[], T>(
   operation: (...args: A) => Promise<T>,
   name = operation.name,
 ): (...args: A) => Promise<T> {
-  return Object.defineProperty(async (...args: A) => await operation(...args), "name", { value: name });
+  const rejected = (...args: A): Promise<T> => {
+    try {
+      return operation(...args);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  };
+  return Object.defineProperty(rejected, "name", { value: name });
 }
 
 export const access = rejecting(operations.access);

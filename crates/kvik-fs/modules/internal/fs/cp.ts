@@ -4,7 +4,7 @@
  * that may give a promise.
  */
 
-import { systemError } from "kvik:internal/errors";
+import { wrappedError } from "kvik:internal/errors";
 import type { PathLike } from "kvik:internal/fs/core";
 import { bitsOf, pathOf, Stats, validateBoolean } from "kvik:internal/fs/core";
 import * as native from "kvik:internal/fs/native";
@@ -75,7 +75,7 @@ function failure(
 ): unknown {
   const [code, text, name, errno] = KINDS[kind];
   if (settings.sync && syncMessage !== undefined) return coded(Error, code, syncMessage);
-  return systemError({ code: name, errno: -errno, description: message, syscall: "cp", path, wrapper: { code, text } });
+  return wrappedError(code, text, { code: name, errno: -errno, description: message, syscall: "cp", path });
 }
 
 /** The checked options of `cp`. */
@@ -334,7 +334,7 @@ export function cpSync(source: PathLike, destination: PathLike, options?: CopyOp
         result = nativeOf(name, "")(...args);
       }
     } catch (error) {
-      step = plan.throw(systemError(error));
+      step = plan.throw(error);
       continue;
     }
     step = plan.next(result);
@@ -363,7 +363,7 @@ export function cp(source: PathLike, destination: PathLike, options?: CopyOption
             ? await (settings.filter as NonNullable<Settings["filter"]>)(args[0] as string, args[1] as string)
             : await nativeOf(name, "Async")(...args);
       } catch (error) {
-        step = plan.throw(systemError(error));
+        step = plan.throw(error);
         continue;
       }
       step = plan.next(result);
