@@ -273,6 +273,24 @@ Object.defineProperty(process, "exitCode", {
   },
 });
 
+native.processSetSignalHook((name, number) => {
+  if (process.listenerCount(name) === 0) return false;
+  process.emit(name, name, number);
+  return true;
+});
+
+process.on("newListener", function watchSignal(name: unknown) {
+  if (typeof name !== "string" || !name.startsWith("SIG") || process.listenerCount(name) > 0) return;
+  const failure = native.processWatchSignal(name);
+  if (failure !== undefined) {
+    throw Object.assign(new Error(`uv_signal_start ${failure.code}`), {
+      errno: failure.errno,
+      code: failure.code,
+      syscall: "uv_signal_start",
+    });
+  }
+});
+
 native.processSetExitHook((event) => {
   if (event === "beforeExit") {
     process.emit("beforeExit", exitCode ?? 0);

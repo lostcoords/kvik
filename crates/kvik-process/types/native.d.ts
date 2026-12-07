@@ -103,6 +103,16 @@ declare module "kvik:internal/process/native" {
   /** The seconds and the nanoseconds of a monotonic clock. */
   export function processHrtime(): [seconds: number, nanoseconds: number];
 
+  /**
+   * Receive the signal `name`, such as `SIGINT`, for the rest of the runtime, once for each name. Each one calls the
+   * signal hook; one that no listener hears acts as the default of the system. An unknown name does nothing. A signal
+   * that the system cannot catch, such as `SIGKILL`, gives the code and the number of `EINVAL`.
+   */
+  export function processWatchSignal(name: string): { readonly code: string; readonly errno: number } | undefined;
+
+  /** Call `hook` with the name and the number of each signal that a watch receives. It gives whether a listener heard it. */
+  export function processSetSignalHook(hook: (name: string, number: number) => boolean): void;
+
   /** Call `hook` with `beforeExit` and then `exit` at the end of the program. */
   export function processSetExitHook(hook: (event: "beforeExit" | "exit") => void): void;
 

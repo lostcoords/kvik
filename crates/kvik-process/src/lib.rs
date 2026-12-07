@@ -9,11 +9,11 @@ mod node;
 mod process;
 mod programs;
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::io::Write;
 use std::rc::Rc;
 
-use kvik_core::{Error, Extension, Runtime};
+use kvik_core::{Error, Extension, Handle, Runtime};
 
 /// The name of the native module of `kvik:process`.
 pub const NATIVE: &str = "kvik:internal/process/native";
@@ -36,7 +36,7 @@ const EXTENSION: Extension = Extension {
 ///
 /// Panics when `runtime` has the extension already, or lacks the web globals of `kvik_web`.
 pub async fn install(runtime: &Runtime) -> Result<(), Error> {
-    host(runtime);
+    _ = host(runtime).handle.set(runtime.handle());
     runtime.install(&EXTENSION).await
 }
 
@@ -120,6 +120,10 @@ struct Host {
     main: RefCell<Option<String>>,
     exit_code: Cell<i32>,
     exit: RefCell<Rc<dyn Fn(i32)>>,
+    /// The runtime, which a watch of a signal calls.
+    handle: OnceCell<Handle>,
+    /// The numbers of the signals that a watch receives.
+    signals: RefCell<Vec<i32>>,
 }
 
 impl Default for Host {
@@ -133,6 +137,8 @@ impl Default for Host {
                 _ = std::io::stderr().flush();
                 std::process::exit(code);
             })),
+            handle: OnceCell::new(),
+            signals: RefCell::default(),
         }
     }
 }

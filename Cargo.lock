@@ -735,6 +735,7 @@ dependencies = [
  "kvik-node",
  "kvik-web",
  "rustix",
+ "signal-hook",
  "tokio",
  "tokio-util",
 ]

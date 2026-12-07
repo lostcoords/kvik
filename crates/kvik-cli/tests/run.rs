@@ -9,6 +9,8 @@ struct Run {
     stdout: String,
     stderr: String,
     code: Option<i32>,
+    /// The signal that ended the run.
+    signal: Option<i32>,
 }
 
 /// Write each `(name, source)` of `files` in the test folder of `name`, and run `kvik` there with `arguments`.
@@ -27,6 +29,7 @@ fn kvik(name: &str, files: &[(&str, &str)], arguments: &[&str]) -> Run {
         stdout: String::from_utf8(output.stdout).unwrap(),
         stderr: String::from_utf8(output.stderr).unwrap(),
         code: output.status.code(),
+        signal: std::os::unix::process::ExitStatusExt::signal(&output.status),
     }
 }
 
@@ -119,6 +122,30 @@ fn a_waiting_timer_keeps_the_program_alive_and_exit_code_is_its_code() {
 
     assert_eq!(run.stdout, "fired\n");
     assert_eq!(run.code, Some(4));
+}
+
+/// Node restores the default action when the last listener goes: a later SIGUSR2 ends the process by the signal, before
+/// the timer that keeps it alive.
+#[test]
+fn a_signal_without_a_listener_left_ends_the_program_by_the_signal() {
+    let run = kvik(
+        "signal-default",
+        &[(
+            "main.js",
+            r#"process.on("SIGUSR2", (name) => {
+                 console.log("heard", name);
+                 process.removeAllListeners("SIGUSR2");
+                 process.kill(process.pid, "SIGUSR2");
+               });
+               setTimeout(() => console.log("alive"), 2000);
+               process.kill(process.pid, "SIGUSR2");"#,
+        )],
+        &["run", "main.js"],
+    );
+
+    assert_eq!(run.stdout, "heard SIGUSR2\n");
+    let usr2 = if cfg!(target_os = "linux") { 12 } else { 31 };
+    assert_eq!((run.code, run.signal), (None, Some(usr2)));
 }
 
 #[test]

@@ -6,7 +6,7 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-use kvik_core::engine::{Ctx, Function, IntoJs, Object, Persistent, Thrown};
+use kvik_core::engine::{Ctx, Function, IntoJs, Object, Persistent, Thrown, Value};
 use kvik_core::native::{reject, state};
 use kvik_core::os::SystemError;
 use rustix::process::{Pid, Signal};
@@ -19,6 +19,10 @@ static START: OnceLock<Instant> = OnceLock::new();
 
 /// The function of `node:process` that emits `beforeExit` and `exit`, which the host calls at the end.
 pub(crate) struct ExitHook(pub(crate) Persistent);
+
+/// The function of `node:process` that emits a signal: it takes the name and the number, and gives whether a listener
+/// heard the signal.
+struct SignalHook(Persistent);
 
 /// The name of the platform as Node names it.
 fn platform() -> &'static str {
@@ -58,6 +62,64 @@ fn test_kill(pid: i32) -> rustix::io::Result<()> {
     }
 }
 
+/// The code and the number of `errno` of `syscall`, from which JavaScript makes the error of Node.
+fn failure<'js>(ctx: Ctx<'js>, errno: rustix::io::Errno, syscall: &'static str) -> Result<Value<'js>, Thrown> {
+    let failure = SystemError::from_errno(errno, syscall);
+    let record = Object::new(ctx)?;
+    record.set("code", failure.code)?;
+    record.set("errno", failure.errno)?;
+    Ok(record.into_value())
+}
+
+/// Receive the signal `number`, named `name`, from now until the runtime ends, once for each runtime: each one calls
+/// the signal hook of `node:process`, and a signal that no listener hears acts as the default of the system, which ends
+/// the process for most signals, as after `uv_signal_stop` in Node. The watch keeps no hold: a program with only a
+/// listener of a signal ends, as in Node.
+fn watch_signal(ctx: Ctx<'_>, name: String, number: i32) -> rustix::io::Result<()> {
+    let host = state::<Rc<Host>>(ctx).map_err(|_| rustix::io::Errno::INVAL)?;
+    if host.signals.borrow().contains(&number) {
+        return Ok(());
+    }
+    let handle = host.handle.get().cloned().ok_or(rustix::io::Errno::INVAL)?;
+    let mut stream = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::from_raw(number))
+        .map_err(|_| rustix::io::Errno::INVAL)?;
+    host.signals.borrow_mut().push(number);
+    tokio::task::spawn_local(async move {
+        while stream.recv().await.is_some() {
+            let heard = handle.with(|ctx| {
+                let called = ctx.userdata::<SignalHook>().map(|hook| {
+                    let function = Function::from_value(hook.0.restore(ctx));
+                    let call = function.map(|function| {
+                        let arguments = [name.as_str().into_js(ctx)?, number.into_js(ctx)?];
+                        function.call(&arguments)
+                    });
+                    call.transpose()
+                });
+                match kvik_core::error::caught(ctx, called.transpose().map(Option::flatten)) {
+                    Ok(heard) => Ok(heard.is_some_and(|heard| heard.as_bool() == Some(true))),
+                    Err(kvik_core::Error::Script(error)) => {
+                        if let Ok(reporter) = state::<kvik_core::error::Reporter>(ctx) {
+                            reporter.fault(error);
+                        }
+                        Ok(true)
+                    }
+                    Err(error) => Err(error),
+                }
+            });
+            match heard {
+                Ok(true) => {}
+                Ok(false) => {
+                    _ = std::io::stdout().flush();
+                    _ = std::io::stderr().flush();
+                    _ = signal_hook::low_level::emulate_default_handler(number);
+                }
+                Err(_) => return,
+            }
+        }
+    });
+    Ok(())
+}
+
 /// The group of a negative `pid`.
 fn group(pid: i32) -> rustix::io::Result<Pid> {
     pid.checked_neg().and_then(Pid::from_raw).ok_or(rustix::io::Errno::SRCH)
@@ -81,6 +143,7 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
     START.get_or_init(Instant::now);
     add_facts(ctx, object)?;
     add_memory(ctx, object)?;
+    add_signals(ctx, object)?;
     add_io(ctx, object)
 }
 
@@ -192,8 +255,8 @@ fn add_facts<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     Ok(())
 }
 
-/// Add the natives of the signals, the standard streams, the clock, and the exit hook.
-fn add_io<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
+/// Add the natives of the signals: the numbers, `kill`, and the watch of the signals of this process.
+fn add_signals<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     object.set(
         "processSignal",
         Function::new(ctx, "processSignal", 1, |ctx, args| {
@@ -218,16 +281,31 @@ fn add_io<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
             };
             match result {
                 Ok(()) => Ok(ctx.undefined()),
-                Err(errno) => {
-                    let failure = SystemError::from_errno(errno, "kill");
-                    let record = Object::new(ctx)?;
-                    record.set("code", failure.code)?;
-                    record.set("errno", failure.errno)?;
-                    Ok(record.into_value())
-                }
+                Err(errno) => failure(ctx, errno, "kill"),
             }
         })?,
     )?;
+    object.set(
+        "processWatchSignal",
+        Function::new(ctx, "processWatchSignal", 1, |ctx, args| {
+            let name = args.get::<String>(0)?;
+            match signal_of(&name).map(|signal| watch_signal(ctx, name, signal.as_raw())) {
+                Some(Err(errno)) => failure(ctx, errno, "uv_signal_start"),
+                Some(Ok(())) | None => Ok(ctx.undefined()),
+            }
+        })?,
+    )?;
+    object.set(
+        "processSetSignalHook",
+        Function::new(ctx, "processSetSignalHook", 1, |ctx, args| {
+            ctx.set_userdata(SignalHook(Persistent::save(&args.get::<Function<'_>>(0)?)));
+            Ok(ctx.undefined())
+        })?,
+    )
+}
+
+/// Add the natives of the standard streams, the clock, and the exit hook.
+fn add_io<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     object.set(
         "processWrite",
         Function::new(ctx, "processWrite", 2, |ctx, args| {
