@@ -376,17 +376,13 @@ fn position(value: Option<f64>) -> Option<usize> {
     value.filter(|value| *value >= 0.0).map(|value| value as usize)
 }
 
-/// The rows of `text` at `width` cells, as [`super::wrap_rows`] breaks them, without the space at each soft break.
+/// The rows of `text` at `width` cells, as [`super::wrap_rows`] breaks them, without the spaces at each soft break.
 fn wrap_rows(text: &str, width: u16) -> Vec<&str> {
     super::wrap_rows(text, usize::from(width.max(1)), 0, str::len)
         .into_iter()
         .map(|(start, end, soft)| {
             let row = &text[start..end];
-            if soft {
-                row.strip_suffix([' ', '\t']).unwrap_or(row)
-            } else {
-                row
-            }
+            if soft { row.trim_end_matches([' ', '\t']) } else { row }
         })
         .collect()
 }
@@ -993,8 +989,8 @@ mod tests {
     }
 
     #[test]
-    fn a_text_wraps_as_a_textarea_and_drops_the_space_at_a_break() {
-        let content = "one\r\ntwo three";
+    fn a_text_wraps_as_a_textarea_and_drops_the_spaces_at_a_break() {
+        let content = "one\r\ntwo   three";
         let mut tree = text(content, Sizing::default());
         if let Node::Text { align, .. } = &mut tree {
             *align = Align::Right;
