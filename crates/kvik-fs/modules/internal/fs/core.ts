@@ -300,20 +300,20 @@ export function writeFileOptionsOf(data: unknown, options: unknown, fallback: st
 
 /** The facts of a path, as Node gives them. Each time has its milliseconds and its `Date`. */
 export class Stats {
-  dev!: number;
-  mode!: number;
-  nlink!: number;
-  uid!: number;
-  gid!: number;
-  rdev!: number;
-  blksize!: number;
-  ino!: number;
-  size!: number;
-  blocks!: number;
-  atimeMs!: number;
-  mtimeMs!: number;
-  ctimeMs!: number;
-  birthtimeMs!: number;
+  declare dev: number;
+  declare mode: number;
+  declare nlink: number;
+  declare uid: number;
+  declare gid: number;
+  declare rdev: number;
+  declare blksize: number;
+  declare ino: number;
+  declare size: number;
+  declare blocks: number;
+  declare atimeMs: number;
+  declare mtimeMs: number;
+  declare ctimeMs: number;
+  declare birthtimeMs: number;
   declare atime: Date;
   declare mtime: Date;
   declare ctime: Date;
@@ -403,10 +403,10 @@ const kind = Symbol("type");
 /** An entry of a directory, as Node gives it. */
 export class Dirent<Name extends string | Buffer = string> {
   /** The name of the entry. */
-  name: Name;
+  declare name: Name;
   /** The directory of the entry. */
-  parentPath: string;
-  [kind]: number;
+  declare parentPath: string;
+  declare [kind]: number;
 
   /** The entry `name` in `parentPath`, of the `UV_DIRENT_*` kind `type`. */
   constructor(name: Name, type: number, parentPath: string) {
