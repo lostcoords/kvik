@@ -216,23 +216,24 @@ async fn run(file: &str, args: Vec<String>) -> i32 {
         warn(&format!("kvik: the path {} is not valid UTF-8", path.display()));
         return 1;
     };
-    run_main(path, file, args, Options::default()).await
+    run_main(path, file, path, args, Options::default()).await
 }
 
 /// Run the compiled `program` with `args`, and give its exit code.
 async fn run_program(program: Program, args: Vec<String>) -> i32 {
     let entry = program.entry();
+    let shown = program.entry_path().to_string_lossy().into_owned();
     let options = Options {
         program: Some(program),
         ..Options::default()
     };
-    run_main(&entry, &entry, args, options).await
+    run_main(&entry, &entry, &shown, args, options).await
 }
 
-/// Run the main module `path`, which the user knows as `file`, with `args` in a runtime of `options`, and give the exit
-/// code.
-async fn run_main(path: &str, file: &str, args: Vec<String>, options: Options) -> i32 {
-    let runtime = match start(Some(path), args, options).await {
+/// Run the main module `path`, which the user knows as `file` and `process.argv` shows as `main`, with `args` in a
+/// runtime of `options`, and give the exit code.
+async fn run_main(path: &str, file: &str, main: &str, args: Vec<String>, options: Options) -> i32 {
+    let runtime = match start(Some(main), args, options).await {
         Ok(runtime) => runtime,
         Err(error) => {
             warn(&format!("kvik: the runtime did not start: {error}"));

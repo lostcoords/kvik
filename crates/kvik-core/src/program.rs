@@ -206,6 +206,11 @@ impl Program {
         virtual_name(&self.entry)
     }
 
+    /// The path that `import.meta` shows for the entry module: the second item of `process.argv`.
+    pub fn entry_path(&self) -> PathBuf {
+        self.folder.join(&self.entry)
+    }
+
     /// Each module: its name, the path that `import.meta` shows for it, and its bytecode.
     pub(crate) fn into_modules(self) -> impl Iterator<Item = (String, PathBuf, Vec<u8>)> {
         self.modules.into_iter().map(move |module| {

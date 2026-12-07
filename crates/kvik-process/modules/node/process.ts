@@ -19,6 +19,7 @@ const facts = native.processFacts();
 /** The class of `process`, which Node names `process`. */
 const ProcessClass = function process() {} as unknown as { prototype: object };
 Object.setPrototypeOf(ProcessClass.prototype, EventEmitter.prototype);
+Object.defineProperty(ProcessClass.prototype, Symbol.toStringTag, { value: "process", configurable: true });
 
 /** The process, as Node gives it. */
 const process = Object.create(ProcessClass.prototype) as EventEmitter & Record<string, unknown>;
@@ -43,18 +44,25 @@ function codeOf(value: unknown): number | undefined {
   return code;
 }
 
+/** A property of the environment: a string value that a script can change and delete. */
+function variable(value: unknown): PropertyDescriptor {
+  return { value: String(value), writable: true, enumerable: true, configurable: true };
+}
+
 /** The environment: a copy of the variables of the process, whose values are strings, as in Node. */
 function environment(): Record<string, string> {
-  const variables: Record<string, string> = Object.create(null);
+  const variables: Record<string, string> = {};
   const pairs = native.processEnvironment();
-  for (let index = 0; index + 1 < pairs.length; index += 2)
-    variables[pairs[index] as string] = pairs[index + 1] as string;
+  for (let index = 0; index + 1 < pairs.length; index += 2) {
+    Object.defineProperty(variables, pairs[index] as string, variable(pairs[index + 1]));
+  }
   return new Proxy(variables, {
     set(target, name, value) {
-      return Reflect.set(target, name, String(value));
+      if (typeof name === "symbol") throw new TypeError("Cannot convert a Symbol value to a string");
+      return Reflect.defineProperty(target, name, variable(value));
     },
     defineProperty(target, name, descriptor) {
-      return Reflect.defineProperty(target, name, { ...descriptor, value: String(descriptor.value) });
+      return Reflect.defineProperty(target, name, variable(descriptor.value));
     },
   });
 }
@@ -71,12 +79,22 @@ function outputStream(fd: 1 | 2): EventEmitter & Record<string, unknown> {
       let bytes: Uint8Array;
       if (typeof chunk === "string") {
         bytes = typeof encoding === "string" ? Buffer.from(chunk, encoding as "utf8") : new TextEncoder().encode(chunk);
-      } else if (chunk instanceof Uint8Array) {
-        bytes = chunk;
+      } else if (ArrayBuffer.isView(chunk)) {
+        bytes = new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+      } else if (chunk === null) {
+        throw coded(TypeError, "ERR_STREAM_NULL_VALUES", "May not write null values to stream");
       } else {
-        throw invalidArgType("chunk", "of type string or an instance of Buffer or Uint8Array", chunk);
+        throw invalidArgType("chunk", "of type string or an instance of Buffer, TypedArray, or DataView", chunk);
       }
-      native.processWrite(bytes, fd === 2);
+      try {
+        native.processWrite(bytes, fd === 2);
+      } catch (error) {
+        queueTick(() => {
+          if (typeof done === "function") (done as (error: unknown) => void)(error);
+          stream.emit("error", error);
+        });
+        return false;
+      }
       if (typeof done === "function") queueTick(done as () => void);
       return true;
     },
@@ -184,6 +202,8 @@ Object.assign(process, {
     (previous?: readonly [number, number]): [number, number] => {
       const [seconds, nanoseconds] = native.processHrtime();
       if (previous === undefined) return [seconds, nanoseconds];
+      if (!Array.isArray(previous)) throw invalidArgType("time", "an instance of Array", previous);
+      if (previous.length !== 2) throw outOfRange("time", "2", previous.length);
       const difference = (seconds - previous[0]) * 1e9 + nanoseconds - previous[1];
       return [Math.floor(difference / 1e9), difference % 1e9];
     },
@@ -198,8 +218,19 @@ Object.assign(process, {
     const [seconds, nanoseconds] = native.processHrtime();
     return seconds + nanoseconds / 1e9;
   },
+  memoryUsage: Object.assign(() => ({ ...native.processMemory(), external: 0, arrayBuffers: 0 }), {
+    rss: () => native.processMemory().rss,
+  }),
+  umask(mask?: unknown): number {
+    if (mask === undefined) return native.processUmask(undefined);
+    const value = typeof mask === "string" && /^[0-7]+$/.test(mask) ? Number.parseInt(mask, 8) : mask;
+    if (typeof value !== "number" || !Number.isInteger(value) || value < 0 || value > 0o377_7777_7777) {
+      throw invalidArgType("mask", "of type number", mask);
+    }
+    return native.processUmask(value);
+  },
   kill(pid: unknown, signal: unknown = "SIGTERM"): true {
-    if (typeof pid !== "number" || !Number.isInteger(pid)) throw invalidArgType("pid", "of type number", pid);
+    if (typeof pid !== "number" || pid !== (pid | 0)) throw invalidArgType("pid", "of type number", pid);
     let number: number | undefined;
     if (typeof signal === "number") number = signal;
     else if (typeof signal === "string") number = native.processSignal(signal);
@@ -263,6 +294,7 @@ export const {
   getuid,
   hrtime,
   kill,
+  memoryUsage,
   nextTick,
   pid,
   platform,
@@ -272,6 +304,7 @@ export const {
   stdin,
   stdout,
   title,
+  umask,
   uptime,
   version,
   versions,

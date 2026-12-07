@@ -114,6 +114,19 @@ impl<'js> Ctx<'js> {
         }
     }
 
+    /// The bytes that the engine allocated, and the bytes that its values use, as `JS_ComputeMemoryUsage` counts
+    /// them: the `heapTotal` and the `heapUsed` of `process.memoryUsage` of Node.
+    pub fn memory_usage(self) -> (u64, u64) {
+        let mut usage = std::mem::MaybeUninit::<qjs::JSMemoryUsage>::zeroed();
+        // SAFETY: the context is alive, and QuickJS fills each field of the zeroed record.
+        let usage = unsafe {
+            qjs::JS_ComputeMemoryUsage(qjs::JS_GetRuntime(self.as_ptr()), usage.as_mut_ptr());
+            usage.assume_init()
+        };
+        let bytes = |count: i64| u64::try_from(count).unwrap_or(0);
+        (bytes(usage.malloc_size), bytes(usage.memory_used_size))
+    }
+
     /// Keep `value` in the engine as the data of its type `T`, for the natives that read it with
     /// [`Ctx::userdata`]. A later value of the type replaces it. The engine drops the data before it frees its
     /// objects, so a [`Persistent`](crate::Persistent) in it frees its value.

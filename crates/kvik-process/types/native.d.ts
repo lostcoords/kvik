@@ -105,4 +105,10 @@ declare module "kvik:internal/process/native" {
 
   /** Call `hook` with `beforeExit` and then `exit` at the end of the program. */
   export function processSetExitHook(hook: (event: "beforeExit" | "exit") => void): void;
+
+  /** The bytes of the process: resident on Linux, else allocated by the engine, and the heap of the engine. */
+  export function processMemory(): { readonly rss: number; readonly heapTotal: number; readonly heapUsed: number };
+
+  /** The file mode creation mask; with `mask`, set it. Give the mask before the call. */
+  export function processUmask(mask: number | undefined): number;
 }

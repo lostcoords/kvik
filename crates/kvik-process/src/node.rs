@@ -39,6 +39,37 @@ fn arch() -> &'static str {
     }
 }
 
+/// Send `signal` as `kill(2)` does: to the process `pid`, to the process group of the current process for 0, and to
+/// the group `-pid` for a negative `pid`.
+fn kill(pid: i32, signal: Signal) -> rustix::io::Result<()> {
+    match pid {
+        0 => rustix::process::kill_current_process_group(signal),
+        pid if pid > 0 => rustix::process::kill_process(Pid::from_raw(pid).ok_or(rustix::io::Errno::SRCH)?, signal),
+        pid => rustix::process::kill_process_group(group(pid)?, signal),
+    }
+}
+
+/// Test whether a signal could reach `pid`, as [`kill`] chooses its target.
+fn test_kill(pid: i32) -> rustix::io::Result<()> {
+    match pid {
+        0 => rustix::process::test_kill_current_process_group(),
+        pid if pid > 0 => rustix::process::test_kill_process(Pid::from_raw(pid).ok_or(rustix::io::Errno::SRCH)?),
+        pid => rustix::process::test_kill_process_group(group(pid)?),
+    }
+}
+
+/// The group of a negative `pid`.
+fn group(pid: i32) -> rustix::io::Result<Pid> {
+    pid.checked_neg().and_then(Pid::from_raw).ok_or(rustix::io::Errno::SRCH)
+}
+
+/// The resident bytes of the process: from `/proc/self/statm` on Linux, else `None`.
+fn resident_bytes() -> Option<u64> {
+    let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
+    let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
+    Some(pages * u64::try_from(rustix::param::page_size()).ok()?)
+}
+
 /// The size of `stream`, or `None` when it is no terminal. A terminal that gives no size has 0 columns and rows.
 fn terminal_size(stream: impl std::os::fd::AsFd) -> Option<(u16, u16)> {
     rustix::termios::isatty(&stream)
@@ -49,7 +80,41 @@ fn terminal_size(stream: impl std::os::fd::AsFd) -> Option<(u16, u16)> {
 pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     START.get_or_init(Instant::now);
     add_facts(ctx, object)?;
+    add_memory(ctx, object)?;
     add_io(ctx, object)
+}
+
+/// Add the natives of the memory and of the file mode creation mask.
+fn add_memory<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
+    object.set(
+        "processMemory",
+        Function::new(ctx, "processMemory", 0, |ctx, _args| {
+            let (total, used) = ctx.memory_usage();
+            let memory = Object::new(ctx)?;
+            memory.set("rss", byte_count(resident_bytes().unwrap_or(total)))?;
+            memory.set("heapTotal", byte_count(total))?;
+            memory.set("heapUsed", byte_count(used))?;
+            Ok(memory.into_value())
+        })?,
+    )?;
+    object.set(
+        "processUmask",
+        Function::new(ctx, "processUmask", 1, |ctx, args| {
+            let next = args.get::<Option<u32>>(0)?;
+            let mask = rustix::fs::RawMode::try_from(next.unwrap_or(0) & 0o777).unwrap_or(0);
+            let previous = rustix::process::umask(rustix::fs::Mode::from_bits_truncate(mask));
+            if next.is_none() {
+                rustix::process::umask(previous);
+            }
+            u32::from(previous.bits()).into_js(ctx)
+        })?,
+    )
+}
+
+/// A count of bytes as a JavaScript number.
+#[expect(clippy::cast_precision_loss, reason = "a count of bytes stays below 2^53")]
+fn byte_count(bytes: u64) -> f64 {
+    bytes as f64
 }
 
 /// Add the natives of the facts, the environment, and the working folder.
@@ -136,13 +201,13 @@ fn add_io<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
         Function::new(ctx, "processKillPid", 2, |ctx, args| {
             let pid = args.get::<i32>(0)?;
             let number = args.get::<i32>(1)?;
-            let result = match (Pid::from_raw(pid), number) {
-                (None, _) => Err(rustix::io::Errno::SRCH),
-                (Some(pid), 0) => rustix::process::test_kill_process(pid),
-                (Some(pid), number) => match Signal::from_named_raw(number) {
-                    Some(signal) => rustix::process::kill_process(pid, signal),
+            let result = if number == 0 {
+                test_kill(pid)
+            } else {
+                match Signal::from_named_raw(number) {
+                    Some(signal) => kill(pid, signal),
                     None => Err(rustix::io::Errno::INVAL),
-                },
+                }
             };
             match result {
                 Ok(()) => Ok(ctx.undefined()),
@@ -163,7 +228,8 @@ fn add_io<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
             let written = if args.get::<bool>(1)? {
                 std::io::stderr().write_all(&bytes)
             } else {
-                std::io::stdout().write_all(&bytes)
+                let mut stdout = std::io::stdout().lock();
+                stdout.write_all(&bytes).and_then(|()| stdout.flush())
             };
             written.map_err(|error| reject(ctx, SystemError::new(&error, "write")))?;
             Ok(ctx.undefined())

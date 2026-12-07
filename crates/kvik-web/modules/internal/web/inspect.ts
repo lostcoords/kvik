@@ -815,6 +815,6 @@ function groupArrayElements(context: Context, output: string[], items: ArrayLike
  * @param text The text.
  * @returns The columns.
  */
-function displayWidth(text: string): number {
+export function displayWidth(text: string): number {
   return /^[\x20-\x7e]*$/.test(text) ? text.length : textWidth(text.normalize("NFC"));
 }

@@ -34,7 +34,8 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
     )
 }
 
-/// The columns of `c`, as ICU counts them for Node: a regional indicator, half of a flag, takes 2.
+/// The columns of `c`, as ICU counts them for Node: a regional indicator, half of a flag, takes 2, and a zero width
+/// joiner 0.
 fn column_width(c: char) -> usize {
     if ('\u{1F1E6}'..='\u{1F1FF}').contains(&c) {
         2

@@ -59,6 +59,19 @@ declare module "node:process" {
     ) => void;
     hrtime: ((previous?: readonly [number, number]) => [number, number]) & { bigint: () => bigint };
     uptime: () => number;
+    /**
+     * The bytes of the process: `rss` from the system on Linux, else the bytes that the engine allocated, and the heap
+     * of the engine. kvik counts no `external` or `arrayBuffers` bytes apart.
+     */
+    memoryUsage: (() => {
+      rss: number;
+      heapTotal: number;
+      heapUsed: number;
+      external: number;
+      arrayBuffers: number;
+    }) & { rss: () => number };
+    /** The file mode creation mask, and with `mask`, a number or a text of an octal number, set it and give the old one. */
+    umask: (mask?: number | string) => number;
     /** Send `signal`, a name or a number, to the process `pid`. */
     kill: (pid: number, signal?: string | number) => true;
     /** Emit `exit`, and end the process with `code`, else with `exitCode`, else with 0. */
@@ -82,6 +95,7 @@ declare module "node:process" {
   export const getuid: NodeProcess["getuid"];
   export const hrtime: NodeProcess["hrtime"];
   export const kill: NodeProcess["kill"];
+  export const memoryUsage: NodeProcess["memoryUsage"];
   export const nextTick: NodeProcess["nextTick"];
   export const pid: NodeProcess["pid"];
   export const platform: NodeProcess["platform"];
@@ -91,6 +105,7 @@ declare module "node:process" {
   export const stdin: NodeProcess["stdin"];
   export const stdout: NodeProcess["stdout"];
   export const title: NodeProcess["title"];
+  export const umask: NodeProcess["umask"];
   export const uptime: NodeProcess["uptime"];
   export const version: NodeProcess["version"];
   export const versions: NodeProcess["versions"];
