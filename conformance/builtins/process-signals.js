@@ -38,3 +38,12 @@ setTimeout(() => {
   });
   process.kill(process.pid, "SIGUSR1");
 }, 30);
+
+const again = () => console.log("heard again");
+setTimeout(() => {
+  process.once("SIGHUP", () => console.log("never: removed"));
+  process.removeAllListeners("SIGHUP");
+  process.on("SIGHUP", again);
+  process.kill(process.pid, "SIGHUP");
+  setTimeout(() => process.off("SIGHUP", again), 20);
+}, 60);

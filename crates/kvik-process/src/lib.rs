@@ -131,6 +131,8 @@ struct Host {
     handle: OnceCell<Handle>,
     /// The numbers of the signals that a watch receives.
     signals: RefCell<Vec<i32>>,
+    /// The signals of a watch that have no listener, which have the default action, with the handler of the watch.
+    stopped: RefCell<Vec<(i32, libc::sigaction)>>,
 }
 
 impl Default for Host {
@@ -146,6 +148,7 @@ impl Default for Host {
             })),
             handle: OnceCell::new(),
             signals: RefCell::default(),
+            stopped: RefCell::default(),
         }
     }
 }

@@ -110,6 +110,12 @@ declare module "kvik:internal/process/native" {
    */
   export function processWatchSignal(name: string): { readonly code: string; readonly errno: number } | undefined;
 
+  /**
+   * Give the signal `name` the default action of the system while it has no listener, as libuv does after the last
+   * one; the next `processWatchSignal` gives its watch back. A name without a watch does nothing.
+   */
+  export function processUnwatchSignal(name: string): void;
+
   /** Call `hook` with the name and the number of each signal that a watch receives. It gives whether a listener heard it. */
   export function processSetSignalHook(hook: (name: string, number: number) => boolean): void;
 

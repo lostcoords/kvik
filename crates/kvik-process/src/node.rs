@@ -72,14 +72,18 @@ fn failure<'js>(ctx: Ctx<'js>, errno: rustix::io::Errno, syscall: &'static str) 
     Ok(record.into_value())
 }
 
-/// Receive the signal `number`, named `name`, from now until the runtime ends, once for each runtime: each one calls
-/// the signal hook of `node:process`, and a signal that no listener hears acts as the default of the system, which ends
-/// the process for most signals, as after `uv_signal_stop` in Node. The watch keeps no hold: a program with only a
+/// Receive the signal `number`, named `name`, from now until the runtime ends, once for each runtime, or give the
+/// handler back after [`unwatch_signal`]: each one calls the signal hook of `node:process`, and a signal that no
+/// listener hears, which came before the unwatch, acts as the default of the system. The watch keeps no hold: a program with only a
 /// listener of a signal ends, as in Node. Two differences from Node: tokio merges the signals that come before the watch
 /// runs into one, and its handler stays for the life of the process, so after the runtime ends the signal does nothing.
 fn watch_signal(ctx: Ctx<'_>, name: String, number: i32) -> rustix::io::Result<()> {
     let host = state::<Rc<Host>>(ctx).map_err(|_| rustix::io::Errno::INVAL)?;
     if host.signals.borrow().contains(&number) {
+        let mut stopped = host.stopped.borrow_mut();
+        if let Some(index) = stopped.iter().position(|(signal, _)| *signal == number) {
+            set_action(number, &stopped.swap_remove(index).1);
+        }
         return Ok(());
     }
     let handle = host.handle.get().cloned().ok_or(rustix::io::Errno::INVAL)?;
@@ -116,26 +120,46 @@ fn watch_signal(ctx: Ctx<'_>, name: String, number: i32) -> rustix::io::Result<(
     Ok(())
 }
 
-/// Act as the default of the system for the signal `number`, after a write of the buffered output, as Node does once
-/// libuv set the default back: give the signal the default action, raise it, and put the handler of tokio back for a
-/// signal that did not end the process. The kernel then decides, so a stop signal in an orphaned process group is
-/// discarded.
-#[expect(
-    unsafe_code,
-    reason = "sigaction reads and writes only the local actions, and raise sends the signal to this thread"
-)]
+/// Act as the default of the system for the signal `number`, after a write of the buffered output: give the signal the
+/// default action, raise it, and put the handler back for a signal that did not end the process. The kernel then
+/// decides, so a stop signal in an orphaned process group is discarded.
+#[expect(unsafe_code, reason = "raise sends the signal to this thread")]
 fn default_action(number: i32) {
     _ = std::io::stdout().flush();
     _ = std::io::stderr().flush();
+    if let Some(previous) = set_default(number) {
+        unsafe { libc::raise(number) };
+        set_action(number, &previous);
+    }
+}
+
+/// Give the signal `number` the default action of the system, and give the action before it.
+#[expect(unsafe_code, reason = "sigaction reads and writes only the local actions")]
+fn set_default(number: i32) -> Option<libc::sigaction> {
     let mut default = std::mem::MaybeUninit::<libc::sigaction>::zeroed();
     let mut previous = std::mem::MaybeUninit::<libc::sigaction>::uninit();
     unsafe {
         (*default.as_mut_ptr()).sa_sigaction = libc::SIG_DFL;
-        if libc::sigaction(number, default.as_ptr(), previous.as_mut_ptr()) != 0 {
-            return;
-        }
-        libc::raise(number);
-        libc::sigaction(number, previous.as_ptr(), std::ptr::null_mut());
+        (libc::sigaction(number, default.as_ptr(), previous.as_mut_ptr()) == 0).then(|| previous.assume_init())
+    }
+}
+
+/// Give the signal `number` the action `action`, which [`set_default`] gave.
+#[expect(unsafe_code, reason = "sigaction reads only the action")]
+fn set_action(number: i32, action: &libc::sigaction) {
+    unsafe { libc::sigaction(number, action, std::ptr::null_mut()) };
+}
+
+/// Give the signal `number` the default action while it has no listener, as libuv does when Node removes the last
+/// one, so a signal that comes then, also one that the program sends itself, acts at once. The handler of the watch
+/// waits in the host for the next listener.
+fn unwatch_signal(host: &Host, number: i32) {
+    let stopped = host.stopped.borrow().iter().any(|(signal, _)| *signal == number);
+    if !stopped
+        && host.signals.borrow().contains(&number)
+        && let Some(handler) = set_default(number)
+    {
+        host.stopped.borrow_mut().push((number, handler));
     }
 }
 
@@ -303,6 +327,15 @@ fn add_signals<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
                 Ok(()) => Ok(ctx.undefined()),
                 Err(errno) => failure(ctx, errno, "kill"),
             }
+        })?,
+    )?;
+    object.set(
+        "processUnwatchSignal",
+        Function::new(ctx, "processUnwatchSignal", 1, |ctx, args| {
+            if let Some(signal) = signal_of(&args.get::<String>(0)?) {
+                unwatch_signal(&*state::<Rc<Host>>(ctx)?, signal.as_raw());
+            }
+            Ok(ctx.undefined())
         })?,
     )?;
     object.set(

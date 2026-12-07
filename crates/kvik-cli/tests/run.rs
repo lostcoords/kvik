@@ -244,6 +244,40 @@ fn send_signal(pid: libc::pid_t, signal: libc::c_int) {
     assert_eq!(unsafe { libc::kill(pid, signal) }, 0);
 }
 
+/// Node gives a signal its default action again when the last listener goes, so a signal that the program sends itself
+/// then acts inside `kill`, before more JavaScript runs, also when no event loop turn comes.
+#[test]
+fn a_signal_without_a_listener_acts_inside_kill() {
+    let run = kvik(
+        "signal-in-kill",
+        &[(
+            "main.js",
+            r#"const listener = () => {};
+               process.on("SIGTERM", listener);
+               process.off("SIGTERM", listener);
+               process.kill(process.pid, "SIGTERM");
+               const end = Date.now() + 200;
+               while (Date.now() < end);
+               console.log("after");"#,
+        )],
+        &["run", "main.js"],
+    );
+
+    assert_eq!((run.stdout.as_str(), run.signal), ("", Some(15)));
+}
+
+/// Node warns of an unsettled top-level `await` only when the exit code is 0: a code that the program set stays, quietly.
+#[test]
+fn an_unsettled_top_level_await_with_an_exit_code_ends_with_that_code_and_no_warning() {
+    let run = kvik(
+        "never-with-code",
+        &[("main.js", "process.exitCode = 3;\nawait new Promise(() => {});")],
+        &["run", "main.js"],
+    );
+
+    assert_eq!((run.stderr.as_str(), run.code), ("", Some(3)));
+}
+
 /// Only a program with a main module ends at a fault, so `kvik test` emits no `exit` for one and keeps `exitCode`.
 #[test]
 fn kvik_test_emits_no_exit_for_a_fault() {

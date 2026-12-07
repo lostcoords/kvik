@@ -17,6 +17,9 @@ const NODE_VERSION = "26.10.0";
 
 const facts = native.processFacts();
 
+/** The `setImmediate` of kvik, which a program that replaces the global does not change. */
+const queueImmediate = setImmediate;
+
 /** The class of `process`, which Node names `process`. */
 const ProcessClass = function process() {} as unknown as { prototype: object };
 Object.setPrototypeOf(ProcessClass.prototype, EventEmitter.prototype);
@@ -279,6 +282,12 @@ native.processSetSignalHook((name, number) => {
   return true;
 });
 
+process.on("removeListener", function unwatchSignal(name: unknown) {
+  if (typeof name === "string" && name.startsWith("SIG") && process.listenerCount(name) === 0) {
+    native.processUnwatchSignal(name);
+  }
+});
+
 process.on("newListener", function watchSignal(name: unknown) {
   if (typeof name !== "string" || !name.startsWith("SIG") || process.listenerCount(name) > 0) return;
   const failure = native.processWatchSignal(name);
@@ -316,15 +325,28 @@ function dataProperty(object: object, key: string): unknown {
   return undefined;
 }
 
+/** `text` cut as V8 cuts a long text of a reason: over 128 characters, `head` first and `tail` last ones. */
+function cut(text: string, head: number, tail: number): string {
+  return text.length > 128 ? `${text.slice(0, head)}...<omitted>...${text.slice(text.length - tail)}` : text;
+}
+
 /**
- * `value` as V8 writes a reason without a call of its methods: the source of a function, `Name: message` of an error,
- * `#<Name>` for an object whose `toString` is the one of `Object`, else its tag.
+ * `value` as V8 writes a reason, with no call of a getter or a method of the program: the source of a function,
+ * `Name: message` of an error, `#<Name>` for an object whose `toString` is the one of `Object`, else its tag.
  */
 function describe(value: unknown): string {
-  if (typeof value === "function") return Function.prototype.toString.call(value);
+  if (typeof value === "function") return cut(Function.prototype.toString.call(value), 111, 2);
+  if (typeof value === "symbol") return `Symbol(${cut(value.description ?? "", 56, 56)})`;
   if (typeof value !== "object" || value === null) return String(value);
-  if (value instanceof Error) return Error.prototype.toString.call(value);
-  const name = (dataProperty(value, "constructor") as { name?: unknown } | undefined)?.name;
+  if (value instanceof Error) {
+    const name = dataProperty(value, "name");
+    const message = dataProperty(value, "message");
+    const head = typeof name === "string" ? name : "Error";
+    const text = typeof message === "string" ? message : "";
+    return head === "" ? text : text === "" ? head : `${head}: ${text}`;
+  }
+  const maker = dataProperty(value, "constructor");
+  const name = typeof maker === "function" ? dataProperty(maker, "name") : undefined;
   if (dataProperty(value, "toString") === Object.prototype.toString && typeof name === "string" && name !== "") {
     return `#<${name}>`;
   }
@@ -358,17 +380,19 @@ function rejectionError(reason: unknown): unknown {
  * the loop turns once more and `beforeExit` comes again.
  */
 function uncaught(error: unknown, origin: string): void {
+  let handled = false;
   try {
     process.emit("uncaughtExceptionMonitor", error, origin);
-    if (process.listenerCount("uncaughtException") > 0) {
-      process.emit("uncaughtException", error, origin);
-      setImmediate(() => {});
-      return;
-    }
+    handled = process.listenerCount("uncaughtException") > 0;
+    if (handled) process.emit("uncaughtException", error, origin);
   } catch (thrown) {
     exiting = true;
     setExitCode(7);
     throw thrown;
+  }
+  if (handled) {
+    queueImmediate(() => {});
+    return;
   }
   if (!exiting) {
     exiting = true;
