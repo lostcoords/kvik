@@ -1,0 +1,40 @@
+# kvik website
+
+VitePress builds the public Markdown in `../docs/index.md` and `../docs/guide/`. The older design notes in `../docs/` are not published. Generated pages and caches live in `../target/`.
+
+```sh
+mise run site        # http://127.0.0.1:5173
+mise run site-check  # format, example types, production build, links, and benchmark data
+```
+
+The build uses Node only as website tooling. kvik itself does not require Node.
+
+## Deployment
+
+The draft deploys from the `site` branch through `.github/workflows/site.yml`. Pull requests build and check without deploying.
+
+To publish the draft:
+
+1. Push `site` to GitHub.
+2. Set repository Settings → Pages → Source to **GitHub Actions**.
+3. Set the custom domain to **kvik.lostcoords.com** in those settings. A `CNAME` artifact alone does not configure an Actions deployment.
+4. Allow `site` to deploy to the `github-pages` environment if its branch policy is restricted.
+5. Apply the DNS-only CNAME in `lostcoords-infra/terraform/cloudflare-dns.tf`, pointing `kvik.lostcoords.com` to `lostcoords.github.io`. Configure the Pages domain before adding DNS.
+6. Run the Site workflow and enable **Enforce HTTPS** when GitHub issues its certificate.
+
+The site uses `/` as its base path for the custom domain, not `/kvik/`.
+
+When the copy is ready, change the workflow's push branch and both deployment conditions from `site` to `main`. Change the edit-link branch in `.vitepress/config.mjs` too, then merge into `main`.
+
+## Benchmarks
+
+`benchmarks.mjs` is the dataset for both the homepage charts and the full results table. `benchmarks.txt` retains the measured output; the site check compares the published numbers with it. CI builds the site but does not rerun benchmarks.
+
+To refresh the data:
+
+1. Run `mise run bench-runtimes` on an otherwise quiet machine.
+2. Keep the output in `website/benchmarks.txt`, with the commit, date, machine, and load.
+3. Update `website/benchmarks.mjs` from that output.
+4. Run `mise run site-check`.
+
+All bars start at zero. Each chart has its own scale. Size and memory are MiB, even though the runner currently labels them MB.

@@ -1,0 +1,22 @@
+{
+  "name": "kvik-site",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "vitepress build",
+    "dev": "vitepress dev --host 127.0.0.1 --strictPort",
+    "preview": "vitepress preview --host 127.0.0.1 --strictPort",
+    "check": "node check.mjs"
+  },
+  "engines": {
+    "node": ">=24"
+  },
+  "dependencies": {
+    "vitepress": "1.6.4"
+  },
+  "overrides": {
+    "vitepress": {
+      "vite": "6.4.6"
+    }
+  }
+}

@@ -16,3 +16,6 @@ notes/
 
 # The compat suite installs its packages and works in target/.
 compat/packages/node_modules/
+
+# Website dependencies. Generated pages and caches live in target/.
+website/node_modules/
