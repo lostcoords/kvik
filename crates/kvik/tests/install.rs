@@ -11,19 +11,14 @@ async fn each_feature_gives_its_modules_and_its_globals_only_in_a_build_with_it(
         ("node:fs/promises", cfg!(feature = "fs")),
         ("node:path", true),
         ("node:net", cfg!(feature = "net")),
-        ("kvik:process", cfg!(feature = "process")),
+        ("node:child_process", cfg!(feature = "process")),
     ] {
         let imported = runtime.import(name).await;
         if built {
             assert!(imported.is_ok(), "{name}: {imported:?}");
         } else {
             let text = imported.unwrap_err().to_string();
-            let message = if name.starts_with("node:") {
-                format!("No such built-in module: {name}")
-            } else {
-                format!("no built-in module has the name '{name}'")
-            };
-            assert!(text.contains(&message), "{text}");
+            assert!(text.contains(&format!("No such built-in module: {name}")), "{text}");
         }
     }
     let globals = runtime

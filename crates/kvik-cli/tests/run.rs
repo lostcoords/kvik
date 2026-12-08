@@ -39,8 +39,8 @@ fn a_program_gets_the_arguments_after_its_file_and_writes_to_stdout_and_stderr()
         "output",
         &[(
             "main.ts",
-            r#"import { args } from "kvik:process";
-               const text: string = JSON.stringify(args);
+            r#"import { argv } from "node:process";
+               const text: string = JSON.stringify(argv.slice(2));
                console.log(text, import.meta.main);
                console.error("to stderr");"#,
         )],
@@ -206,8 +206,7 @@ fn a_waiting_timer_keeps_the_program_alive_and_exit_code_is_its_code() {
         "timer",
         &[(
             "main.js",
-            r#"import process from "kvik:process";
-               setTimeout(() => { console.log("fired"); process.exitCode = 4; }, 30);"#,
+            r#"setTimeout(() => { console.log("fired"); process.exitCode = 4; }, 30);"#,
         )],
         &["run", "main.js"],
     );
@@ -530,7 +529,7 @@ fn exit_ends_the_program_at_once_with_its_code() {
         "exit",
         &[(
             "main.ts",
-            r#"import { exit } from "kvik:process";
+            r#"import { exit } from "node:process";
                setTimeout(() => console.log("timer"), 0);
                console.log("before");
                exit(3);
@@ -583,9 +582,9 @@ fn a_child_that_ended_keeps_nothing_alive() {
         "child",
         &[(
             "main.js",
-            r#"import { Command } from "kvik:process";
-               const child = new Command("true").spawn();
-               console.log((await child.status).success);"#,
+            r#"import { spawn } from "node:child_process";
+               const child = spawn("true");
+               child.on("exit", (code) => console.log(code === 0));"#,
         )],
         &["run", "main.js"],
     );

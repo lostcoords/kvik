@@ -26,7 +26,7 @@ declare module "kvik:internal/net/native" {
   /** End the writes of `connection`: the peer reads its end. */
   export function netShutdown(connection: NetConnection): void;
 
-  /** Close `connection`. Each pending read and write then rejects with an `Interrupted` record. A second call does nothing. */
+  /** Close `connection`. Each pending read and write then rejects with an `ECANCELED` error. A second call does nothing. */
   export function netClose(connection: NetConnection): void;
 
   /** The addresses of a TCP connection, or `undefined` for a Unix socket. */
@@ -58,7 +58,7 @@ declare module "kvik:internal/net/native" {
     listener: NetListener,
   ): { address: string; family: string; port: number } | string | null;
 
-  /** The next connection to `listener`. A closed listener rejects with an `Interrupted` record. */
+  /** The next connection to `listener`. A closed listener rejects with an `ECANCELED` error. */
   export function netAccept(listener: NetListener): Promise<NetConnection>;
 
   /** Close `listener`, and remove the file of a Unix socket. A second call does nothing. */

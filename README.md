@@ -23,7 +23,7 @@ Deno: a core, and a crate for each group of modules.
 | `kvik-node` | The modules of Node that need no system call: `node:buffer`, `node:path`, `node:url`, and the global `Buffer`. |
 | `kvik-fs` | The modules `node:fs` and `node:fs/promises`. |
 | `kvik-net` | The module `node:net`: TCP and Unix sockets. |
-| `kvik-process` | The module `kvik:process`, and the start and the signals of child programs. |
+| `kvik-process` | `node:process` and the global `process`, `node:child_process`, `node:tty`, and the signals. |
 | `kvik-tui` | The terminal interface: the display, the frame loop, and the module `kvik:tui`. |
 | `kvik-term` | A terminal library for Rust, with no JavaScript: raw mode, an input parser, and a cell grid that diffs frames. |
 | `kvik-http` | An HTTP/1.1 client on hyper and rustls, with no JavaScript. |

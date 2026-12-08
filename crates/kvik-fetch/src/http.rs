@@ -1,6 +1,6 @@
 //! The HTTP functions of `kvik:internal/fetch/native`, the native module of `fetch`, on the [`kvik_http::Client`] of the consumer. `httpSend` creates
 //! one request and gives an `HttpBody`. `httpHead` reads its head, `httpRead` reads one chunk, and `httpClose` closes it.
-//! A failure rejects with a record `{ code, message }`, and a close rejects the work in flight with `Interrupted`. Header names and values
+//! A failure rejects with a record `{ code, message }`, and a close rejects the work in flight with `ECANCELED`. Header names and values
 //! cross as JavaScript strings with one character for each byte, as a Web IDL `ByteString` holds them.
 
 use std::cell::RefCell;

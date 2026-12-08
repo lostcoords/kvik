@@ -1,4 +1,4 @@
-//! The native module of `kvik:process` exports what it declares.
+//! The native module of the process modules exports what it declares.
 
 #[tokio::test(flavor = "local")]
 async fn the_native_module_exports_what_it_declares() {

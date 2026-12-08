@@ -5,7 +5,7 @@
 //! - `netListen` binds a path, and `netListenTcp` a host and a port. `netAccept` gives the next connection.
 //!   `netUnlisten` closes, and removes the socket file of a path.
 //! - A failure rejects with the `Error` of Node: `code`, `errno`, `syscall`, and the address. A close rejects each
-//!   pending read and write with `Interrupted`.
+//!   pending read and write with `ECANCELED`.
 
 use std::cell::RefCell;
 use std::io;

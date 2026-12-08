@@ -1,5 +1,5 @@
-//! The process modules of kvik: `node:process` and the global `process`, `node:child_process`, `kvik:process`, and
-//! their native module `kvik:internal/process/native`. A host adds them to a runtime with [`install`], then gives the
+//! The process modules of kvik: `node:process` and the global `process`, `node:child_process`, `node:tty`, and their
+//! native module `kvik:internal/process/native`. A host adds them to a runtime with [`install`], then gives the
 //! arguments with [`set_args`].
 
 mod baked {
@@ -20,10 +20,10 @@ use kvik_core::native::Operations;
 use kvik_core::{Error, Extension, Handle, Runtime};
 pub use tty::restore_terminals;
 
-/// The name of the native module of `kvik:process`.
+/// The name of the native module of the process modules.
 pub const NATIVE: &str = "kvik:internal/process/native";
 
-/// The modules of `kvik:process`. They build on the web globals.
+/// The process modules. They build on the web globals and the modules of Node.
 const EXTENSION: Extension = Extension {
     modules: baked::MODULES,
     native: NATIVE,
@@ -31,7 +31,7 @@ const EXTENSION: Extension = Extension {
     globals: Some("kvik:internal/process/globals"),
 };
 
-/// Add `kvik:process` to `runtime`, before the first import of it.
+/// Add the process modules and the global `process` to `runtime`, before the first script.
 ///
 /// # Errors
 ///
@@ -47,8 +47,8 @@ pub async fn install(runtime: &Runtime) -> Result<(), Error> {
     runtime.with(|ctx| kvik_core::error::caught(ctx, node::set_fault_hook(ctx)))
 }
 
-/// Give `args` to the script as `args` of `kvik:process`, as `Deno.args`: the arguments after the script, and as the
-/// rest of `process.argv`. The default is no arguments. Call it before [`install`], which makes the global `process`.
+/// Give `args` to the script as the rest of `process.argv`: the arguments after the script. The default is no
+/// arguments. Call it before [`install`], which makes the global `process`.
 pub fn set_args(runtime: &Runtime, args: Vec<String>) {
     *host(runtime).args.borrow_mut() = args.into();
 }
@@ -110,30 +110,30 @@ fn emit(runtime: &Runtime, event: &str, code: Option<i32>) -> Result<bool, Error
     })
 }
 
-/// Let `exit` of `kvik:process` call `exit` with the exit code. The function ends the process, after the cleanup of the
+/// Let `process.exit` call `exit` with the exit code. The function ends the process, after the cleanup of the
 /// host, such as a restore of the terminal. When it returns, `exit` throws. The default writes the buffered output, and
 /// ends the process.
 ///
 /// # Panics
 ///
-/// Panics when `runtime` lacks `kvik:process`: call [`install`] first.
+/// Panics when `runtime` lacks the process modules: call [`install`] first.
 pub fn set_exit_function(runtime: &Runtime, exit: impl Fn(i32) + 'static) {
     *host(runtime).exit.borrow_mut() = Rc::new(exit);
 }
 
-/// A reader of the `exitCode` of `kvik:process`, as `Deno.exitCode`: the exit code at the normal end of the program. It
+/// A reader of the exit code of the normal end of the program, which `process.exitCode` sets. It
 /// is 0 until the script sets it. An uncaught exception sets it as Node does, 1, or 7 when a listener of
 /// `uncaughtException` throws, so a fault function of the host reads it too.
 ///
 /// # Panics
 ///
-/// Panics when `runtime` lacks `kvik:process`: call [`install`] first.
+/// Panics when `runtime` lacks the process modules: call [`install`] first.
 pub fn exit_code(runtime: &Runtime) -> impl Fn() -> i32 + Clone + 'static {
     let code = Rc::clone(&host(runtime).exit_code);
     move || code.get()
 }
 
-/// The part of `kvik:process` that the host gives and reads.
+/// The part of the process modules that the host gives and reads.
 struct Host {
     args: RefCell<Rc<[String]>>,
     /// The path of the main module, the second item of `process.argv`.
@@ -192,7 +192,7 @@ impl Default for Host {
     }
 }
 
-/// The part of `kvik:process` of `runtime`, which the first call makes.
+/// The part of the process modules of `runtime`, which the first call makes.
 fn host(runtime: &Runtime) -> Rc<Host> {
     runtime.app_data::<Rc<Host>>().unwrap_or_else(|| {
         let host = Rc::new(Host::default());

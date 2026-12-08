@@ -20,9 +20,9 @@ settles ends with code 1 and a line from kvik.
 
 Preconditions: none beyond the map. First `W=$($V workdir exit)`.
 
-- **exitCode.** `printf 'import process from "kvik:process";\nprocess.exitCode = 3;\n' >"$W/code.ts"`, then
+- **exitCode.** `printf 'process.exitCode = 3;\n' >"$W/code.ts"`, then
   `$V drive exit --expect-code 3 -- kvik run code.ts`. stdout and stderr are empty.
-- **exit() now.** `printf 'import { exit } from "kvik:process";\nsetTimeout(() => console.log("never"), 50);\nexit(4);\n' >"$W/now.ts"`,
+- **process.exit() now.** `printf 'setTimeout(() => console.log("never"), 50);\nprocess.exit(4);\n' >"$W/now.ts"`,
   then `$V drive exit --expect-code 4 -- kvik run now.ts`. stdout is empty.
 - **Uncaught throw.** `echo 'throw new Error("boom");' >"$W/throw.ts"`, then
   `$V drive exit --expect-code 1 -- kvik run throw.ts`. stderr starts with `Error: boom`.

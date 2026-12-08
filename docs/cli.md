@@ -41,7 +41,7 @@ kvik --help
   The first fault ends the program with exit code 1, as in Deno.
 - An error of kvik itself, such as a missing file, is one line on stderr: `kvik: <text>`. The exit code is 1.
 - A bad command line gives the usage on stderr. The exit code is 2.
-- At the normal end, the exit code is `exitCode` (see the JavaScript API), else 0.
+- At the normal end, the exit code is `process.exitCode` (see the JavaScript API), else 0.
 
 ## When a program ends
 
@@ -64,40 +64,23 @@ A pending promise with no such work does not keep the loop alive. When the loop 
 main module has not settled, `kvik run` writes `kvik: the top-level await of <file> never settled` and ends with exit
 code 1, as Deno does ("Top-level await promise never resolved").
 
-`Deno.unrefTimer` does not exist yet.
-
-A spawned child program keeps the loop alive until it ends, as in Deno: `spawn` starts the wait for its status at
-once. `ChildProcess.unref()` of Deno, which lets the program end first, does not exist yet.
+A timer, an immediate, and a child of `node:child_process` keep the loop alive until they end, as in Node, and their
+`unref()` lets the program end first.
 
 ## The JavaScript API
 
-The additions copy the names and the behavior of the `Deno` namespace. A program reads them from `kvik:process`, as
-it reads `env` and `Command` now, and from `import.meta`.
+A program reads its arguments and sets its exit code through the global `process`, which `node:process` exports too,
+as in Node:
 
-| Name | Shape | As in |
-| --- | --- | --- |
-| `args` | `readonly string[]`: the arguments after `<file>`, or all the arguments of a compiled program | `Deno.args` |
-| `exit(code?)` | `(code?: number) => never`: end the process now. The default code is `exitCode`. A code that `exitCode` refuses throws too. | `Deno.exit` |
-| `exitCode` | the exit code at the normal end, 0 by default. A set of a value that is not a number throws a `TypeError`, and a set of NaN, a fraction, or a number outside an `i32` throws a `RangeError`. | `Deno.exitCode` |
-| `import.meta.main` | `true` in the module that `kvik run` or a compiled program starts | `import.meta.main` |
+| Name | Shape |
+| --- | --- |
+| `process.argv` | the path of `kvik`, the absolute path of `<file>`, then the arguments after `<file>`, or all the arguments of a compiled program |
+| `process.exit(code?)` | end the process now, after the `exit` event. The default code is `process.exitCode`. |
+| `process.exitCode` | the exit code at the normal end, `undefined` (0) by default. An integer or a text of one sets it; another value throws `ERR_INVALID_ARG_TYPE`, or `ERR_OUT_OF_RANGE` for a fraction. |
+| `import.meta.main` | `true` in the module that `kvik run` or a compiled program starts |
 
 `import.meta.url`, `import.meta.filename`, and `import.meta.dirname` exist for a file module. A built-in module has only
 `import.meta.url` (its `kvik:` name) and `import.meta.main`, which is `false`.
-
-`exit` does not send the `unload` event that `Deno.exit` sends, because kvik has no `unload` event yet.
-
-An importer cannot assign to an import, so `exitCode` needs an object. The default export of `kvik:process` is that
-object: it holds each export of the module, and `exitCode` is a property with a getter and a setter. Both forms work:
-
-```ts
-import { args, exit } from "kvik:process";
-import process from "kvik:process";
-
-process.exitCode = 1;
-```
-
-This is the one change from Deno: Deno has the global `Deno`, and kvik has modules. The shape of the default export
-is the one of `node:process`, which Deno also gives.
 
 ## Import attributes
 
@@ -229,7 +212,7 @@ const again = await import("../package.json", { with: { type: "json" } });
 ## Decided
 
 - Copy Deno (the user, 2026-12-04).
-- `exitCode`: the default export of `kvik:process`, as above.
+- The arguments and the exit code: the global `process` of Node.
 - macOS: an ad-hoc signature, as `deno compile` gives. `codesign` refuses a file with bytes after `__LINKEDIT`
   ("main executable failed strict validation"), so `kvik compile` removes the signature of the copy, appends the
   payload, grows the segment `__LINKEDIT` to the end of the file, and signs with `codesign --force -s -`. `codesign
@@ -244,7 +227,7 @@ Each step is one commit, and `mise run check` passes after each one.
 
 1. The end of the loop: the timer future stops with the last timer, and `Runtime::wait_for_idle`. Tests: a pending
    timer keeps the runtime busy, a cleared interval does not, and a promise that never settles does not.
-2. The JavaScript API: `args`, `exit`, `exitCode`, the default export of `kvik:process`, and `import.meta.main`.
+2. The JavaScript API: the arguments, the exit, the exit code, and `import.meta.main`.
 3. The crate `kvik-cli` with `kvik run`, `--version`, and `--help`: the fault ends the program, and the exit codes.
 4. `Terminal::Auto` in `kvik-tui`: the terminal opens at `Terminal.open` and closes at the end, a fault, an
    `exit`, and a panic.

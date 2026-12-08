@@ -1,18 +1,18 @@
-# Processes (kvik:process)
+# Child processes (node:child_process)
 
-`kvik:process` runs other programs with the `Command` of Deno: `output()` waits and gives the exit code, `success`,
-stdout, and stderr. A command gets the environment of kvik plus its `env`, and a missing program rejects with
-`NotFound`.
+`node:child_process` runs other programs as Node does: `execFile` gives stdout and stderr, and an exit code that is not
+0 rejects with an error that holds `code`. A child gets `process.env` unless the call gives `env`, and a missing
+program fails with `ENOENT`.
 
 ## Sub-features
 
-- `process-output` gives stdout, stderr, the exit code, and `success` of a finished program.
-- `process-env` passes `env` to the program; `env.get` reads a variable of kvik.
-- `process-missing` rejects a program that does not exist with `NotFound`.
+- `process-output` gives stdout, stderr, and the exit code of a finished program.
+- `process-env` passes `env` to the program; `process.env` reads a variable of kvik.
+- `process-missing` fails a program that does not exist with `ENOENT`.
 
 ## How to get to it (user POV)
 
-- `import { Command, env } from "kvik:process";` in a program run by `kvik run`.
+- `import { execFile } from "node:child_process";` in a program run by `kvik run`.
 
 ## Driving it with verify-kvik
 
@@ -22,17 +22,21 @@ Preconditions: none beyond the map.
   ```sh
   W=$($V workdir process)
   cat >"$W/run.ts" <<'EOF'
-  import { Command, env } from "kvik:process";
-  const decoder = new TextDecoder();
-  const out = await new Command("/bin/sh", { args: ["-c", "echo $GREETING; echo oops >&2; exit 7"], env: { GREETING: "hi" } }).output();
-  console.log(JSON.stringify(decoder.decode(out.stdout)), JSON.stringify(decoder.decode(out.stderr)), out.code, out.success);
-  console.log(env.get("HOME") !== undefined);
-  try { await new Command("no-such-program").output(); } catch (error) { console.log((error as Error).name); }
+  import { execFile } from "node:child_process";
+  import { promisify } from "node:util";
+  const run = promisify(execFile);
+  try {
+    await run("/bin/sh", ["-c", "echo $GREETING; echo oops >&2; exit 7"], { env: { GREETING: "hi" } });
+  } catch (error) {
+    console.log(JSON.stringify(error.stdout), JSON.stringify(error.stderr), error.code);
+  }
+  console.log(process.env.HOME !== undefined);
+  try { await run("no-such-program"); } catch (error) { console.log(error.code); }
   EOF
   $V drive process --expect-code 0 -- kvik run run.ts
   ```
-  stdout is `"hi\n" "oops\n" 7 false`, then `true`, then `NotFound`.
+  stdout is `"hi\n" "oops\n" 7`, then `true`, then `ENOENT`.
 
 ## Gotchas
 
-- None known.
+- No `fork` and no IPC channel yet.

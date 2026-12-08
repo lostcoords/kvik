@@ -1,31 +1,26 @@
-//! The natives of `kvik:internal/process/native`, the native module of `kvik:process`: a program that a script starts, without a shell.
-//! - `processSpawn` starts a program and gives its child. `processStatus` gives the status of the leader at its exit.
-//! - `processRead` reads one chunk of stdout or stderr, and gives `undefined` at the end. `processClose` closes a pipe.
-//! - `processKill` sends a signal to the group. `processStop` stops the group.
-//! - `processEnv` reads a variable of the environment of the process.
-//! - `processArgs` gives the arguments of the script. `processExit` ends the process. `processExitCode`
-//!   and `processSetExitCode` read and set the code of the normal end.
+//! The natives of the children of `node:child_process` and of the exit of the process, in
+//! `kvik:internal/process/native`:
+//! - `childSpawn` and `childSpawnSync` start a program; `childStatus` gives its status at its exit.
+//! - `childRead` reads one chunk of stdout or stderr, and gives `undefined` at the end; `childClose` closes a pipe.
+//! - `childWrite` and `childEnd` write and close stdin; `childRef` makes the wait keep the loop alive or not.
+//! - `processExit` ends the process, and `processSetExitCode` sets the code of the normal end.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use kvik_core::engine::{Class, CompletionId, Ctx, Function, Instance, IntoJs, Object, Uint8Array};
-use kvik_core::native::{Operations, reject, spawn_promise_with_id, state};
-use kvik_core::os::OsError;
-use rustix::process::Pid;
+use kvik_core::native::{Operations, spawn_promise_with_id, state};
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::ChildStdin;
 use tokio::sync::watch;
-use tokio_util::sync::CancellationToken;
 
 use crate::Host;
-use crate::programs::{Io, Program, SpawnedStatus, kill_rest_of_group, signal_group, signal_of, spawn_program};
+use crate::programs::{Io, Program, SpawnedStatus, spawn_program};
 
 /// The most bytes of one read.
 const CHUNK: usize = 64 * 1024;
 
-/// A spawned program. The wait of `processStatus` keeps the event loop alive until it ends.
+/// A spawned program. The wait of `childStatus` keeps the event loop alive until it ends.
 pub(crate) struct Child {
     state: Rc<RefCell<ChildState>>,
 }
@@ -36,8 +31,6 @@ impl Class for Child {
 
 /// The mutable state shared with pending status and pipe operations.
 struct ChildState {
-    /// The process, which leads its group when it is detached.
-    pid: Pid,
     /// The pipe of stdin: `None` without one, after its end, or while a write has it.
     stdin: Option<ChildStdin>,
     /// Whether the end came while a write had the pipe: the write drops it then.
@@ -47,24 +40,20 @@ struct ChildState {
     /// stdout, then stderr.
     pipes: [Pipe; 2],
     status: watch::Receiver<SpawnedStatus>,
-    /// The completion of the wait of `processStatus`, which `childRef` references and unreferences.
+    /// The completion of the wait of `childStatus`, which `childRef` references and unreferences.
     exit: Option<CompletionId>,
-    /// A cancel stops the group of a running program.
-    stop: CancellationToken,
 }
 
 impl Child {
     fn new(spawned: crate::programs::Spawned) -> Self {
         Self {
             state: Rc::new(RefCell::new(ChildState {
-                pid: spawned.pid,
                 stdin: spawned.stdin,
                 stdin_ended: false,
                 writes: Operations::default(),
                 pipes: [Pipe::of(spawned.stdout), Pipe::of(spawned.stderr)],
                 status: spawned.status,
                 exit: None,
-                stop: spawned.stop,
             })),
         }
     }
@@ -87,21 +76,8 @@ impl Pipe {
     }
 }
 
-/// Add the functions of the process itself to `object`, the export object of the native module: `processArgs`,
-/// `processExit`, `processExitCode`, and `processSetExitCode`.
+/// Add `processExit` and `processSetExitCode` to `object`, the export object of the native module.
 pub(crate) fn add_own<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::engine::Thrown> {
-    object.set(
-        "processArgs",
-        Function::new(ctx, "processArgs", 0, |ctx, _args| {
-            state::<Rc<Host>>(ctx)?.args.borrow().to_vec().into_js(ctx)
-        })?,
-    )?;
-    object.set(
-        "processExitCode",
-        Function::new(ctx, "processExitCode", 0, |ctx, _args| {
-            state::<Rc<Host>>(ctx)?.exit_code.get().into_js(ctx)
-        })?,
-    )?;
     object.set(
         "processSetExitCode",
         Function::new(ctx, "processSetExitCode", 1, |ctx, args| {
@@ -123,49 +99,11 @@ pub(crate) fn add_own<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kv
     Ok(())
 }
 
-/// Add the functions of `kvik:process` to `object`, and the functions of the pipes.
+/// Add the natives of the children to `object`.
 pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::engine::Thrown> {
     object.set(
-        "processEnv",
-        Function::new(ctx, "processEnv", 1, |ctx, args| {
-            std::env::var(args.get::<String>(0)?).ok().into_js(ctx)
-        })?,
-    )?;
-    object.set(
-        "processSpawn",
-        Function::new(ctx, "processSpawn", 7, |ctx, args| {
-            let env_values = args.get::<Vec<String>>(3)?;
-            let env = env_values
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|[name, value]| (name.clone(), value.clone()))
-                .collect::<BTreeMap<_, _>>();
-            let piped = |keep: bool| if keep { Io::Pipe } else { Io::Ignore };
-            let program = Program {
-                command: args.get(0)?,
-                args: args.get(1)?,
-                argv0: None,
-                cwd: args.get(2)?,
-                env,
-                clear_env: args.get(4)?,
-                stdio: [Io::Ignore, piped(args.get(5)?), piped(args.get(6)?)],
-                detached: true,
-                uid: None,
-                gid: None,
-            };
-            let spawned = spawn_program(&program).map_err(|error| reject(ctx, deno_failure(&program, &error)))?;
-            let pid = spawned.pid.as_raw_nonzero().get();
-            let child = Instance::new(ctx, Child::new(spawned))?;
-            let answer = Object::new(ctx)?;
-            answer.set("child", child)?;
-            answer.set("pid", pid)?;
-            Ok(answer.into_value())
-        })?,
-    )?;
-    object.set(
-        "processStatus",
-        Function::new(ctx, "processStatus", 1, |ctx, args| {
+        "childStatus",
+        Function::new(ctx, "childStatus", 1, |ctx, args| {
             let child = args.get::<Instance<'_, Child>>(0)?;
             let state = Rc::clone(&child.data().state);
             let mut status = state.borrow().status.clone();
@@ -195,64 +133,15 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_c
             promise.into_js(ctx)
         })?,
     )?;
-    add_group_controls(ctx, object)?;
     add_pipes(ctx, object)?;
     add_child(ctx, object)
 }
 
-/// Add `processKill` and `processStop` of `kvik:process`, which act on the process group of a child.
-fn add_group_controls<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::engine::Thrown> {
-    object.set(
-        "processKill",
-        Function::new(ctx, "processKill", 2, |ctx, args| {
-            let child = args.get::<Instance<'_, Child>>(0)?;
-            let name = args.get::<String>(1)?;
-            let state = child.data().state.borrow();
-            let Some(signal) = signal_of(&name) else {
-                return Err(ctx.throw_type_error(&format!("Invalid signal: {name}")));
-            };
-            if state.status.borrow().is_some() {
-                return Err(ctx.throw_type_error("Child process has already terminated"));
-            }
-            signal_group(state.pid, signal).map_err(|error| ctx.throw_error(&error.to_string()))?;
-            Ok(ctx.undefined())
-        })?,
-    )?;
-    object.set(
-        "processStop",
-        Function::new(ctx, "processStop", 1, |ctx, args| {
-            let child = args.get::<Instance<'_, Child>>(0)?;
-            let state = child.data().state.borrow();
-            if state.status.borrow().is_some() {
-                kill_rest_of_group(state.pid);
-            } else {
-                state.stop.cancel();
-            }
-            Ok(ctx.undefined())
-        })?,
-    )
-}
-
-/// The record of the failed start of `program`, as `Deno.Command` gives it.
-fn deno_failure(program: &Program, error: &std::io::Error) -> OsError {
-    let missing_cwd = program.cwd.as_ref().filter(|cwd| !std::path::Path::new(cwd).is_dir());
-    let error = match (error.kind(), missing_cwd) {
-        (std::io::ErrorKind::NotFound, Some(cwd)) => {
-            std::io::Error::new(std::io::ErrorKind::NotFound, format!("No such cwd '{cwd}'"))
-        }
-        (std::io::ErrorKind::NotFound, None) => std::io::Error::from(std::io::ErrorKind::NotFound),
-        _ => std::io::Error::new(error.kind(), error.to_string()),
-    };
-    let mut failure = OsError::new(&error);
-    failure.message = format!("Failed to spawn '{}': {}", program.command, failure.message);
-    failure
-}
-
-/// Add `processRead` and `processClose`.
+/// Add `childRead` and `childClose`.
 fn add_pipes<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::engine::Thrown> {
     object.set(
-        "processRead",
-        Function::new(ctx, "processRead", 2, |ctx, args| {
+        "childRead",
+        Function::new(ctx, "childRead", 2, |ctx, args| {
             let child = args.get::<Instance<'_, Child>>(0)?;
             let stderr = args.get::<bool>(1)?;
             let state = Rc::clone(&child.data().state);
@@ -292,8 +181,8 @@ fn add_pipes<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::
         })?,
     )?;
     object.set(
-        "processClose",
-        Function::new(ctx, "processClose", 2, |ctx, args| {
+        "childClose",
+        Function::new(ctx, "childClose", 2, |ctx, args| {
             let child = args.get::<Instance<'_, Child>>(0)?;
             let stderr = args.get::<bool>(1)?;
             let mut state = child.data().state.borrow_mut();
@@ -332,7 +221,6 @@ fn node_program(args: &kvik_core::engine::Args<'_, '_>) -> Result<Program, kvik_
             .iter()
             .map(|[name, value]| (name.clone(), value.clone()))
             .collect(),
-        clear_env: true,
         stdio: stdio_of(&args.get::<Vec<i32>>(5)?),
         detached: args.get(6)?,
         uid: args.get(7)?,
@@ -353,7 +241,7 @@ fn start_failure<'js>(
 }
 
 /// Add the natives of `node:child_process`: `childSpawn`, `childWrite`, `childEnd`, `childRef`, and `childSpawnSync`.
-/// `processStatus`, `processRead`, and `processClose` serve its children too.
+/// `childStatus`, `childRead`, and `childClose` serve its children too.
 fn add_child<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), kvik_core::engine::Thrown> {
     object.set(
         "childSpawn",

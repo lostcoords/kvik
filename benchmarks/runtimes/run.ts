@@ -9,12 +9,14 @@
  * doubles its start.
  */
 
+import { execFile, spawn } from "node:child_process";
 import { mkdir, readFile, rm, stat } from "node:fs/promises";
-import { Command, env } from "kvik:process";
+import { env } from "node:process";
+import { promisify } from "node:util";
 
 const folder = import.meta.dirname as string;
 const work = `${folder}/../../target/bench-runtimes`;
-const decoder = new TextDecoder();
+const run = promisify(execFile);
 
 /**
  * The stdout of `command` with `args` in the work folder.
@@ -24,9 +26,7 @@ const decoder = new TextDecoder();
  * @returns {Promise<string>} Its stdout, trimmed.
  */
 async function output(command: string, args: string[]): Promise<string> {
-  const result = await new Command(command, { args, cwd: work }).output();
-  if (!result.success) throw new Error(`${command} ${args.join(" ")} failed: ${decoder.decode(result.stderr)}`);
-  return decoder.decode(result.stdout).trim();
+  return (await run(command, args, { cwd: work, maxBuffer: Number.POSITIVE_INFINITY })).stdout.trim();
 }
 
 /**
@@ -37,7 +37,7 @@ async function output(command: string, args: string[]): Promise<string> {
  * @returns {Promise<string>} Its path.
  */
 async function binary(variable: string, name: string): Promise<string> {
-  return env.get(variable) ?? (await output("/bin/sh", ["-c", `command -v ${name}`]));
+  return env[variable] ?? (await output("/bin/sh", ["-c", `command -v ${name}`]));
 }
 
 await rm(work, { recursive: true, force: true });
@@ -66,14 +66,15 @@ function same(name: string): Case {
 }
 
 /**
- * The commands of a case whose script differs for each runtime, as its API does. Bun runs the Node script.
+ * The commands of a case whose script differs between Node and Deno, as their APIs do. kvik and Bun run the Node
+ * script.
  *
- * @param {string} name The case: the scripts are `<name>-kvik.js`, `<name>-node.mjs`, and `<name>-deno.js`.
+ * @param {string} name The case: the scripts are `<name>-node.mjs` and `<name>-deno.js`.
  * @returns {Case} The commands.
  */
 function own(name: string): Case {
   return {
-    kvik: [kvik, "run", `${folder}/${name}-kvik.js`],
+    kvik: [kvik, "run", `${folder}/${name}-node.mjs`],
     node: [node, `${folder}/${name}-node.mjs`],
     bun: [bun, `${folder}/${name}-node.mjs`],
     deno: [deno, "run", "-A", `${folder}/${name}-deno.js`],
@@ -112,7 +113,7 @@ async function measure(command: string[]): Promise<number[]> {
   return [median("time_wall_clock") * 1000, median("time_cpu") * 1000, median("memory_peak_resident") / 1048576];
 }
 
-const server = new Command(node, { args: [`${folder}/server.mjs`], stdout: "null" }).spawn();
+const server = spawn(node, [`${folder}/server.mjs`], { stdio: "ignore" });
 try {
   for (let tries = 0; ; tries++) {
     try {

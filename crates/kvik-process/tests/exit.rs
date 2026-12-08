@@ -1,4 +1,5 @@
-//! The process part of `kvik:process`, as the namespace `Deno`: the arguments of the host, `exit`, and `exitCode`.
+//! The contract of the global `process` with the host: the arguments that it gives, the exit code that it reads, and
+//! the exit function that `process.exit` calls.
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 use std::cell::RefCell;
@@ -6,8 +7,10 @@ use std::rc::Rc;
 
 use kvik_core::Runtime;
 
-async fn runtime(name: &str) -> Runtime {
+async fn runtime(name: &str, main: &str, args: &[&str]) -> Runtime {
     let runtime = kvik_core::testing::runtime(name);
+    kvik_process::set_main(&runtime, main);
+    kvik_process::set_args(&runtime, args.iter().map(|&arg| arg.to_owned()).collect());
     kvik_web::install(&runtime).await.unwrap();
     kvik_node::install(&runtime).await.unwrap();
     kvik_process::install(&runtime).await.unwrap();
@@ -15,78 +18,51 @@ async fn runtime(name: &str) -> Runtime {
 }
 
 #[tokio::test(flavor = "local")]
-async fn a_script_reads_the_arguments_that_the_host_gives() {
-    let runtime = runtime("kvik-process-args").await;
-    kvik_process::set_args(&runtime, vec!["build".to_owned(), "--fast".to_owned()]);
+async fn process_argv_holds_the_main_module_and_the_arguments_that_the_host_gives() {
+    let runtime = runtime("kvik-process-args", "/app/main.ts", &["build", "--fast"]).await;
 
     let result = kvik_core::testing::run_module(
         &runtime,
         "kvik-process-args",
         r#"
-            import process, { args } from "kvik:process";
-            globalThis.result = [JSON.stringify(args), process.args === args, Object.isFrozen(args)].join(" ");
+            import nodeProcess from "node:process";
+            globalThis.result = [nodeProcess === process, JSON.stringify(process.argv.slice(1))].join(" ");
         "#,
     )
     .await;
 
-    assert_eq!(result, r#"["build","--fast"] true true"#);
+    assert_eq!(result, r#"true ["/app/main.ts","build","--fast"]"#);
 }
 
 #[tokio::test(flavor = "local")]
-async fn the_exit_code_of_a_script_reaches_the_host() {
-    let runtime = runtime("kvik-process-exit-code").await;
+async fn the_exit_code_reaches_the_host_and_a_rejected_one_leaves_it() {
+    let runtime = runtime("kvik-process-exit-code", "/main.ts", &[]).await;
+    let code = kvik_process::exit_code(&runtime);
 
     let result = kvik_core::testing::run_module(
         &runtime,
         "kvik-process-exit-code",
         r#"
-            import process from "kvik:process";
-            const before = process.exitCode;
-            process.exitCode = 3;
-            globalThis.result = `${before} ${process.exitCode}`;
-        "#,
-    )
-    .await;
-
-    assert_eq!(result, "0 3");
-    assert_eq!(kvik_process::exit_code(&runtime)(), 3);
-}
-
-#[tokio::test(flavor = "local")]
-async fn an_exit_code_that_is_no_integer_throws_the_errors_of_deno() {
-    let runtime = runtime("kvik-process-exit-code-checks").await;
-
-    let result = kvik_core::testing::run_module(
-        &runtime,
-        "kvik-process-exit-code-checks",
-        r#"
-            import process from "kvik:process";
             const set = (value) => {
               try {
                 process.exitCode = value;
                 return "set";
               } catch (error) {
-                return `${error.name}: ${error.message}`;
+                return error.code;
               }
             };
-            globalThis.result = [set("1"), set(1.5), process.exitCode].join("\n");
+            globalThis.result = [process.exitCode, set("3"), set(1.5), set(true), process.exitCode].join(" ");
         "#,
     )
     .await;
 
-    assert_eq!(
-        result.lines().collect::<Vec<_>>(),
-        [
-            "TypeError: Exit code must be a number, got: 1 (string)",
-            "RangeError: Exit code must be an integer from -2147483648 to 2147483647, got: 1.5",
-            "0",
-        ]
-    );
+    assert_eq!(result, " set ERR_OUT_OF_RANGE ERR_INVALID_ARG_TYPE 3");
+    assert_eq!(code(), 3);
 }
 
 #[tokio::test(flavor = "local")]
-async fn exit_gives_its_code_or_the_exit_code_to_the_host_and_stops_the_script() {
-    let runtime = runtime("kvik-process-exit").await;
+async fn exit_gives_its_code_or_the_exit_code_to_the_host_and_a_rejected_code_never_reaches_it() {
+    let runtime = runtime("kvik-process-exit", "/main.ts", &[]).await;
     let codes = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&codes);
     kvik_process::set_exit_function(&runtime, move |code| seen.borrow_mut().push(code));
@@ -95,18 +71,17 @@ async fn exit_gives_its_code_or_the_exit_code_to_the_host_and_stops_the_script()
         &runtime,
         "kvik-process-exit",
         r#"
-            import process, { exit } from "kvik:process";
             const call = (code) => {
               try {
-                exit(code);
-                return "returned";
+                process.exit(code);
               } catch (error) {
-                return error.message;
+                return error.code ?? error.message;
               }
             };
-            const first = call(4);
+            const lines = [call(4), call(1.5)];
             process.exitCode = 7;
-            globalThis.result = [first, call(), process.exitCode].join("\n");
+            lines.push(call());
+            globalThis.result = lines.join("\n");
         "#,
     )
     .await;
@@ -115,73 +90,16 @@ async fn exit_gives_its_code_or_the_exit_code_to_the_host_and_stops_the_script()
     assert_eq!(
         result.lines().collect::<Vec<_>>(),
         [
-            "The host did not end the process",
-            "The host did not end the process",
-            "7"
+            "the host did not end the process",
+            "ERR_OUT_OF_RANGE",
+            "the host did not end the process"
         ]
     );
 }
 
 #[tokio::test(flavor = "local")]
-async fn exit_and_exit_code_share_one_check_that_reaches_neither_the_host_nor_the_code() {
-    let runtime = runtime("kvik-process-exit-checks").await;
-    let codes = Rc::new(RefCell::new(Vec::new()));
-    let seen = Rc::clone(&codes);
-    kvik_process::set_exit_function(&runtime, move |code| seen.borrow_mut().push(code));
-
-    let result = kvik_core::testing::run_module(
-        &runtime,
-        "kvik-process-exit-checks",
-        r#"
-            import process, { exit } from "kvik:process";
-            const lines = [];
-            const values = [NaN, 1.5, Infinity, 2 ** 31, -(2 ** 31) - 1, "1", null];
-            for (const value of values) {
-              for (const [name, call] of [["exit", () => exit(value)], ["exitCode", () => { process.exitCode = value; }]]) {
-                try {
-                  call();
-                  lines.push(`${name}(${String(value)}) returned`);
-                } catch (error) {
-                  lines.push(`${name}(${String(value)}) ${error.name}`);
-                }
-              }
-            }
-            lines.push(process.exitCode);
-            for (const value of [2 ** 31 - 1, -(2 ** 31)]) {
-              process.exitCode = value;
-              lines.push(process.exitCode);
-            }
-            try { exit(2 ** 31 - 1); } catch {}
-            globalThis.result = lines.join("\n");
-        "#,
-    )
-    .await;
-
-    let mut expected = Vec::new();
-    for (value, class) in [
-        ("NaN", "RangeError"),
-        ("1.5", "RangeError"),
-        ("Infinity", "RangeError"),
-        ("2147483648", "RangeError"),
-        ("-2147483649", "RangeError"),
-        ("1", "TypeError"),
-        ("null", "TypeError"),
-    ] {
-        expected.push(format!("exit({value}) {class}"));
-        expected.push(format!("exitCode({value}) {class}"));
-    }
-    expected.extend(["0", "2147483647", "-2147483648"].map(str::to_owned));
-    assert_eq!(result.lines().map(str::to_owned).collect::<Vec<_>>(), expected);
-    assert_eq!(*codes.borrow(), [i32::MAX]);
-}
-
-#[tokio::test(flavor = "local")]
 async fn a_fault_reaches_the_host_as_it_is_when_the_process_module_cannot_load() {
-    let runtime = kvik_core::testing::runtime("kvik-process-fault-fallback");
-    kvik_process::set_main(&runtime, "/main.ts");
-    kvik_web::install(&runtime).await.unwrap();
-    kvik_node::install(&runtime).await.unwrap();
-    kvik_process::install(&runtime).await.unwrap();
+    let runtime = runtime("kvik-process-fault-fallback", "/main.ts", &[]).await;
     let faults = Rc::new(RefCell::new(Vec::new()));
     let seen = Rc::clone(&faults);
     runtime.set_fault_function(move |error| seen.borrow_mut().push(error.message));

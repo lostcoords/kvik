@@ -1,24 +1,24 @@
 /**
  * The code of `node:child_process`: `spawn`, `exec`, `execFile`, and their sync forms, as `lib/child_process.js` of
- * Node 26 has them, on the natives of `kvik:process`. A child's pipes are streams of `node:stream`. There is no `fork`
- * no IPC channel. Its declaration is `types/child_process.d.ts`.
+ * Node 26 has them, on the natives of `kvik:internal/process/native`. A child's pipes are streams of `node:stream`.
+ * There is no `fork` and no IPC channel. Its declaration is `types/child_process.d.ts`.
  */
 
 import { nextTick } from "kvik:internal/native";
 import { abortError, coded, invalidArgType, invalidArgValue } from "kvik:internal/node/errors";
 import { validateFunction, validateInteger, validateNumber, validateObject } from "kvik:internal/node/validators";
 import {
+  childClose,
   childEnd,
+  childRead,
   childRef,
   childSpawn,
   childSpawnSync,
+  childStatus,
   childWrite,
   type ProcessChild,
   type ProcessFailure,
-  processClose,
   processKillPid,
-  processRead,
-  processStatus,
 } from "kvik:internal/process/native";
 import { inspect } from "kvik:internal/web/format";
 import { Buffer, type BufferEncoding } from "node:buffer";
@@ -175,13 +175,13 @@ const stdioNumbers = (stdio: Stdio[]) => stdio.map((item) => (item === "pipe" ? 
 function outputStream(child: ProcessChild, stderr: boolean): Readable {
   return new Readable({
     read(this: Readable) {
-      processRead(child, stderr).then(
+      childRead(child, stderr).then(
         (chunk) => this.push(chunk === undefined ? null : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.length)),
         (error: Error) => this.destroy(error),
       );
     },
     destroy(error, callback) {
-      processClose(child, stderr);
+      childClose(child, stderr);
       callback(error);
     },
   });
@@ -260,7 +260,7 @@ export class ChildProcess extends EventEmitter {
       else this.stderr = stream;
     }
     this.stdio = [this.stdin, this.stdout, this.stderr];
-    processStatus(started.child).then(
+    childStatus(started.child).then(
       (status) => this.#exited(status.signal === undefined ? status.code : 0, status.signal ?? null),
       (error: Error) => this.emit("error", error),
     );

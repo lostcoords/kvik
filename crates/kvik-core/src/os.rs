@@ -1,43 +1,10 @@
 //! The errors of the operating system. A module of Node throws a [`SystemError`]: the `Error` of Node with the POSIX
-//! name, the error number, the system call, and the paths. `kvik:process` rejects with an [`OsError`], a record
-//! that `kvik:internal/errors` turns into the class of Deno.
+//! name, the error number, the system call, and the paths.
 
 use std::io;
 
-use kvik_engine::{Ctx, IntoJs, Object, Thrown, Value};
+use kvik_engine::{Ctx, IntoJs, Thrown, Value};
 use rustix::io::Errno;
-
-/// The record of an error of the operating system.
-#[derive(Debug)]
-pub struct OsError {
-    /// The class of the error, such as `NotFound`, `TypeError`, or `Error`.
-    pub name: &'static str,
-    /// The POSIX name of the error, such as `ENOENT`, when it has one.
-    pub code: Option<&'static str>,
-    /// The text of the error, and the context that a caller adds.
-    pub message: String,
-}
-
-impl OsError {
-    /// The record of `error`, with the text of `error`, as in Deno.
-    pub fn new(error: &io::Error) -> Self {
-        Self {
-            name: class(error),
-            code: code(error),
-            message: error.to_string(),
-        }
-    }
-}
-
-impl<'js> IntoJs<'js> for OsError {
-    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
-        let record = Object::new(ctx)?;
-        record.set("name", self.name)?;
-        record.set("code", self.code)?;
-        record.set("message", self.message)?;
-        Ok(record.into_value())
-    }
-}
 
 /// An error of the operating system that a module of Node throws: the `Error` of Node with the message
 /// `ENOENT: no such file or directory, open 'a.txt'`, and `errno`, `code`, `syscall`, `path`, and `dest`, in the order
@@ -81,12 +48,8 @@ impl SystemError {
     /// The error of `error` from the system call `syscall`, without paths. An error without a number takes the code of
     /// its kind.
     pub fn new(error: &io::Error, syscall: &'static str) -> Self {
-        if let Some(errno) = Errno::from_io_error(error) {
-            return Self::from_errno(errno, syscall);
-        }
-        let known = code(error).and_then(|name| ERRORS.iter().find(|row| row.1 == name));
-        let (errno, name, text) = known.copied().unwrap_or((Errno::IO, "EIO", "i/o error"));
-        Self::from_row(errno.raw_os_error(), name, text, syscall)
+        let errno = Errno::from_io_error(error).or_else(|| errno_of(error.kind()));
+        Self::from_errno(errno.unwrap_or(Errno::IO), syscall)
     }
 
     /// The error of `errno` from the system call `syscall`, without paths. A number that libuv does not know is
@@ -96,14 +59,10 @@ impl SystemError {
             .iter()
             .find(|row| row.0 == errno)
             .map_or(("UNKNOWN", "unknown error"), |row| (row.1, row.2));
-        Self::from_row(errno.raw_os_error(), name, text, syscall)
-    }
-
-    fn from_row(errno: i32, code: &'static str, description: &'static str, syscall: &'static str) -> Self {
         Self {
-            code,
-            errno: -errno,
-            description,
+            code: name,
+            errno: -errno.raw_os_error(),
+            description: text,
             syscall,
             path: None,
             dest: None,
@@ -198,63 +157,28 @@ const ERRORS: &[(Errno, &str, &str)] = &[
     (Errno::XDEV, "EXDEV", "cross-device link not permitted"),
 ];
 
-/// The class that Deno gives to `error`.
-fn class(error: &io::Error) -> &'static str {
+/// The error number of an error of the kind `kind` without one, as Node names it.
+fn errno_of(kind: io::ErrorKind) -> Option<Errno> {
     use io::ErrorKind;
-    // External: `io::ErrorKind::FilesystemLoop` is unstable, so the error number decides it.
-    if Errno::from_io_error(error) == Some(Errno::LOOP) {
-        return "FilesystemLoop";
-    }
-    match error.kind() {
-        ErrorKind::NotFound => "NotFound",
-        ErrorKind::PermissionDenied => "PermissionDenied",
-        ErrorKind::ConnectionRefused => "ConnectionRefused",
-        ErrorKind::ConnectionReset => "ConnectionReset",
-        ErrorKind::ConnectionAborted => "ConnectionAborted",
-        ErrorKind::NotConnected => "NotConnected",
-        ErrorKind::AddrInUse => "AddrInUse",
-        ErrorKind::AddrNotAvailable => "AddrNotAvailable",
-        ErrorKind::BrokenPipe => "BrokenPipe",
-        ErrorKind::AlreadyExists => "AlreadyExists",
-        ErrorKind::InvalidInput => "TypeError",
-        ErrorKind::InvalidData => "InvalidData",
-        ErrorKind::TimedOut => "TimedOut",
-        ErrorKind::Interrupted => "Interrupted",
-        ErrorKind::WriteZero => "WriteZero",
-        ErrorKind::UnexpectedEof => "UnexpectedEof",
-        ErrorKind::WouldBlock => "WouldBlock",
-        ErrorKind::IsADirectory => "IsADirectory",
-        ErrorKind::NetworkUnreachable => "NetworkUnreachable",
-        ErrorKind::NotADirectory => "NotADirectory",
-        _ => "Error",
-    }
-}
-
-/// The POSIX name of `error`: the name of its error number, else the name of its kind, as Deno and Node give them.
-fn code(error: &io::Error) -> Option<&'static str> {
-    use io::ErrorKind;
-    if let Some(errno) = Errno::from_io_error(error) {
-        return ERRORS.iter().find(|row| row.0 == errno).map(|row| row.1);
-    }
-    match error.kind() {
-        ErrorKind::AddrInUse => Some("EADDRINUSE"),
-        ErrorKind::AddrNotAvailable => Some("EADDRNOTAVAIL"),
-        ErrorKind::ConnectionAborted => Some("ECONNABORTED"),
-        ErrorKind::ConnectionRefused => Some("ECONNREFUSED"),
-        ErrorKind::ConnectionReset => Some("ECONNRESET"),
-        ErrorKind::AlreadyExists => Some("EEXIST"),
-        ErrorKind::Interrupted => Some("EINTR"),
-        ErrorKind::InvalidInput => Some("EINVAL"),
-        ErrorKind::NotFound => Some("ENOENT"),
-        ErrorKind::OutOfMemory => Some("ENOMEM"),
-        ErrorKind::Unsupported => Some("ENOSYS"),
-        ErrorKind::NotConnected => Some("ENOTCONN"),
-        ErrorKind::BrokenPipe => Some("EPIPE"),
-        ErrorKind::TimedOut => Some("ETIMEDOUT"),
-        ErrorKind::PermissionDenied => Some("EACCES"),
-        ErrorKind::WouldBlock => Some("EAGAIN"),
-        _ => None,
-    }
+    Some(match kind {
+        ErrorKind::AddrInUse => Errno::ADDRINUSE,
+        ErrorKind::AddrNotAvailable => Errno::ADDRNOTAVAIL,
+        ErrorKind::ConnectionAborted => Errno::CONNABORTED,
+        ErrorKind::ConnectionRefused => Errno::CONNREFUSED,
+        ErrorKind::ConnectionReset => Errno::CONNRESET,
+        ErrorKind::AlreadyExists => Errno::EXIST,
+        ErrorKind::Interrupted => Errno::INTR,
+        ErrorKind::InvalidInput => Errno::INVAL,
+        ErrorKind::NotFound => Errno::NOENT,
+        ErrorKind::OutOfMemory => Errno::NOMEM,
+        ErrorKind::Unsupported => Errno::NOSYS,
+        ErrorKind::NotConnected => Errno::NOTCONN,
+        ErrorKind::BrokenPipe => Errno::PIPE,
+        ErrorKind::TimedOut => Errno::TIMEDOUT,
+        ErrorKind::PermissionDenied => Errno::ACCESS,
+        ErrorKind::WouldBlock => Errno::AGAIN,
+        _ => return None,
+    })
 }
 
 #[cfg(test)]
@@ -263,22 +187,7 @@ mod tests {
 
     use rustix::io::Errno;
 
-    use super::{OsError, SystemError};
-
-    #[test]
-    fn an_error_number_gives_the_class_the_code_and_the_text_of_deno() {
-        let missing = OsError::new(&Errno::NOENT.into());
-        assert_eq!(missing.name, "NotFound");
-        assert_eq!(missing.code, Some("ENOENT"));
-        assert!(missing.message.ends_with("(os error 2)"), "{}", missing.message);
-
-        let full = OsError::new(&Errno::NOTEMPTY.into());
-        assert_eq!((full.name, full.code), ("Error", Some("ENOTEMPTY")));
-        let looped = OsError::new(&Errno::LOOP.into());
-        assert_eq!((looped.name, looped.code), ("FilesystemLoop", Some("ELOOP")));
-        let invalid = OsError::new(&Errno::INVAL.into());
-        assert_eq!((invalid.name, invalid.code), ("TypeError", Some("EINVAL")));
-    }
+    use super::SystemError;
 
     #[test]
     fn a_system_error_has_the_negative_number_and_the_text_of_libuv() {
@@ -316,16 +225,5 @@ mod tests {
             SystemError::from_errno(Errno::from_raw_os_error(9999), "read").code,
             "UNKNOWN"
         );
-    }
-
-    #[test]
-    fn an_error_without_a_number_takes_the_code_of_its_kind() {
-        let interrupted = OsError::new(&io::Error::new(io::ErrorKind::Interrupted, "operation canceled"));
-        assert_eq!(interrupted.name, "Interrupted");
-        assert_eq!(interrupted.code, Some("EINTR"));
-        assert_eq!(interrupted.message, "operation canceled");
-
-        let data = OsError::new(&io::Error::new(io::ErrorKind::InvalidData, "bad"));
-        assert_eq!((data.name, data.code), ("InvalidData", None));
     }
 }

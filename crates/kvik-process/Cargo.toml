@@ -1,7 +1,7 @@
 [package]
 name = "kvik-process"
 version.workspace = true
-description = "The module kvik:process of kvik: child programs, each in its own process group."
+description = "The process modules of kvik: node:process, node:child_process, and node:tty."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -16,8 +16,7 @@ test = false
 kvik-core.workspace = true
 libc = "0.2"
 rustix = { workspace = true, features = ["fs", "param", "process", "termios"] }
-tokio = { workspace = true, features = ["io-util", "process", "rt", "sync", "time"] }
-tokio-util.workspace = true
+tokio = { workspace = true, features = ["io-util", "process", "rt", "sync"] }
 
 [dev-dependencies]
 kvik-core = { workspace = true, features = ["testing"] }

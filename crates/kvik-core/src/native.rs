@@ -4,16 +4,14 @@
 //! A native that waits for the system gives a promise: [`spawn_promise`] runs a future on the local task set of the
 //! runtime, and [`spawn_blocking`] runs blocking work, such as a read of a file, on a blocking thread of tokio. Each
 //! settles the promise with its output as a macrotask of the event loop. The work holds no JavaScript value: `settle`
-//! turns its output into one on the engine thread. A future that drops
-//! before its output, because [`Operations::close`] aborted it or the runtime stopped, rejects its promise with
-//! `Interrupted`.
+//! turns its output into one on the engine thread. A future that drops before its output, because
+//! [`Operations::close`] aborted it or the runtime stopped, rejects its promise with the `ECANCELED` error of libuv.
 
 mod console;
 mod modules;
 mod workers;
 
 use std::cell::{Cell, RefCell};
-use std::io;
 
 use kvik_engine::{
     Completion, CompletionId, Ctx, FromJs, Function, IntoJs, Object, Persistent, Promise, Thrown, Value,
@@ -21,7 +19,7 @@ use kvik_engine::{
 use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 
-use crate::os::OsError;
+use crate::os::SystemError;
 use crate::runtime::NativeGroup;
 
 pub(crate) use self::workers::Workers;
@@ -61,7 +59,7 @@ impl<T: Send + 'static> Drop for Settle<T> {
 /// Run `future` on the local task set of the runtime, and give the promise of its output: `settle` turns the output
 /// into the value of the promise, as a macrotask of the event loop. An `Err` of `settle` rejects the promise with the
 /// exception, such as the record of [`reject`]. The loop stays alive until the future ends. A future that drops
-/// before its output rejects the promise with `Interrupted`: a runtime that stops drops it at its next await.
+/// before its output rejects the promise with `ECANCELED`: a runtime that stops drops it at its next await.
 ///
 /// # Errors
 ///
@@ -133,7 +131,7 @@ where
 /// Run `work` on a blocking thread, and give the promise of its output: `settle` turns the output into the value of the
 /// promise, as [`spawn_promise`] says. The work runs on one of the few runners of the runtime, as in the pool of libuv;
 /// work after the first of a turn starts when the turn ends. The thread sends the output straight to the event loop. A
-/// panic of `work` rejects the promise with `Interrupted`.
+/// panic of `work` rejects the promise with `ECANCELED`.
 ///
 /// # Errors
 ///
@@ -187,7 +185,7 @@ where
     let completion = ctx.completion(move |ctx, output: Option<T>| {
         let settled = match output {
             Some(output) => settle(ctx, output),
-            None => Err(self::reject(ctx, OsError::new(&interrupted()))),
+            None => Err(canceled(ctx)),
         };
         let (function, value) = match settled {
             Ok(value) => (resolve.restore(ctx), value),
@@ -199,13 +197,22 @@ where
     Ok((promise, Settle(Some(completion)), id))
 }
 
-/// The error of a native future that dropped before its output.
-fn interrupted() -> io::Error {
-    io::Error::new(io::ErrorKind::Interrupted, "operation canceled")
+/// The error of a native operation that ended before its output, as libuv gives a canceled request: `ECANCELED`.
+fn canceled(ctx: Ctx<'_>) -> Thrown {
+    let canceled = SystemError::from_errno(rustix::io::Errno::CANCELED, "");
+    let error = ctx.new_error(canceled.description).and_then(|error| {
+        error.set("errno", canceled.errno)?;
+        error.set("code", canceled.code)?;
+        Ok(error.into_value())
+    });
+    match error {
+        Ok(error) => ctx.throw(error),
+        Err(thrown) => thrown,
+    }
 }
 
 /// The native futures of one resource, such as a socket. [`Operations::close`] and the drop abort each one in flight
-/// and each later one, and its promise rejects with `Interrupted`.
+/// and each later one, and its promise rejects with `ECANCELED`.
 #[derive(Debug, Default)]
 pub struct Operations {
     tasks: RefCell<Vec<AbortHandle>>,

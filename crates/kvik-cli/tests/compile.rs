@@ -49,7 +49,7 @@ fn a_compiled_program_runs_from_memory_with_each_argument_after_its_sources_are_
         &[
             (
                 "app/main.ts",
-                r#"import { args } from "kvik:process";
+                r#"const args = process.argv.slice(2);
                    import { greet } from "./lib/greet.ts";
                    const late = await import(import.meta.dirname + "/lib/late.ts");
                    console.log(greet(late.name), JSON.stringify(args), import.meta.main, import.meta.url);"#,
@@ -124,8 +124,8 @@ fn a_compiled_program_ends_as_kvik_run_ends() {
         "exit",
         &[(
             "tool.ts",
-            r#"import process from "kvik:process";
-               if (process.args[0] === "throw") throw new Error("boom");
+            r#"import process from "node:process";
+               if (process.argv[2] === "throw") throw new Error("boom");
                process.exitCode = 3;"#,
         )],
     );

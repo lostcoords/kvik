@@ -1,4 +1,5 @@
-//! A close of the operations of a resource rejects the one in flight and each later one with `Interrupted`.
+//! A close of the operations of a resource rejects the one in flight and each later one with `ECANCELED`, as libuv
+//! cancels a request.
 #![cfg(feature = "testing")]
 
 use std::rc::Rc;
@@ -43,7 +44,7 @@ async fn a_close_interrupts_the_operation_in_flight_and_each_later_one() {
 
     let source = r#"
         import { close, wait } from "test:operations";
-        const show = (error) => `${error.name} ${error.code} ${error.message}`;
+        const show = (error) => `${error.name} ${error.code} ${error.errno} ${error.message}`;
         const inFlight = wait().then(() => "settled", show);
         await new Promise((resolve) => setTimeout(resolve, 0));
         close();
@@ -55,8 +56,9 @@ async fn a_close_interrupts_the_operation_in_flight_and_each_later_one() {
         .await
         .expect("a close settles the operations");
 
-    assert_eq!(
-        result,
-        "Interrupted EINTR operation canceled\nInterrupted EINTR operation canceled"
+    let canceled = format!(
+        "Error ECANCELED {} operation canceled",
+        -rustix::io::Errno::CANCELED.raw_os_error()
     );
+    assert_eq!(result, format!("{canceled}\n{canceled}"));
 }

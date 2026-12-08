@@ -6,7 +6,7 @@ after the file reaches the program as it is, even one that looks like a flag. `c
 
 ## Sub-features
 
-- `run-args` gives each argument after the file to `args` of `kvik:process`, flags included.
+- `run-args` gives each argument after the file to `process.argv`, after the path of the file, flags included.
 - `run-streams` sends `console.log` to stdout and `console.error` to stderr.
 - `run-main` sets `import.meta.main` to `true` in the entry, `false` in an imported module.
 - `run-ts` runs a TypeScript file with types and interfaces.
@@ -24,7 +24,7 @@ Preconditions: none beyond the map.
   ```sh
   W=$($V workdir run-args)
   cat >"$W/main.ts" <<'EOF'
-  import { args } from "kvik:process";
+  const args = process.argv.slice(2);
   import { imported } from "./part.ts";
   interface Shape { name: string }
   const shape: Shape = { name: "ok" };

@@ -27,7 +27,7 @@ Preconditions: macOS for `compile-signature`.
   W=$($V workdir compile)
   mkdir -p "$W/app/lib"
   cat >"$W/app/main.ts" <<'EOF'
-  import { args } from "kvik:process";
+  const args = process.argv.slice(2);
   import { greet } from "./lib/greet.ts";
   const late = await import(import.meta.dirname + "/lib/late.ts");
   console.log(greet(late.name), JSON.stringify(args), import.meta.main);

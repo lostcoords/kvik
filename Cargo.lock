@@ -742,7 +742,6 @@ dependencies = [
  "rustix",
  "signal-hook",
  "tokio",
- "tokio-util",
 ]
 
 [[package]]

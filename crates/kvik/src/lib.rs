@@ -10,7 +10,7 @@
 //! - [`fetch`] (feature `fetch`, default): the globals `fetch`, `Headers`, `Request`, and `Response`.
 //! - [`fs`] (feature `fs`): the modules `node:fs` and `node:fs/promises`.
 //! - [`net`] (feature `net`): the module `node:net`, TCP and Unix sockets.
-//! - [`process`] (feature `process`): the module `kvik:process`.
+//! - [`process`] (feature `process`): `node:process`, `node:child_process`, `node:tty`, and the global `process`.
 //! - [`tui`] (feature `tui`): the module `kvik:tui`. The host installs it.
 
 pub use kvik_core::*;
