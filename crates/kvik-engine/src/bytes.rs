@@ -10,7 +10,7 @@ use std::ptr;
 
 use kvik_engine_sys as qjs;
 
-use crate::convert::{FromJs, wrong_type};
+use crate::convert::{FromJs, IntoJs, wrong_type};
 use crate::ctx::Ctx;
 use crate::error::{Result, Thrown};
 use crate::object::Object;
@@ -100,20 +100,42 @@ impl<'js> Uint8Array<'js> {
             .then(|| Self(Object::from_value_unchecked(value)))
     }
 
-    /// A copy of the bytes of the array.
+    /// `f` of the bytes of the array, borrowed while it runs. `f` must run no JavaScript, which could detach or resize
+    /// the buffer under it. Making a string runs none, and `self` keeps the buffer alive.
     ///
     /// # Errors
     ///
     /// Throws a `TypeError` when the buffer of the array is detached or out of bounds.
-    pub fn to_vec(&self) -> Result<Vec<u8>> {
+    fn with_bytes<R>(&self, f: impl FnOnce(&[u8]) -> R) -> Result<R> {
         let mut length = 0;
         // SAFETY: QuickJS writes the length, and gives the block or null, with a `TypeError` for a detached buffer.
         let data = unsafe { qjs::JS_GetUint8Array(self.ctx().as_ptr(), &raw mut length, self.0.as_raw()) };
         if data.is_null() {
             return Err(Thrown);
         }
-        // SAFETY: the block holds `length` bytes, and no JavaScript runs during the copy.
-        Ok(unsafe { std::slice::from_raw_parts(data, length) }.to_vec())
+        // SAFETY: the block holds `length` bytes, and no JavaScript runs while `f` borrows them.
+        Ok(f(unsafe { std::slice::from_raw_parts(data, length) }))
+    }
+
+    /// A copy of the bytes of the array.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `TypeError` when the buffer of the array is detached or out of bounds.
+    pub fn to_vec(&self) -> Result<Vec<u8>> {
+        self.with_bytes(<[u8]>::to_vec)
+    }
+
+    /// The string of the bytes when they are valid UTF-8, made from them with no copy in between, else `None`.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `TypeError` when the buffer of the array is detached or out of bounds, and fails when the engine is
+    /// out of memory.
+    pub fn to_utf8_string(&self) -> Result<Option<Value<'js>>> {
+        let ctx = self.ctx();
+        self.with_bytes(|bytes| std::str::from_utf8(bytes).ok().map(|text| text.into_js(ctx)))?
+            .transpose()
     }
 }
 

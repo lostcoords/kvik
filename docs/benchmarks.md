@@ -374,6 +374,25 @@ average 5 to 6, release profile, Node 26.10.0, 9 runs, alternating. Median (rang
 | fs-sync/existsSync-missing x200k | 279 (273–292) | 102 (100–105) | 93 (92–106) | 0.37× |
 | fs-sync/readFileSync-utf8 x50k | 710 (695–781) | 698 (685–739) | 531 (525–557) | 0.98× |
 
+### Text decoded from the bytes of the array (KVIK-32, 2026-12-08)
+
+The close-out check of KVIK-32 found `readFileSync(path, "utf8")` slower than on rquickjs: `decodeText` copied the
+bytes out of the `Uint8Array`, built a Rust `String`, and QuickJS built its string from that, about 4 MB of copies for
+a 1.35 MB file. Now `Uint8Array::to_utf8_string` validates the bytes in place and QuickJS builds the string from them;
+invalid or incomplete UTF-8 keeps the copying path. Release, Apple arm64, load average 3 to 8, hyperfine 2, 5 rounds
+that alternate the binaries, 10 runs each, 2 warmups. Median of the round medians (range). No errors.
+
+| case | rquickjs 8e255e75 | 799d028f (switch) | this change | peak MB rquickjs / switch / this |
+| --- | --- | --- | --- | --- |
+| `readFileSync` of 1.35 MB, `"utf8"`, x50 | 13.8 (13.5–15.8) | 16.4 (15.9–17.5) | 11.5 (11.1–12.2) | 9.5 / 13.2 / 8.3 |
+| `TextDecoder.decode` of 1.35 MB, x50 | 13.0 (12.9–13.5) | – | 11.3 (11.2–12.4) | 9.2 / – / 9.2 |
+| `readFileSync` of 1.35 MB as bytes, x50 | 6.6 (6.6–6.9) | – | 7.0 (7.0–7.1) | 6.8 / – / 6.9 |
+| hello | 3.6 (3.6–3.6) | 3.4 (3.4–3.4) | 4.0 (3.9–4.4) | 5.0 / 4.6 / 5.1 |
+
+The bytes-only read and the hello are 0.4 ms slower than at the switch: that is the start of the Node modules added
+since (KVIK-24, KVIK-25), not the engine. The switch itself: JSON 10k objects 313.6 → 306.7 ms, CPU mix 157.8 → 142.0
+ms, against rquickjs, with the same method.
+
 ## kvik, Node, Bun, and Deno
 
 `mise run bench-runtimes` compares the four runtimes on the work of a CLI. It builds a release kvik, pins Node,

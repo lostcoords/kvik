@@ -178,6 +178,33 @@ fn reading_bytes_copies_them_and_a_detached_buffer_fails() {
 }
 
 #[test]
+fn the_string_of_bytes_reads_only_valid_utf8_of_the_view_and_a_detached_buffer_fails() {
+    let engine = engine();
+    let ctx = engine.ctx();
+    let array = |source: &str| Uint8Array::from_value(ctx.eval(source, "test.js").unwrap()).unwrap();
+
+    let view =
+        array("new Uint8Array([0x78, 0xc3, 0xa9, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80, 0x79]).subarray(1, 10)");
+    assert_eq!(text(&view.to_utf8_string().unwrap().unwrap()), "é€😀");
+    assert!(
+        array("new Uint8Array([0x61, 0xe2, 0x82])")
+            .to_utf8_string()
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        array("new Uint8Array([0x61, 0xff, 0x62])")
+            .to_utf8_string()
+            .unwrap()
+            .is_none()
+    );
+
+    let detached = array("const kept = new Uint8Array([0x61]); kept.buffer.transfer(); kept");
+    assert!(detached.to_utf8_string().is_err());
+    assert!(caught_message(ctx).contains("detached"));
+}
+
+#[test]
 fn only_a_uint8_array_converts_to_one() {
     let engine = engine();
     let ctx = engine.ctx();

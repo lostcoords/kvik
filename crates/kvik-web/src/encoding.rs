@@ -1,10 +1,12 @@
 //! The text functions of `kvik:internal/web/native`: UTF-8 for `TextEncoder` and `TextDecoder`, whose text is well
 //! formed because `TextEncoder` replaces each lone surrogate first, and the width of text for `inspect`.
 
-use kvik_core::engine::{Ctx, Function, IntoJs, Object, Thrown};
+use kvik_core::engine::{Ctx, Function, IntoJs, Object, Thrown, Uint8Array};
 use unicode_width::UnicodeWidthChar;
 
-/// Add `encodeText`, `decodeText`, and `textWidth` to `object`, the export object of the native module.
+/// Add `encodeText`, `decodeText`, and `textWidth` to `object`, the export object of the native module. `decodeText`
+/// makes the string of valid UTF-8 straight from the bytes of the array, and copies them only to replace an invalid
+/// sequence or to keep an incomplete one.
 pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     object.set(
         "encodeText",
@@ -15,9 +17,14 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
     object.set(
         "decodeText",
         Function::new(ctx, "decodeText", 3, |ctx, args| {
-            let bytes = args.get::<Vec<u8>>(0)?;
-            let Some((text, rest)) = decode(&bytes, args.get(1)?, args.get(2)?) else {
-                return Err(ctx.throw_type_error("the bytes are not valid UTF-8"));
+            let array = args.get::<Uint8Array<'_>>(0)?;
+            let (text, rest) = if let Some(text) = array.to_utf8_string()? {
+                (text, 0)
+            } else {
+                let Some((text, rest)) = decode(&array.to_vec()?, args.get(1)?, args.get(2)?) else {
+                    return Err(ctx.throw_type_error("the bytes are not valid UTF-8"));
+                };
+                (text.into_js(ctx)?, rest)
             };
             let decoded = Object::new(ctx)?;
             decoded.set("text", text)?;
