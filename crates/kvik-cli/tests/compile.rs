@@ -88,6 +88,37 @@ fn a_compiled_program_runs_from_memory_with_each_argument_after_its_sources_are_
 }
 
 #[test]
+fn a_compiled_program_holds_each_file_of_an_import_of_type_json_or_text() {
+    let folder = project(
+        "attributes",
+        &[
+            ("app/package.json", r#"{ "version": "1.2.3" }"#),
+            ("app/skills/SKILL.md", "# Skill\n"),
+            (
+                "app/cli/main.ts",
+                r#"import { version } from "../package.json" with { type: "json" };
+                   import { skill } from "./skill.ts";
+                   const again = await import("../package.json", { with: { type: "json" } });
+                   console.log(version, again.version, JSON.stringify(skill));"#,
+            ),
+            (
+                "app/cli/skill.ts",
+                r#"import text from "../skills/SKILL.md" with { type: "text" };
+                   export const skill: string = text;"#,
+            ),
+        ],
+    );
+
+    let compiled = run(kvik(), &folder, &["compile", "-o", "bin/vostro", "app/cli/main.ts"]);
+    assert_eq!(compiled.code, Some(0), "{}", compiled.stderr);
+    std::fs::remove_dir_all(folder.join("app")).unwrap();
+    let ran = run(&folder.join("bin/vostro"), &folder, &[]);
+
+    assert_eq!(ran.stderr, "");
+    assert_eq!(ran.stdout, "1.2.3 1.2.3 \"# Skill\\n\"\n");
+}
+
+#[test]
 fn a_compiled_program_ends_as_kvik_run_ends() {
     let folder = project(
         "exit",

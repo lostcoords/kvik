@@ -5,12 +5,13 @@
 //! The padding ends the block at an offset that is a multiple of 16, where `codesign` puts the signature. On macOS the
 //! code signature comes after the block, inside `__LINKEDIT`.
 //!
-//! The payload is the entry, the modules (each one its path below the folder of the program, and its bytecode), and the
-//! aliases (each one an absolute path that a source imports, and the path of its module). The name of a module is its
+//! The payload is the entry, the modules (each one its path below the folder of the program, and its bytecode or its
+//! JavaScript), the texts (each file that an import with attributes reads, by its path), and the aliases (each one an absolute path that a source imports, and the path of its module). The name of a module is its
 //! path below [`VIRTUAL_ROOT`], so a relative import in its bytecode resolves among the modules, and a stack names the
 //! file in the program and not the folder of the compile. An alias finds the module of an absolute import.
 
 use std::collections::BTreeMap;
+use std::collections::btree_map::Entry;
 use std::error::Error;
 use std::fmt;
 use std::fs::File;
@@ -24,10 +25,14 @@ const MAGIC: &[u8; 8] = b"KVIKPROG";
 /// The folder of the names of the modules of a compiled program.
 const VIRTUAL_ROOT: &str = "/kvik-program";
 
-/// The engine that wrote the bytecode. QuickJS reads only bytecode of its own build, so a start checks it.
+/// The layout of the payload. A change of the layout raises it, so a start refuses a payload of another layout.
+const LAYOUT: u32 = 2;
+
+/// The engine that wrote the bytecode, and the layout of the payload. QuickJS reads only bytecode of its own build, so
+/// a start checks it.
 fn stamp() -> String {
     format!(
-        "kvik {} {} le",
+        "kvik {} {} le layout {LAYOUT}",
         env!("CARGO_PKG_VERSION"),
         kvik_engine::QUICKJS_VERSION.trim()
     )
@@ -50,7 +55,34 @@ const MACH_O_PAGE: u64 = 0x4000;
 struct CompiledModule {
     /// The path below the folder of the program, with `/`.
     path: String,
-    bytecode: Vec<u8>,
+    body: Body,
+}
+
+/// What a module of a compiled program holds.
+#[derive(Debug, Clone)]
+pub(crate) enum Body {
+    /// The bytecode of a JavaScript module.
+    Bytecode(Vec<u8>),
+    /// The JavaScript of a module with an import with attributes, which compiles at the start: the bytecode of
+    /// QuickJS-NG drops import attributes.
+    JavaScript(String),
+}
+
+impl Body {
+    /// The tag of the body in the payload.
+    fn tag(&self) -> u8 {
+        match self {
+            Self::Bytecode(_) => 0,
+            Self::JavaScript(_) => 1,
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Bytecode(bytes) => bytes,
+            Self::JavaScript(text) => text.as_bytes(),
+        }
+    }
 }
 
 /// The modules of a program as bytecode, and its entry. [`Program::compile`] makes one from files, and
@@ -61,6 +93,8 @@ pub struct Program {
     /// The path of the entry below the folder of the program.
     entry: String,
     modules: Vec<CompiledModule>,
+    /// Each file that an import with attributes reads: its path below the folder of the program, and its text.
+    texts: Vec<(String, String)>,
     /// Each absolute path that a source imports, and the path of its module.
     aliases: Vec<(String, String)>,
     /// The folder below which the modules are: the folder of the executable, or the common folder of the files.
@@ -82,8 +116,8 @@ impl Error for CompileError {}
 impl Program {
     /// Compile the program of `entry`, with the modules of `includes` that no static import reaches. It follows each
     /// static `import`, each `export ... from`, and each `import()` of a literal with a relative or an absolute path, as
-    /// `deno compile` does, strips each `.ts` file, and compiles each module to bytecode. A built-in name such as
-    /// `node:fs` stays out: the binary has it.
+    /// `deno compile` does, strips each `.ts` file, and compiles each module to bytecode. The file of an import with
+    /// attributes, such as `type: "json"`, goes in as its text, and a module with such an import as its JavaScript. A built-in name such as `node:fs` stays out: the binary has it.
     ///
     /// # Errors
     ///
@@ -100,49 +134,68 @@ impl Program {
         }
 
         let mut sources = BTreeMap::new();
+        let mut texts = BTreeMap::new();
         let mut absolute = BTreeMap::new();
         while let Some(path) = queue.pop() {
             if sources.contains_key(&path) {
                 continue;
             }
-            let (javascript, names) = javascript_of(&path)?;
-            for name in names {
-                if let Some(imported) = imported_path(&path, &name) {
-                    if !imported.is_file() {
-                        return Err(CompileError(format!(
-                            "{} imports {name}, and {} is no file",
-                            path.display(),
-                            imported.display()
-                        )));
-                    }
-                    if Path::new(&name).is_absolute() {
-                        absolute.insert(text_of(&imported)?.to_owned(), imported.clone());
-                    }
+            let (javascript, imports) = javascript_of(&path)?;
+            let typed = imports.iter().any(|import| !import.attributes.is_empty());
+            for kvik_build::Import { name, attributes } in imports {
+                let Some(imported) = imported_path(&path, &name) else {
+                    continue;
+                };
+                if !imported.is_file() {
+                    return Err(CompileError(format!(
+                        "{} imports {name}, and {} is no file",
+                        path.display(),
+                        imported.display()
+                    )));
+                }
+                if Path::new(&name).is_absolute() {
+                    absolute.insert(text_of(&imported)?.to_owned(), imported.clone());
+                }
+                if attributes.is_empty() {
                     queue.push(imported);
+                } else if let Entry::Vacant(entry) = texts.entry(imported) {
+                    let text = read(entry.key())?;
+                    entry.insert(text);
                 }
             }
-            sources.insert(path, javascript);
+            sources.insert(path, (javascript, typed));
         }
 
-        let folder = common_folder(sources.keys());
+        let folder = common_folder(sources.keys().chain(texts.keys()));
         let below = |path: &Path| -> Result<String, CompileError> {
             Ok(text_of(path.strip_prefix(&folder).unwrap_or(path))?.replace('\\', "/"))
         };
         let mut named = Vec::with_capacity(sources.len());
-        for (path, javascript) in &sources {
+        for (path, (javascript, _)) in &sources {
             named.push((virtual_name(&below(path)?), javascript.clone()));
         }
         let compiled = kvik_build::compile(&named).map_err(|error| CompileError(error.to_string()))?;
+        let bodies = sources.values().zip(compiled).map(|((javascript, typed), bytecode)| {
+            if *typed {
+                Body::JavaScript(javascript.clone())
+            } else {
+                Body::Bytecode(bytecode)
+            }
+        });
         let modules = sources
             .keys()
-            .zip(compiled)
-            .map(|(path, bytecode)| {
+            .zip(bodies)
+            .map(|(path, body)| {
                 Ok(CompiledModule {
                     path: below(path)?,
-                    bytecode,
+                    body,
                 })
             })
             .collect::<Result<Vec<_>, CompileError>>()?;
+        let texts = texts
+            .into_iter()
+            .map(|(path, text)| Ok((below(&path)?, text)))
+            .collect::<Result<_, CompileError>>()?;
         let aliases = absolute
             .into_iter()
             .map(|(name, path)| Ok((name, below(&path)?)))
@@ -150,6 +203,7 @@ impl Program {
         Ok(Self {
             entry: below(&entry)?,
             modules,
+            texts,
             aliases,
             folder,
         })
@@ -211,15 +265,18 @@ impl Program {
         self.folder.join(&self.entry)
     }
 
-    /// Each module: its name, the path that `import.meta` shows for it, and its bytecode.
-    pub(crate) fn into_modules(self) -> impl Iterator<Item = (String, PathBuf, Vec<u8>)> {
-        self.modules.into_iter().map(move |module| {
-            (
-                virtual_name(&module.path),
-                self.folder.join(&module.path),
-                module.bytecode,
-            )
-        })
+    /// Each module: its name, the path that `import.meta` shows for it, and its body.
+    pub(crate) fn into_modules(self) -> impl Iterator<Item = (String, PathBuf, Body)> {
+        self.modules
+            .into_iter()
+            .map(move |module| (virtual_name(&module.path), self.folder.join(&module.path), module.body))
+    }
+
+    /// Each file that an import with attributes reads: its name, the path that names it, and its text.
+    pub(crate) fn texts(&self) -> impl Iterator<Item = (String, PathBuf, &str)> {
+        self.texts
+            .iter()
+            .map(|(path, text)| (virtual_name(path), self.folder.join(path), text.as_str()))
     }
 
     /// Each absolute path that a source imports, and the name of its module.
@@ -275,8 +332,15 @@ impl Program {
         put_count(&mut payload, self.modules.len());
         for module in &self.modules {
             put_text(&mut payload, &module.path);
-            payload.extend_from_slice(&(module.bytecode.len() as u64).to_le_bytes());
-            payload.extend_from_slice(&module.bytecode);
+            let bytes = module.body.bytes();
+            payload.push(module.body.tag());
+            payload.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+            payload.extend_from_slice(bytes);
+        }
+        put_count(&mut payload, self.texts.len());
+        for (path, text) in &self.texts {
+            put_text(&mut payload, path);
+            put_text(&mut payload, text);
         }
         put_count(&mut payload, self.aliases.len());
         for (path, module) in &self.aliases {
@@ -300,13 +364,23 @@ fn virtual_name(below: &str) -> String {
     format!("{VIRTUAL_ROOT}/{below}")
 }
 
-/// The JavaScript of the module file `path`, and the names that it imports.
-fn javascript_of(path: &Path) -> Result<(String, Vec<String>), CompileError> {
-    let source = std::fs::read_to_string(path)
-        .map_err(|error| CompileError(format!("cannot read {}: {error}", path.display())))?;
+/// The text of the file `path`.
+fn read(path: &Path) -> Result<String, CompileError> {
+    std::fs::read_to_string(path).map_err(|error| CompileError(format!("cannot read {}: {error}", path.display())))
+}
+
+/// The JavaScript of the module file `path`, and its imports.
+fn javascript_of(path: &Path) -> Result<(String, Vec<kvik_build::Import>), CompileError> {
+    let source = read(path)?;
     let javascript = match path.extension().and_then(|extension| extension.to_str()) {
         Some("ts") => kvik_build::strip(path, &source).map_err(CompileError)?,
         Some("js") => source,
+        Some("json") => {
+            return Err(CompileError(format!(
+                "cannot compile {}: a .json module needs the import attribute type: \"json\"",
+                path.display()
+            )));
+        }
         _ => {
             return Err(CompileError(format!(
                 "cannot compile {}: a module is a .ts or .js file",
@@ -314,9 +388,9 @@ fn javascript_of(path: &Path) -> Result<(String, Vec<String>), CompileError> {
             )));
         }
     };
-    let names =
+    let imports =
         kvik_build::imports(&javascript).map_err(|error| CompileError(format!("{}: {error}", path.display())))?;
-    Ok((javascript, names))
+    Ok((javascript, imports))
 }
 
 /// The file that `importer` imports as `name`, as the resolver of a runtime finds it, or `None` for a built-in name.
@@ -385,11 +459,20 @@ fn decode(payload: &[u8], folder: PathBuf) -> Option<Program> {
     let mut modules = Vec::with_capacity(count.min(payload.len()));
     for _ in 0..count {
         let path = reader.text()?;
+        let tag = reader.take(1)?[0];
         let length = usize::try_from(u64::from_le_bytes(reader.take(8)?.try_into().ok()?)).ok()?;
-        modules.push(CompiledModule {
-            path,
-            bytecode: reader.take(length)?.to_vec(),
-        });
+        let bytes = reader.take(length)?.to_vec();
+        let body = match tag {
+            0 => Body::Bytecode(bytes),
+            1 => Body::JavaScript(String::from_utf8(bytes).ok()?),
+            _ => return None,
+        };
+        modules.push(CompiledModule { path, body });
+    }
+    let count = reader.count()?;
+    let mut texts = Vec::with_capacity(count.min(payload.len()));
+    for _ in 0..count {
+        texts.push((reader.text()?, reader.text()?));
     }
     let count = reader.count()?;
     let mut aliases = Vec::with_capacity(count.min(payload.len()));
@@ -399,6 +482,7 @@ fn decode(payload: &[u8], folder: PathBuf) -> Option<Program> {
     Some(Program {
         entry,
         modules,
+        texts,
         aliases,
         folder,
     })

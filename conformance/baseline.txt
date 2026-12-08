@@ -1,5 +1,5 @@
 # The result of each case when it was recorded. `mise run conformance -- --update-baseline` rewrites it.
-# builtins: 82/102
+# builtins: 83/103
 # packages: 0/58
 pass builtins/abort-controller
 pass builtins/assert-basics
@@ -43,6 +43,7 @@ pass builtins/fs-write-read
 fail builtins/globals
 pass builtins/globals-node
 pass builtins/handled-late-rejection
+pass builtins/import-json
 pass builtins/import-meta
 fail builtins/import-meta-resolve
 fail builtins/intl-basics

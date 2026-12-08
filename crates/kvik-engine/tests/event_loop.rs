@@ -272,7 +272,7 @@ impl Loader for Files {
         }
     }
 
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, _attributes: &[(String, String)]) -> Result<Source<'js>> {
         Code::text(ctx, self.0[name].clone(), name).map(Source::from)
     }
 }

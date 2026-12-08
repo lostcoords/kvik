@@ -6,11 +6,11 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use kvik_engine::{Code, Ctx, Loader, Source, Thrown};
+use kvik_engine::{Code, Ctx, IntoJs, Loader, Object, Source, Thrown, Type, Value};
 use url::Url;
 
 use crate::native;
-use crate::program::{Program, normal};
+use crate::program::{Body, Program, normal};
 use crate::runtime::NativeGroup;
 use crate::strip::{Cache, StripError};
 
@@ -43,10 +43,10 @@ enum Builtin {
     Native(&'static [NativeGroup]),
 }
 
-/// A module of a compiled program: its bytecode, and the path that its `import.meta` shows.
+/// A module of a compiled program: its bytecode or its JavaScript, and the path that its `import.meta` shows.
 #[derive(Debug)]
 struct Compiled {
-    bytecode: Vec<u8>,
+    body: Body,
     path: PathBuf,
 }
 
@@ -58,6 +58,8 @@ pub(crate) struct Modules {
     prefixes: HashSet<&'static str>,
     /// The modules of a compiled program by name. With a program, the loader reads no module file.
     program: Option<HashMap<String, Compiled>>,
+    /// The text of each file of a compiled program that an import with a `type` reads, by name.
+    texts: HashMap<String, String>,
     /// The name of each module of the program by the path that its `import.meta` shows, and by each absolute path that
     /// a source of the program imports.
     paths: HashMap<PathBuf, String>,
@@ -70,6 +72,7 @@ impl Modules {
             table: HashMap::new(),
             prefixes: HashSet::new(),
             program: None,
+            texts: HashMap::new(),
             paths: HashMap::new(),
         };
         modules.insert_baked(baked);
@@ -85,10 +88,14 @@ impl Modules {
     /// Take each file module from `program`.
     pub(crate) fn insert_program(&mut self, program: Program) {
         self.paths.extend(program.aliases());
+        for (name, path, text) in program.texts() {
+            self.paths.insert(path, name.clone());
+            self.texts.insert(name, text.to_owned());
+        }
         let mut table = HashMap::new();
-        for (name, path, bytecode) in program.into_modules() {
+        for (name, path, body) in program.into_modules() {
             self.paths.insert(path.clone(), name.clone());
-            table.insert(name, Compiled { bytecode, path });
+            table.insert(name, Compiled { body, path });
         }
         self.program = Some(table);
     }
@@ -132,6 +139,11 @@ impl Modules {
 /// The loader of every module. It resolves a built-in name and an absolute path as they are, a `./` or `../` name in the
 /// folder of the importer, and a bare name of a module of Node, such as `fs`, as `node:fs`. It loads a native module,
 /// the bytecode of a built-in module, a `.ts` file through the strip cache, or a `.js` file as it is.
+///
+/// An import with the attribute `type: "json"` of a `.json` file gives the parsed JSON as the default export, and each
+/// key of a JSON object as a named export too, as Bun does. One with `type: "text"` gives the text of any file, as in
+/// Bun and Deno. Another attribute, a `json` type for another file, a type for a built-in module, and a `.json` file
+/// without the type throw a `TypeError` with the code and the message of Node.
 ///
 /// A built-in module has its name as `import.meta.url`. A file module has its `file:` URL, its `filename`, and its
 /// `dirname`. The engine gives `main`.
@@ -206,7 +218,10 @@ impl Loader for ModuleLoader {
         Ok(path.to_string_lossy().into_owned())
     }
 
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>, Thrown> {
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, attributes: &[(String, String)]) -> Result<Source<'js>, Thrown> {
+        if !attributes.is_empty() {
+            return self.load_text(ctx, name, attributes);
+        }
         let builtin = self.modules.borrow().table.get(name).copied();
         match builtin {
             Some(Builtin::Native(groups)) => return native::exports(ctx, groups).map(Source::Native),
@@ -226,10 +241,13 @@ impl Loader for ModuleLoader {
                     "the compiled program has no module {name}: give it to kvik compile with --include"
                 )));
             };
-            // SAFETY: `Program::read` checks the stamp of the program, so a kvik of this version and this engine
-            // wrote the bytecode, and `Program::compile` wrote it in this process otherwise.
-            #[expect(unsafe_code, reason = "the engine reads bytecode without checks")]
-            let code = unsafe { Code::bytecode(ctx, &compiled.bytecode, name) }?;
+            let code = match &compiled.body {
+                // SAFETY: `Program::read` checks the stamp of the program, so a kvik of this version and this engine
+                // wrote the bytecode, and `Program::compile` wrote it in this process otherwise.
+                #[expect(unsafe_code, reason = "the engine reads bytecode without checks")]
+                Body::Bytecode(bytecode) => unsafe { Code::bytecode(ctx, bytecode, name) }?,
+                Body::JavaScript(javascript) => Code::text(ctx, javascript.as_str(), name)?,
+            };
             return file_meta(ctx, code, &compiled.path).map(Source::from);
         }
 
@@ -246,12 +264,97 @@ impl Loader for ModuleLoader {
                 Err(error @ StripError::Cache(..)) => return Err(ctx.throw_error(&error.to_string())),
             },
             Some("js") => source,
+            Some("json") => {
+                return Err(type_error(
+                    ctx,
+                    "ERR_IMPORT_ATTRIBUTE_MISSING",
+                    &format!(
+                        "Module \"{}\" needs an import attribute of \"type: json\"",
+                        url_of(name)
+                    ),
+                ));
+            }
             _ => {
                 return Err(ctx.throw_type_error(&format!("cannot load {name}: a module is a .ts or .js file")));
             }
         };
         file_meta(ctx, Code::text(ctx, code, name)?, path).map(Source::from)
     }
+}
+
+impl ModuleLoader {
+    /// The module of an import of `name` with `attributes`, which are `type: "json"` or `type: "text"`: its default
+    /// export is the parsed JSON or the text of the file.
+    fn load_text<'js>(
+        &self,
+        ctx: Ctx<'js>,
+        name: &str,
+        attributes: &[(String, String)],
+    ) -> Result<Source<'js>, Thrown> {
+        let unsupported = |key: &str, value: &str| {
+            type_error(
+                ctx,
+                "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED",
+                &format!(
+                    "Import attribute \"{key}\" with value \"{value}\" is not supported in {}",
+                    url_of(name)
+                ),
+            )
+        };
+        if let Some((key, value)) = attributes.iter().find(|(key, _)| key != "type") {
+            return Err(unsupported(key, value));
+        }
+        let kind = attributes.first().map_or("", |(_, value)| value.as_str());
+        if kind != "json" && kind != "text" {
+            return Err(unsupported("type", kind));
+        }
+        let modules = self.modules.borrow();
+        if modules.prefix(name).is_some()
+            || (kind == "json" && Path::new(name).extension().is_none_or(|extension| extension != "json"))
+        {
+            return Err(type_error(
+                ctx,
+                "ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE",
+                &format!("Module \"{}\" is not of type \"{kind}\"", url_of(name)),
+            ));
+        }
+        let text = if modules.program.is_some() {
+            modules.texts.get(name).cloned().ok_or_else(|| {
+                ctx.throw_type_error(&format!(
+                    "the compiled program has no file {name}: import it with a literal name and its type"
+                ))
+            })?
+        } else {
+            std::fs::read_to_string(name).map_err(|error| ctx.throw_error(&format!("cannot read {name}: {error}")))?
+        };
+        let exports = Object::new(ctx)?;
+        let value = if kind == "json" {
+            ctx.parse_json(&text, name).map_err(|_| {
+                let error = ctx.catch();
+                if let Some(object) = Object::from_value(error.clone())
+                    && let Ok(message) = object.get::<String>("message")
+                {
+                    _ = object.set("message", format!("{name}: {message}"));
+                }
+                ctx.throw(error)
+            })?
+        } else {
+            text.into_js(ctx)?
+        };
+        if let Some(object) = Object::from_value(value.clone()).filter(|_| value.type_of() == Type::Object) {
+            for key in object.keys()? {
+                exports.define(&key, object.get::<Value<'js>>(&key)?)?;
+            }
+        }
+        exports.define("default", value)?;
+        Ok(Source::Native(exports))
+    }
+}
+
+/// The URL that names the module `name` in an error, as in Node: the `file:` URL of a file, or the name of a built-in
+/// module.
+fn url_of(name: &str) -> String {
+    Url::from_file_path(name).map_or_else(|()| name.to_owned(), String::from)
 }
 
 /// `code` of the file `path`, with its `file:` URL, its `filename`, and its `dirname` in `import.meta`.
@@ -278,9 +381,18 @@ fn package_name(name: &str) -> &str {
 
 /// Throw a new `Error` with the Node `code` and `message`.
 fn throw_coded(ctx: Ctx<'_>, code: &str, message: &str) -> Thrown {
-    let thrown = ctx.throw_error(message);
+    with_code(ctx, ctx.throw_error(message), code)
+}
+
+/// Throw a new `TypeError` with the Node `code` and `message`.
+fn type_error(ctx: Ctx<'_>, code: &str, message: &str) -> Thrown {
+    with_code(ctx, ctx.throw_type_error(message), code)
+}
+
+/// Throw again the error of `thrown`, with the Node `code`.
+fn with_code(ctx: Ctx<'_>, thrown: Thrown, code: &str) -> Thrown {
     let error = ctx.catch();
-    if let Some(object) = kvik_engine::Object::from_value(error.clone())
+    if let Some(object) = Object::from_value(error.clone())
         && object.set("code", code).is_err()
     {
         return thrown;

@@ -10,6 +10,18 @@ interface ImportMeta {
   readonly main: boolean;
 }
 
+/** The text of a Markdown file: `import text from "./a.md" with { type: "text" }`, as in Bun and Deno. */
+declare module "*.md" {
+  const text: string;
+  export default text;
+}
+
+/** The text of a text file: `import text from "./a.txt" with { type: "text" }`, as in Bun and Deno. */
+declare module "*.txt" {
+  const text: string;
+  export default text;
+}
+
 /** A timer of `setTimeout` or `setInterval`, as in Node. Its number is its id for `clearTimeout`. */
 interface Timeout extends Disposable {
   /** Make the timer keep the program alive, which it does from its start. */

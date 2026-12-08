@@ -99,6 +99,31 @@ process.exitCode = 1;
 This is the one change from Deno: Deno has the global `Deno`, and kvik has modules. The shape of the default export
 is the one of `node:process`, which Deno also gives.
 
+## Import attributes
+
+An import with `type: "json"` or `type: "text"` reads a file that is not a module, as in Node, Deno, and Bun:
+
+```ts
+import { version } from "../package.json" with { type: "json" };
+import pkg from "../package.json" with { type: "json" };
+import text from "../skills/vostro/SKILL.md" with { type: "text" };
+const again = await import("../package.json", { with: { type: "json" } });
+```
+
+- `type: "json"` takes a `.json` file. The default export is the parsed JSON. Each key of a JSON object is also a named
+  export, as in Bun; Node and Deno give only the default export, so code for them uses the default.
+- `type: "text"` takes any file. The default export is its text, as in Bun, Deno 2.8, and Node with
+  `--experimental-import-text`.
+- One file with two types is two modules. An import of the same file and type gives the same module.
+- The errors are the ones of Node: a `TypeError` with the code `ERR_IMPORT_ATTRIBUTE_MISSING` for a `.json` file
+  without `type: "json"`, `ERR_IMPORT_ATTRIBUTE_UNSUPPORTED` for another type or another key, and
+  `ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE` for a `json` type on another file or a type on a built-in module. Another
+  key is reported before a wrong type, as in Node. A file that is not JSON throws a `SyntaxError` whose message starts
+  with its path. An attribute value that is not a string throws the `TypeError` of QuickJS-NG, whose message differs
+  from Node.
+- The types of kvik declare a `.md` and a `.txt` import as a `string`. For a `.json` import, set `resolveJsonModule` in
+  `tsconfig.json`.
+
 ## The terminal interface
 
 - A program that imports no `kvik:tui` does not touch the terminal.
@@ -151,16 +176,19 @@ is the one of `node:process`, which Deno also gives.
 ## `kvik compile`
 
 1. Start at `<file>` and at each `--include`. Follow each static `import`, each `export ... from`, and each `import()`
-   of a string literal, with a relative or absolute path, as `deno compile` does.
-2. Strip each `.ts` file, and compile each module to QuickJS bytecode.
+   of a string literal, with a relative or absolute path, as `deno compile` does. The file of an import with attributes,
+   such as `type: "json"`, goes in as its text.
+2. Strip each `.ts` file, and compile each module to QuickJS bytecode. A module with an import with attributes goes in
+   as its JavaScript, and compiles at the start: the bytecode of QuickJS-NG drops import attributes.
 3. Copy the running `kvik` binary to the output, and add the bytecode and a trailer to it.
 
-- The payload is a table of modules: the path of each module below the folder of the program, its bytecode, the entry,
-  and an alias for each absolute path that a source imports. The name of a module is its path below the virtual folder
+- The payload is a table of modules: the path of each module below the folder of the program, its bytecode (or its
+  JavaScript, for a module with an import with attributes), the entry, the text of each file that an import with
+  attributes reads, and an alias for each absolute path that a source imports. The name of a module is its path below the virtual folder
   `/kvik-program`, so a relative import in its bytecode resolves among the modules, and a stack names the file in the
   program (`at f (/kvik-program/lib/x.ts:3:5)`), not the folder of the compile, as the virtual folder of a
   `deno compile` stack does. `kvik_core::Program` holds it.
-- The trailer holds the engine stamp, its length, the length of the payload as a little-endian `u64`, and the magic
+- The trailer holds the engine stamp (with the layout of the payload), its length, the length of the payload as a little-endian `u64`, and the magic
   text `KVIKPROG`. A start of `kvik` reads the end of its own file (on macOS, the bytes before the code signature).
   When it finds the trailer, it runs the payload with each argument, and reads no module file.
 - QuickJS bytecode needs the exact engine build. The stamp holds the version of kvik and the commit of QuickJS-NG, and

@@ -2,6 +2,9 @@
 //!
 //! QuickJS asks the [`Loader`] to resolve each import name against the name of the importer, and to load each module
 //! that it has not loaded yet. A failure of either one rejects the import with the exception that the loader threw.
+//!
+//! An import can have attributes, as in `import data from "./a.json" with { type: "json" }`. The loader gets them, and
+//! decides which ones it supports. One name with two sets of attributes is two modules.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -32,12 +35,13 @@ pub trait Loader: 'static {
     /// Returns [`Thrown`] after it throws.
     fn resolve(&self, ctx: Ctx<'_>, base: &str, name: &str) -> Result<String>;
 
-    /// The module `name`, a name that [`Loader::resolve`] gave. It runs once for each name.
+    /// The module `name`, a name that [`Loader::resolve`] gave, for an import with `attributes`, each a key and a
+    /// value. It runs once for each name and set of attributes.
     ///
     /// # Errors
     ///
     /// Returns [`Thrown`] after it throws.
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>>;
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, attributes: &[(String, String)]) -> Result<Source<'js>>;
 }
 
 /// A module that a [`Loader`] gives.
@@ -177,13 +181,7 @@ impl Engine {
         *self.ctx().shared().loader.borrow_mut() = Some(Rc::new(loader));
         // SAFETY: the runtime is alive, and the trampolines read the loader that is stored before them.
         unsafe {
-            qjs::JS_SetModuleLoaderFunc2(
-                self.runtime_ptr(),
-                Some(normalize),
-                Some(load),
-                Some(refuse_attributes),
-                ptr::null_mut(),
-            );
+            qjs::JS_SetModuleLoaderFunc2(self.runtime_ptr(), Some(normalize), Some(load), None, ptr::null_mut());
         }
     }
 }
@@ -397,16 +395,27 @@ unsafe extern "C" fn load(
     ctx: *mut qjs::JSContext,
     name: *const c_char,
     _opaque: *mut c_void,
-    _attributes: qjs::JSValue,
+    attributes: qjs::JSValue,
 ) -> *mut qjs::JSModuleDef {
-    // SAFETY: QuickJS gives a live context and a C string, and calls this only after `Engine::set_loader`.
+    // SAFETY: QuickJS gives a live context, a C string, and an object of string attributes or `undefined`, and calls
+    // this only after `Engine::set_loader`.
     unsafe {
         let ctx = Ctx::from_callback(ctx);
         let Some(loader) = ctx.shared().loader.borrow().clone() else {
             return ptr::null_mut();
         };
         let name = CStr::from_ptr(name).to_string_lossy().into_owned();
-        let module = loader.load(ctx, &name).and_then(|source| define(ctx, &name, source));
+        let attributes = match Object::from_value(ctx.value(qjs::JS_DupValue(ctx.as_ptr(), attributes))) {
+            Some(attributes) => attributes.keys().and_then(|keys| {
+                keys.into_iter()
+                    .map(|key| Ok((key.clone(), attributes.get::<String>(&key)?)))
+                    .collect()
+            }),
+            None => Ok(Vec::new()),
+        };
+        let module = attributes
+            .and_then(|attributes| loader.load(ctx, &name, &attributes))
+            .and_then(|source| define(ctx, &name, source));
         module.map_or(ptr::null_mut(), NonNull::as_ptr)
     }
 }
@@ -482,17 +491,4 @@ unsafe extern "C" fn initialize_native(ctx: *mut qjs::JSContext, module: *mut qj
         }
         0
     }
-}
-
-/// The check of import attributes: kvik supports none yet, so `with { .. }` throws in place of a second load of the
-/// same name.
-unsafe extern "C" fn refuse_attributes(
-    ctx: *mut qjs::JSContext,
-    _opaque: *mut c_void,
-    _attributes: qjs::JSValue,
-) -> c_int {
-    // SAFETY: QuickJS gives a live context.
-    let ctx = unsafe { Ctx::from_callback(ctx) };
-    ctx.throw_syntax_error("import attributes are not supported");
-    -1
 }

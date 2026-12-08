@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 
 use kvik_engine::{Code, Ctx, Engine, Loader, Source};
 
-pub use imports::imports;
+pub use imports::{Import, imports};
 pub use typescript::strip;
 
 /// The sources that decide the output of [`strip`]: the oxc versions of `Cargo.toml` and the stripper. A cache key
@@ -181,7 +181,12 @@ impl Loader for KeepNames {
         Ok(name.to_owned())
     }
 
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> kvik_engine::Result<Source<'js>> {
+    fn load<'js>(
+        &self,
+        ctx: Ctx<'js>,
+        name: &str,
+        _attributes: &[(String, String)],
+    ) -> kvik_engine::Result<Source<'js>> {
         Code::text(ctx, "", name).map(Source::from)
     }
 }

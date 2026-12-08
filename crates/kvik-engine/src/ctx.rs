@@ -96,6 +96,27 @@ impl<'js> Ctx<'js> {
         self.eval_flags(source.to_owned(), file, qjs::JS_EVAL_TYPE_GLOBAL)
     }
 
+    /// The value of the JSON text `text`, as `JSON.parse` gives it. `file` names the text in a `SyntaxError`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Thrown`] with a `SyntaxError` when `text` is not JSON.
+    pub fn parse_json(self, text: &str, file: &str) -> Result<Value<'js>> {
+        let mut bytes = Vec::with_capacity(text.len() + 1);
+        bytes.extend_from_slice(text.as_bytes());
+        bytes.push(0);
+        let file = c_string(file);
+        // SAFETY: QuickJS reads `text.len()` bytes, which end with the zero byte that it needs.
+        unsafe {
+            self.check(qjs::JS_ParseJSON(
+                self.as_ptr(),
+                bytes.as_ptr().cast(),
+                text.len(),
+                file.as_ptr(),
+            ))
+        }
+    }
+
     /// Run or compile `source` with the name `file`, as the `JS_EVAL_*` `flags` say.
     pub(crate) fn eval_flags(self, source: String, file: &str, flags: u32) -> Result<Value<'js>> {
         let mut bytes = source.into_bytes();

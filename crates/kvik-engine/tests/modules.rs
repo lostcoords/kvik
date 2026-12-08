@@ -85,7 +85,7 @@ impl Loader for KeepNames {
         Ok(name.to_owned())
     }
 
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, _attributes: &[(String, String)]) -> Result<Source<'js>> {
         Code::text(ctx, "", name).map(Source::from)
     }
 }
@@ -133,7 +133,7 @@ impl Loader for Host {
         }
     }
 
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, _attributes: &[(String, String)]) -> Result<Source<'js>> {
         self.log.loaded.borrow_mut().push(name.to_owned());
         if name == "native:math" {
             let exports = Object::new(ctx)?;
@@ -494,7 +494,7 @@ impl Loader for Failing {
         Ok(name.to_owned())
     }
 
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, _attributes: &[(String, String)]) -> Result<Source<'js>> {
         if name == "fails" {
             let exports = Object::from_value(ctx.eval("({ get broken() { throw new Error('getter') } })", "e.js")?);
             return Ok(Source::Native(exports.unwrap()));
@@ -512,18 +512,74 @@ fn a_native_module_that_fails_to_load_leaves_nothing_behind_and_fails_again() {
     }
 }
 
+/// A loader that gives the attributes of an import with attributes as its default export, logs each load, and gives
+/// the given texts otherwise.
+struct Typed(HashMap<&'static str, &'static str>, Rc<RefCell<Vec<String>>>);
+
+impl Loader for Typed {
+    fn resolve(&self, _ctx: Ctx<'_>, _base: &str, name: &str) -> Result<String> {
+        Ok(name.to_owned())
+    }
+
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, attributes: &[(String, String)]) -> Result<Source<'js>> {
+        self.1.borrow_mut().push(format!("{name} {attributes:?}"));
+        if attributes.is_empty() {
+            return Code::text(ctx, self.0[name], name).map(Source::from);
+        }
+        let exports = Object::new(ctx)?;
+        exports.set("default", format!("{attributes:?}"))?;
+        Ok(Source::Native(exports))
+    }
+}
+
 #[test]
-fn an_import_with_attributes_throws_in_place_of_a_second_load() {
-    let engine = engine_with(Failing(HashMap::from([
-        (
-            "/main.js",
-            r#"import a from "/d.js"; import b from "/d.js" with { type: "json" };"#,
-        ),
-        ("/d.js", "export default 1;"),
-    ])));
-    let reason = import(&engine, "/main.js").unwrap_err();
-    assert_eq!(field(&reason, "name"), "SyntaxError");
-    assert_eq!(field(&reason, "message"), "import attributes are not supported");
+fn one_name_with_two_sets_of_attributes_is_two_modules_and_the_loader_gets_each_attribute() {
+    let loads = Rc::new(RefCell::new(Vec::new()));
+    let engine = engine_with(Typed(
+        HashMap::from([
+            (
+                "/main.js",
+                r#"import plain from "/d.js";
+                   import json from "/d.js" with { type: "json" };
+                   import two from "/d.js" with { type: "text", mode: "x" };
+                   const again = await import("/d.js", { with: { mode: "x", type: "text" } });
+                   globalThis.seen = [plain, json, two, again.default === two];"#,
+            ),
+            ("/d.js", "export default 1;"),
+        ]),
+        Rc::clone(&loads),
+    ));
+
+    import(&engine, "/main.js").unwrap();
+
+    let seen = engine.ctx().eval("JSON.stringify(seen)", "seen.js").unwrap();
+    assert_eq!(
+        String::from_js(&seen).unwrap(),
+        r#"[1,"[(\"type\", \"json\")]","[(\"type\", \"text\"), (\"mode\", \"x\")]",true]"#
+    );
+    let mut loads = loads.borrow().clone();
+    loads.sort();
+    assert_eq!(
+        loads,
+        [
+            r#"/d.js [("type", "json")]"#,
+            r#"/d.js [("type", "text"), ("mode", "x")]"#,
+            "/d.js []",
+            "/main.js []",
+        ]
+    );
+}
+
+#[test]
+fn json_text_parses_and_a_broken_text_is_a_syntax_error() {
+    let engine = Engine::new(STACK);
+    let ctx = engine.ctx();
+
+    let value = Object::from_value(ctx.parse_json(r#"{"a":[1,"b"]}"#, "a.json").unwrap()).unwrap();
+    assert_eq!(value.get::<Vec<Value<'_>>>("a").unwrap().len(), 2);
+
+    assert!(ctx.parse_json("{a:", "b.json").is_err());
+    assert_eq!(field(&ctx.catch(), "name"), "SyntaxError");
 }
 
 /// A loader that keeps a persistent, as a loader that caches a module value does.
@@ -536,7 +592,7 @@ impl Loader for Keeping {
         Ok(name.to_owned())
     }
 
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, _attributes: &[(String, String)]) -> Result<Source<'js>> {
         Code::text(ctx, "export {};", name).map(Source::from)
     }
 }

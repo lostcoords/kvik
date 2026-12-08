@@ -109,6 +109,56 @@ fn a_module_that_is_not_found_has_the_code_and_the_message_of_node() {
 }
 
 #[test]
+fn an_import_of_type_json_or_text_gives_the_file_and_a_wrong_type_throws_the_error_of_node() {
+    let run = kvik(
+        "attributes",
+        &[
+            ("package.json", r#"{ "name": "app", "version": "1.2.3" }"#),
+            ("notes.md", "# Notes\nü\n"),
+            ("broken.json", "{ broken"),
+            ("lib.js", "export default 1;"),
+            (
+                "main.ts",
+                r#"import { version } from "./package.json" with { type: "json" };
+                   import pkg from "./package.json" with { type: "json" };
+                   import notes from "./notes.md" with { type: "text" };
+                   import raw from "./package.json" with { type: "text" };
+                   const again = await import("./package.json", { with: { type: "json" } });
+                   console.log(version, pkg.name, again.default === pkg, JSON.parse(raw).version, JSON.stringify(notes));
+                   const wrong: [string, ImportCallOptions?][] = [
+                     ["./package.json"],
+                     ["./package.json", { with: { type: "yaml" } }],
+                     ["./lib.js", { with: { type: "json" } }],
+                     ["node:fs", { with: { type: "text" } }],
+                     ["./package.json", { with: { mode: "json" } }],
+                     ["./package.json", { with: { type: "yaml", mode: "json" } }],
+                     ["./broken.json", { with: { type: "json" } }],
+                   ];
+                   for (const [name, options] of wrong) {
+                     try { await import(name, options); } catch (error) {
+                       console.log(error.name, error.code, error.message.replaceAll(import.meta.dirname, "."));
+                     }
+                   }"#,
+            ),
+        ],
+        &["run", "main.ts"],
+    );
+
+    assert_eq!(run.stderr, "");
+    assert_eq!(
+        run.stdout,
+        "1.2.3 app true 1.2.3 \"# Notes\\nü\\n\"\n\
+         TypeError ERR_IMPORT_ATTRIBUTE_MISSING Module \"file://./package.json\" needs an import attribute of \"type: json\"\n\
+         TypeError ERR_IMPORT_ATTRIBUTE_UNSUPPORTED Import attribute \"type\" with value \"yaml\" is not supported in file://./package.json\n\
+         TypeError ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE Module \"file://./lib.js\" is not of type \"json\"\n\
+         TypeError ERR_IMPORT_ATTRIBUTE_TYPE_INCOMPATIBLE Module \"node:fs\" is not of type \"text\"\n\
+         TypeError ERR_IMPORT_ATTRIBUTE_UNSUPPORTED Import attribute \"mode\" with value \"json\" is not supported in file://./package.json\n\
+         TypeError ERR_IMPORT_ATTRIBUTE_UNSUPPORTED Import attribute \"mode\" with value \"json\" is not supported in file://./package.json\n\
+         SyntaxError undefined ./broken.json: Expected property name or '}' in JSON at position 2 (line 1 column 3)\n"
+    );
+}
+
+#[test]
 fn a_waiting_timer_keeps_the_program_alive_and_exit_code_is_its_code() {
     let run = kvik(
         "timer",
