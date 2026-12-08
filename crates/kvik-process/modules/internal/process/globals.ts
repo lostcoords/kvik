@@ -1,13 +1,20 @@
-/** The global `process` of Node: an accessor that a script can replace, and that `Object.keys(globalThis)` does not list. */
+/**
+ * The global `process` of Node: an accessor that a script can replace, and that `Object.keys(globalThis)` does not
+ * list. As in Node, `kvik:internal/process/core` loads at the first use of `process`, or at the first fault, which the
+ * host gives to its `fault`, so a program that uses neither does not pay for it.
+ */
 
-import process from "kvik:internal/process/core";
+import { importSync } from "kvik:internal/native";
+import type * as Core from "kvik:internal/process/core";
 
-let current: unknown = process;
+const core = () => importSync<typeof Core>("kvik:internal/process/core");
+
+let replaced: { value: unknown } | undefined;
 Object.defineProperty(globalThis, "process", {
   enumerable: false,
   configurable: true,
-  get: () => current,
+  get: () => (replaced === undefined ? core().default : replaced.value),
   set: (value: unknown) => {
-    current = value;
+    replaced = { value };
   },
 });

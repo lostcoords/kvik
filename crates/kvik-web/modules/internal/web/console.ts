@@ -3,8 +3,8 @@
  * function of the host. `kvik:internal/web` installs the object.
  */
 import { writeConsole } from "kvik:internal/native";
-import { format as formatArgs } from "kvik:internal/web/format";
-import { displayWidth, type InspectOptions, inspect } from "kvik:internal/web/inspect";
+import { format as formatArgs, inspect, inspectorModule } from "kvik:internal/web/format";
+import type { InspectOptions } from "kvik:internal/web/inspect";
 
 /** The level of an entry, as the host shows it. */
 type ConsoleLevel = "debug" | "info" | "warn" | "error";
@@ -83,18 +83,19 @@ function table(data: unknown = undefined, properties: readonly string[] | undefi
 }
 
 /** `text` with spaces after it up to `width` columns. */
-function pad(text: string, width: number): string {
+function pad(text: string, width: number, displayWidth: (text: string) => number): string {
   return text + " ".repeat(Math.max(0, width - displayWidth(text)));
 }
 
 /** Render `header` and `body` as a box table. */
 function renderTable(header: readonly string[], body: readonly (readonly string[])[]): string {
+  const { displayWidth } = inspectorModule();
   const rows = [header, ...body];
   const widths = header.map((_, column) => Math.max(...rows.map((row) => displayWidth(row[column] ?? ""))));
   const line = (left: string, middle: string, right: string) =>
     `${left}${widths.map((width) => "─".repeat(width + 2)).join(middle)}${right}`;
   const row = (cells: readonly string[]) =>
-    `│${widths.map((width, column) => ` ${pad(cells[column] ?? "", width)} `).join("│")}│`;
+    `│${widths.map((width, column) => ` ${pad(cells[column] ?? "", width, displayWidth)} `).join("│")}│`;
   return [line("┌", "┬", "┐"), row(header), line("├", "┼", "┤"), ...body.map(row), line("└", "┴", "┘")].join("\n");
 }
 

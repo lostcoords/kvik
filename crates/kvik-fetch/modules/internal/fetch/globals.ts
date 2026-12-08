@@ -1,7 +1,6 @@
-/** The globals of the Fetch Standard: `fetch`, `Headers`, `Request`, and `Response`. `kvik_fetch::install` imports it. */
+/** The globals of the Fetch Standard: `fetch`, `Headers`, `Request`, and `Response`, loaded at their first use. */
 
-import { fetch, Request, Response } from "kvik:internal/fetch/fetch";
-import { Headers } from "kvik:internal/fetch/headers";
-import { define } from "kvik:internal/web/globals";
+import { lazy } from "kvik:internal/web/globals";
 
-define({ Headers, Request, Response, fetch: fetch satisfies typeof globalThis.fetch });
+lazy("kvik:internal/fetch/fetch", ["fetch", "Request", "Response"]);
+lazy("kvik:internal/fetch/headers", ["Headers"]);

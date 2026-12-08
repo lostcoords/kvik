@@ -40,7 +40,8 @@ const EXTENSION: Extension = Extension {
 /// Panics when `runtime` has the extension already, or lacks the web globals of `kvik_web`.
 pub async fn install(runtime: &Runtime) -> Result<(), Error> {
     _ = host(runtime).handle.set(runtime.handle());
-    runtime.install(&EXTENSION).await
+    runtime.install(&EXTENSION).await?;
+    runtime.with(|ctx| kvik_core::error::caught(ctx, node::set_fault_hook(ctx)))
 }
 
 /// Give `args` to the script as `args` of `kvik:process`, as `Deno.args`: the arguments after the script, and as the
@@ -70,13 +71,19 @@ pub fn emit_before_exit(runtime: &Runtime) -> Result<bool, Error> {
 }
 
 /// Emit `exit` on `process` with the exit code, as Node does at the end of the program: `code`, such as code 13 of Node
-/// for a top-level `await` that never settles, becomes the exit code first when it is 0. Without `node:process`, it does
-/// nothing. A throw of a listener is an uncaught exception, as in Node.
+/// for a top-level `await` that never settles, becomes the exit code first when it is 0, also when no script loaded
+/// `node:process`. A throw of a listener is an uncaught exception, as in Node.
 ///
 /// # Errors
 ///
 /// Returns [`Error::Stopped`] when the engine has ended.
 pub fn emit_exit(runtime: &Runtime, code: Option<i32>) -> Result<(), Error> {
+    let exit_code = &host(runtime).exit_code;
+    if let Some(code) = code
+        && exit_code.get() == 0
+    {
+        exit_code.set(code);
+    }
     emit(runtime, "exit", code).map(drop)
 }
 

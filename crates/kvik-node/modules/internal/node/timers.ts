@@ -4,7 +4,7 @@
  */
 
 import { importSync, referenceImmediate, referenceTimer } from "kvik:internal/native";
-import { validateFunction } from "kvik:internal/node/validators";
+import type * as Validators from "kvik:internal/node/validators";
 
 const engine = {
   setTimeout: globalThis.setTimeout as unknown as (callback: () => void, delay: unknown) => number,
@@ -104,13 +104,21 @@ export class Immediate {
   }
 }
 
+/** Throw the `ERR_INVALID_ARG_TYPE` of Node for a callback that is no function. The checks load only then. */
+function checkCallback(callback: unknown): void {
+  if (typeof callback !== "function") {
+    const validators: typeof Validators = importSync("kvik:internal/node/validators");
+    validators.validateFunction(callback, "callback");
+  }
+}
+
 export function setTimeout<A extends unknown[]>(callback: (...args: A) => void, delay?: number, ...args: A): Timeout {
-  validateFunction(callback, "callback");
+  checkCallback(callback);
   return new Timeout(callback as (...args: unknown[]) => void, delay, args, false);
 }
 
 export function setInterval<A extends unknown[]>(callback: (...args: A) => void, delay?: number, ...args: A): Timeout {
-  validateFunction(callback, "callback");
+  checkCallback(callback);
   return new Timeout(callback as (...args: unknown[]) => void, delay, args, true);
 }
 
@@ -126,7 +134,7 @@ export function clearInterval(timer?: Timeout | string | number | null): void {
 }
 
 export function setImmediate<A extends unknown[]>(callback: (...args: A) => void, ...args: A): Immediate {
-  validateFunction(callback, "callback");
+  checkCallback(callback);
   return new Immediate(callback as (...args: unknown[]) => void, args);
 }
 

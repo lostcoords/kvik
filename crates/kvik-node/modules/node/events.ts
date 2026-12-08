@@ -10,7 +10,7 @@ import { abortError, coded, invalidArgType, show } from "kvik:internal/node/erro
 import { validateNumber, validateObject } from "kvik:internal/node/validators";
 import { emitWarning } from "kvik:internal/node/warnings";
 import { AbortSignal as Signal, targetListeners } from "kvik:internal/web/events";
-import { inspect } from "kvik:internal/web/inspect";
+import { inspect } from "kvik:internal/web/format";
 import type * as Declared from "node:events";
 import type { EventEmitter as Emitting } from "node:events";
 

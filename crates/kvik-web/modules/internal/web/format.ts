@@ -2,7 +2,22 @@
  * Shared `util.format` and `util.formatWithOptions` implementation used by both `console` and `node:util`.
  */
 
-import { type InspectOptions, inspect } from "kvik:internal/web/inspect";
+import { importSync } from "kvik:internal/native";
+import type * as Inspector from "kvik:internal/web/inspect";
+import type { InspectOptions } from "kvik:internal/web/inspect";
+
+let inspector: typeof Inspector | undefined;
+
+/** `kvik:internal/web/inspect`, loaded at its first use, so a program that prints only strings does not load it. */
+export function inspectorModule(): typeof Inspector {
+  inspector ??= importSync<typeof Inspector>("kvik:internal/web/inspect");
+  return inspector;
+}
+
+/** `inspect` of `kvik:internal/web/inspect`, which loads that module at its first call. */
+export function inspect(...args: Parameters<typeof Inspector.inspect>): string {
+  return inspectorModule().inspect(...args);
+}
 
 /** The names of the global classes, whose `toString` `%s` does not call, as Node keeps them. */
 const BUILT_INS = new Set(Object.getOwnPropertyNames(globalThis).filter((name) => /^[A-Z][a-zA-Z0-9]+$/.test(name)));

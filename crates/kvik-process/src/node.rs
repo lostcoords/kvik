@@ -345,16 +345,29 @@ fn add_hooks<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
             ctx.set_userdata(ExitHook(Persistent::save(&args.get::<Function<'_>>(0)?)));
             Ok(ctx.undefined())
         })?,
-    )?;
-    object.set(
-        "processSetFaultHook",
-        Function::new(ctx, "processSetFaultHook", 1, |ctx, args| {
-            if state::<Rc<Host>>(ctx)?.main.borrow().is_some() {
-                ctx.set_userdata(FaultHook(Persistent::save(&args.get::<Function<'_>>(0)?)));
-            }
-            Ok(ctx.undefined())
-        })?,
     )
+}
+
+/// Give each fault of the main program to `fault` of `kvik:internal/process/core`, which loads at the first fault, as
+/// `process` of Node sees an uncaught exception. A fault of a runtime with no main module, or one that comes when the
+/// module does not load, such as after a script broke an intrinsic that it uses, goes to the host as it is.
+pub(crate) fn set_fault_hook(ctx: Ctx<'_>) -> Result<(), Thrown> {
+    let hook = Function::new(ctx, "fault", 3, |ctx, args| {
+        if state::<Rc<Host>>(ctx)?.main.borrow().is_none() {
+            return Err(ctx.throw(args.value(0)));
+        }
+        let fault = ctx
+            .import_sync("kvik:internal/process/core")
+            .ok()
+            .and_then(|core| core.as_object()?.get::<Function<'_>>("fault").ok());
+        let Some(fault) = fault else {
+            drop(ctx.catch());
+            return Err(ctx.throw(args.value(0)));
+        };
+        fault.call(&[args.value(0), args.value(1), args.value(2)])
+    })?;
+    ctx.set_userdata(FaultHook(Persistent::save(&hook)));
+    Ok(())
 }
 
 /// The most bytes read from fd 0 in one chunk.

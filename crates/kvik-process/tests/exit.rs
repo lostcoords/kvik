@@ -174,3 +174,34 @@ async fn exit_and_exit_code_share_one_check_that_reaches_neither_the_host_nor_th
     assert_eq!(result.lines().map(str::to_owned).collect::<Vec<_>>(), expected);
     assert_eq!(*codes.borrow(), [i32::MAX]);
 }
+
+#[tokio::test(flavor = "local")]
+async fn a_fault_reaches_the_host_as_it_is_when_the_process_module_cannot_load() {
+    let runtime = kvik_core::testing::runtime("kvik-process-fault-fallback");
+    kvik_process::set_main(&runtime, "/main.ts");
+    kvik_web::install(&runtime).await.unwrap();
+    kvik_node::install(&runtime).await.unwrap();
+    kvik_process::install(&runtime).await.unwrap();
+    let faults = Rc::new(RefCell::new(Vec::new()));
+    let seen = Rc::clone(&faults);
+    runtime.set_fault_function(move |error| seen.borrow_mut().push(error.message));
+
+    let result = kvik_core::testing::run_module(
+        &runtime,
+        "kvik-process-fault-fallback",
+        r#"
+            Object.defineProperties = undefined;
+            setTimeout(() => { throw new Error("the error of the program"); });
+            globalThis.result = "started";
+        "#,
+    )
+    .await;
+    runtime.wait_for_idle().await;
+
+    assert_eq!(result, "started");
+    assert_eq!(
+        *faults.borrow(),
+        ["the error of the program"],
+        "not the failed load of the process module"
+    );
+}

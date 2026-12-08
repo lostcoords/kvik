@@ -393,6 +393,32 @@ The bytes-only read and the hello are 0.4 ms slower than at the switch: that is 
 since (KVIK-24, KVIK-25), not the engine. The switch itself: JSON 10k objects 313.6 → 306.7 ms, CPU mix 157.8 → 142.0
 ms, against rquickjs, with the same method.
 
+### A start that loads only what the program uses (2026-12-08)
+
+The modules of Node (KVIK-24, KVIK-25) made `kvik run` load 25 built-in modules, about 220 KB of source, before the
+first line of a program: URL, streams, fetch, `Buffer`, `process` with `node:events`, and the inspector. Now `URL`,
+the streams, the event classes, `TextEncoder`/`TextDecoder`, `fetch`, `Headers`, `Request`, `Response`, `Buffer`, and
+`process` are accessors that load their module at the first use and then become the plain global (`process` and
+`Buffer` are accessors in Node too); the inspector loads at the first object that `console` formats; the process module
+loads at the first use of `process` or at the first fault, which the host gives to it; the stack header of `Error` is
+baked bytecode instead of source that QuickJS parsed at each start. 10 modules, 29 KB, load at the start. Time before
+the first line, inside the process: 1.35 ms → 0.43 ms.
+
+Release, Apple arm64, load average 13 to 16, hyperfine 2, 5 rounds that alternate the binaries, 15 runs each, 3
+warmups. Median of the round medians (range), wall ms. Before: 873cf576.
+
+| script | before ms | after ms | after / before | peak MB before / after |
+| --- | --- | --- | --- | --- |
+| empty | 4.38 (4.26–5.20) | 3.00 (2.92–9.01) | 0.68× | 5.2 / 4.2 |
+| `console.log("hello")` | 4.39 (4.28–11.89) | 3.00 (2.93–7.53) | 0.68× | 5.2 / 4.3 |
+| `console.log` of an object, an array, a map | 4.45 (4.29–11.08) | 3.19 (3.12–3.62) | 0.72× | 5.2 / 4.5 |
+| `URL`, `Buffer`, `process`, and `fetch` | 4.37 (4.25–4.58) | 4.50 (4.19–4.54) | 1.03× | 5.3 / 5.3 |
+| `readFileSync` of 1.35 MB, `"utf8"`, x50 | 13.19 (12.53–14.73) | 12.64 (11.73–14.56) | 0.96× | 8.4 / 7.9 |
+
+A program pays for the modules it uses, about as before. A second run at load average 10 gave the same picture
+(hello 4.78 → 3.05 ms). What stays at the start: the engine (about 110 µs), `console` with its formatter, the timers,
+and the four imports of the globals of the extensions.
+
 ## kvik, Node, Bun, and Deno
 
 `mise run bench-runtimes` compares the four runtimes on the work of a CLI. It builds a release kvik, pins Node,

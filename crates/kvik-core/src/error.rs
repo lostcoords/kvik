@@ -309,48 +309,10 @@ pub(crate) fn error_of<'js>(ctx: Ctx<'js>, value: &Value<'js>) -> Error {
     }
 }
 
-/// The getter of `Error.prototype.stack` that puts `Name: message` before the frames, as V8 does for Node, and the same
-/// line for `Error.captureStackTrace`. QuickJS-NG keeps only the frames, so the getter adds the line when a program
-/// reads the stack, and an error that nobody reads costs nothing more. A stack that a program sets is an own property,
-/// as in Node.
-const STACK_HEADER: &str = r#"(() => {
-  const { get } = Object.getOwnPropertyDescriptor(Error.prototype, "stack");
-  const frames = (stack) => typeof stack === "string" && (stack === "" || /^\s+at /.test(stack));
-  const head = (error) => {
-    const name = error.name === undefined ? "Error" : String(error.name);
-    const message = error.message === undefined ? "" : String(error.message);
-    return name === "" ? message : message === "" ? name : `${name}: ${message}`;
-  };
-  const withHead = (error, stack) => (stack === "" ? head(error) : `${head(error)}\n${stack}`);
-  Object.defineProperty(Error.prototype, "stack", {
-    configurable: true,
-    get() {
-      const stack = Reflect.apply(get, this, []);
-      return frames(stack) ? withHead(this, stack) : stack;
-    },
-    set(value) {
-      Object.defineProperty(this, "stack", { value, writable: true, enumerable: false, configurable: true });
-    },
-  });
-  const capture = Error.captureStackTrace;
-  Object.defineProperty(Error, "captureStackTrace", {
-    writable: true,
-    configurable: true,
-    value: function captureStackTrace(target, ...rest) {
-      Reflect.apply(capture, Error, [target, ...rest]);
-      const stack = Object.getOwnPropertyDescriptor(target, "stack")?.value;
-      if (frames(stack)) {
-        Object.defineProperty(target, "stack", {
-          value: withHead(target, stack), writable: true, enumerable: false, configurable: true,
-        });
-      }
-    },
-  });
-})();"#;
-
-/// Make `Error.prototype.stack` give the line of the name and the message before the frames.
+/// Make `Error.prototype.stack` give the line of the name and the message before the frames: the baked module
+/// `kvik:internal/stack`, which loads as bytecode with no parse.
 pub(crate) fn install_stack_header(ctx: Ctx<'_>) -> Result<(), Thrown> {
-    ctx.eval(STACK_HEADER, "kvik:internal/stack").map(drop)
+    ctx.import_sync("kvik:internal/stack").map(drop)
 }
 
 /// Add the global `reportError(error)` of the web: it reports `error` as a fault without a throw.

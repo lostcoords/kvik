@@ -497,14 +497,22 @@ function uncaught(error: unknown, origin: string): void {
   throw error;
 }
 
-native.processSetFaultHook((error, origin, promise) => {
-  if (promise === undefined) return uncaught(error, origin);
-  if (process.listenerCount("unhandledRejection") === 0) return uncaught(rejectionError(error), origin);
-  try {
-    process.emit("unhandledRejection", error, promise);
-  } catch (thrown) {
-    uncaught(thrown, "uncaughtException");
+/**
+ * Handle a fault that no JavaScript caught, as `process` of Node does: an uncaught exception, or a rejection with no
+ * handler. The fault hook of the host loads this module at the first fault and calls it.
+ */
+export function fault(error: unknown, origin: string, promise: unknown): void {
+  if (promise === undefined) {
+    uncaught(error, origin);
+  } else if (process.listenerCount("unhandledRejection") === 0) {
+    uncaught(rejectionError(error), origin);
+  } else {
+    try {
+      process.emit("unhandledRejection", error, promise);
+    } catch (thrown) {
+      uncaught(thrown, "uncaughtException");
+    }
   }
-});
+}
 
 export default process as unknown as NodeProcess;

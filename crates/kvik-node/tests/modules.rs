@@ -123,6 +123,43 @@ async fn the_install_adds_the_buffer_and_global_globals() {
 }
 
 #[tokio::test(flavor = "local")]
+async fn a_lazy_global_becomes_its_value_at_the_first_read_and_a_write_before_wins() {
+    let result = run(
+        "kvik-node-lazy-globals",
+        r#"
+        const before = Object.getOwnPropertyDescriptor(globalThis, "URL");
+        const url = URL;
+        const after = Object.getOwnPropertyDescriptor(globalThis, "URL");
+        globalThis.Buffer = 5;
+        const buffer = Object.getOwnPropertyDescriptor(globalThis, "Buffer");
+        globalThis.result = JSON.stringify([
+          typeof before.get, before.enumerable, typeof url, after.value === url, after.writable, after.enumerable,
+          new URL("https://a.b/c").pathname, Buffer, buffer.value, buffer.enumerable,
+        ]);
+        "#,
+    )
+    .await;
+    assert_eq!(
+        result,
+        r#"["function",false,"function",true,true,false,"/c",5,5,false]"#
+    );
+
+    let sealed = run(
+        "kvik-node-lazy-sealed",
+        r#"
+        globalThis.result = "";
+        Object.seal(globalThis);
+        globalThis.result = [typeof URL, URL === URL, new TextEncoder().encode("é").length, Buffer.from("a").length].join(" ");
+        "#,
+    )
+    .await;
+    assert_eq!(
+        sealed, "function true 2 1",
+        "a sealed globalThis keeps the accessors, which still give the values"
+    );
+}
+
+#[tokio::test(flavor = "local")]
 async fn resolve_starts_in_the_working_folder_of_the_process() {
     let folder = std::env::current_dir().unwrap();
     let folder = folder.to_str().unwrap();
