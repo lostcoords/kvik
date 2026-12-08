@@ -1,8 +1,7 @@
 /**
  * The text of a value, as `util.inspect` of Node gives it without colors: the same quotes, layout, line breaks, grouping
- * of short array items into columns, and options. `console`, `node:util`, and `node:assert` use it. The source of the algorithm:
- * https://github.com/denoland/deno/blob/main/ext/web/console/inspect.rs (MIT license, the Deno authors), a port of
- * `util.inspect` of Node.
+ * of short array items into columns, and options. `console`, `node:util`, and `node:assert` use it. A port of
+ * https://github.com/nodejs/node/blob/main/lib/internal/util/inspect.js (MIT license, Node.js contributors).
  */
 
 import { promiseState, textWidth } from "kvik:internal/web/native";

@@ -15,7 +15,7 @@ These line counts and future savings are estimates from the original audit. Rech
 | Non-TUI handwritten code LOC (excl. `bindings.rs`) | **47,509** |
 | Non-TUI golden JSON snapshots (`expected.json`) | **2,186** |
 | **Targetable baseline** | **49,695** |
-| Node conformance baseline (`compat/baseline.txt`) | 102/117 builtins, 41/58 packages |
+| Node compat baseline (`compat/baseline.txt`) | 102/117 builtins, 41/58 packages |
 
 ### Per-Crate Baseline (Non-TUI)
 
@@ -104,7 +104,7 @@ These line counts and future savings are estimates from the original audit. Rech
 - **Vostro:** `KVIK-52` (blocked by `KVIK-59`)
 - **Estimated savings:** ~5,500–6,000 LOC (incl. 2,186 LOC of `expected.json`)
 - **Changes:**
-  1. **`crates/kvik-node/tests/conformance/` (2,826 LOC):** Audit `cases.ts` (1,173 LOC) against `compat/builtins/` + promoted Node tests; migrate any unique edge cases (encoding aliases, malformed hex/base64, buffer bounds, `EventEmitter` edge cases), then delete `cases.ts`, `expected.json` (1,584), `generate.ts`, `conformance.rs`.
+  1. **`crates/kvik-node/tests/compat/` (2,826 LOC):** Audit `cases.ts` (1,173 LOC) against `compat/builtins/` + promoted Node tests; migrate any unique edge cases (encoding aliases, malformed hex/base64, buffer bounds, `EventEmitter` edge cases), then delete `cases.ts`, `expected.json` (1,584), `generate.ts`, `compat.rs`.
   2. **`crates/kvik-web/tests/inspect/` (887 LOC):** Migrate any unique `inspect` edge cases into `compat/builtins/` or promoted Node tests, then delete `cases.ts` (220), `expected.json` (602), `generate.ts` (26), `inspect.rs` (39).
   3. **`crates/kvik-fs/tests/` (~550 LOC):** Prune `tests/scripts/{behaviors,arguments,failures}.{js,expected}` and `tests/files.rs` duplicates of the 14 `compat/builtins/fs-*.js` tests. Keep `cp` edge cases, `FileHandle` ordering, `natives.rs`, and unit tests.
   4. **`crates/kvik-engine/tests/` (~1,050 LOC):** Trim `event_loop.rs` (721), `modules.rs` (692), `values.rs` (475), `engine.rs` (256) where they duplicate `compat/builtins/`. **Keep** Rust-only invariants: cross-thread `Completion`, `Hold` waker, `depth` re-entrancy guard, `Code::bytecode` roundtrip, native module error cleanup, `import_sync` cycle/TLA C-guard, allocator/leak/finalizer/surrogate/interrupt safety tests.

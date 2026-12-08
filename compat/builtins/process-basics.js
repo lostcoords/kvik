@@ -38,7 +38,7 @@ console.log(
   typeof process.kill,
   typeof process.umask(),
 );
-process.env.CONFORMANCE = "set";
-console.log(process.env.CONFORMANCE, delete process.env.CONFORMANCE, process.env.CONFORMANCE);
+process.env.KVIK_COMPAT = "set";
+console.log(process.env.KVIK_COMPAT, delete process.env.KVIK_COMPAT, process.env.KVIK_COMPAT);
 process.env.NUM = 5;
 console.log(typeof process.env.NUM, Object.keys(process.env).includes("NUM"));

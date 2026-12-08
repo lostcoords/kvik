@@ -16,8 +16,8 @@ const run = (command, args, options) =>
   });
 const folder = mkdtempSync(path.join(tmpdir(), "kvik-env-"));
 try {
-  process.env.KVIK_CONFORMANCE_LATE = "late";
-  log(JSON.stringify(await run("sh", ["-c", "echo $KVIK_CONFORMANCE_LATE"])));
+  process.env.KVIK_COMPAT_LATE = "late";
+  log(JSON.stringify(await run("sh", ["-c", "echo $KVIK_COMPAT_LATE"])));
   log(JSON.stringify(await run("/bin/sh", ["-c", "echo ${HOME:-none} $A"], { env: { A: "1" } })));
   log(JSON.stringify(await run("pwd", [], { cwd: folder })).includes("kvik-env-"));
   log(JSON.stringify(await run("pwd", [], { cwd: path.join(folder, "none") })).replaceAll(folder, "<folder>"));
@@ -25,6 +25,6 @@ try {
   chmodSync(path.join(folder, "plain"), 0o644);
   log(JSON.stringify(await run(path.join(folder, "plain"), [])).replaceAll(folder, "<folder>"));
 } finally {
-  delete process.env.KVIK_CONFORMANCE_LATE;
+  delete process.env.KVIK_COMPAT_LATE;
   rmSync(folder, { recursive: true, force: true });
 }
