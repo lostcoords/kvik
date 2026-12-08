@@ -12,13 +12,13 @@ interface ImportMeta {
   readonly resolve?: (specifier: string) => string;
 }
 
-/** The text of a Markdown file: `import text from "./a.md" with { type: "text" }`, as in Bun and Deno. */
+/** The text of a Markdown file: `import text from "./a.md" with { type: "text" }`, as in Bun. */
 declare module "*.md" {
   const text: string;
   export default text;
 }
 
-/** The text of a text file: `import text from "./a.txt" with { type: "text" }`, as in Bun and Deno. */
+/** The text of a text file: `import text from "./a.txt" with { type: "text" }`, as in Bun. */
 declare module "*.txt" {
   const text: string;
   export default text;

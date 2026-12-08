@@ -136,7 +136,7 @@ async fn the_calls_on_a_file_handle_run_in_order_and_close_waits_for_them() {
 
 #[tokio::test(flavor = "local")]
 async fn async_local_storage_follows_its_run_its_bound_functions_the_timers_and_the_fs_callbacks_as_in_node() {
-    let source = include_str!("../../../conformance/builtins/async-local-storage.js").replace(
+    let source = include_str!("../../../compat/builtins/async-local-storage.js").replace(
         "console.log(JSON.stringify(seen));",
         "globalThis.result = JSON.stringify(seen);",
     );

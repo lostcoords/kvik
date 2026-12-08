@@ -14,5 +14,5 @@
 # Notes of the maintainers. They are not part of the repository.
 notes/
 
-# The conformance suite installs its packages and works in target/.
-conformance/packages/node_modules/
+# The compat suite installs its packages and works in target/.
+compat/packages/node_modules/

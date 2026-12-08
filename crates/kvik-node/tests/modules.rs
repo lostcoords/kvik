@@ -1,5 +1,5 @@
 //! The install of the modules of Node, their names, and the invariants that a reader of a buffer or a path counts on.
-//! The parity with Node over many inputs is in `conformance.rs`.
+//! The parity with Node over many inputs is in `compat.rs`.
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 use kvik_core::Runtime;

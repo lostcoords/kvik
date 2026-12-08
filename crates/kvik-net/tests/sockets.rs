@@ -1,5 +1,5 @@
 //! The life of the sockets of `node:net`: what keeps the process alive, and what a close leaves on disk. The parity
-//! of the events and the errors with Node is in the conformance suite.
+//! of the events and the errors with Node is in the compat suite.
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 /// A runtime with the modules that `node:net` builds on.

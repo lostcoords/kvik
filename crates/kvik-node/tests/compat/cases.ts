@@ -1,6 +1,6 @@
 /**
  * The values of the parity test of `node:buffer`, `node:path`, and `node:url`. `generate.ts` writes what Node gives for
- * each case to `expected.json`, and `tests/conformance.rs` compares kvik with it. A case runs a function and gives a
+ * each case to `expected.json`, and `tests/compat.rs` compares kvik with it. A case runs a function and gives a
  * value or a thrown error, both as text.
  */
 import bufferModule, * as bufferNamespace from "node:buffer";

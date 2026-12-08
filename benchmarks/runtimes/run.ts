@@ -1,10 +1,10 @@
 /**
- * Compare kvik with Node, Bun, and Deno on the work of a CLI: the start, files, child processes, fetch, and pure
- * computation, then the size of each binary and of a compiled hello. Each case checks that the four runtimes print the
+ * Compare kvik with Node and Bun on the work of a CLI: the start, files, child processes, fetch, and pure
+ * computation, then the size of each binary and of a compiled hello. Each case checks that the three runtimes print the
  * same output. hyperfine 2 measures the wall time, the CPU time, and the peak memory of each run: 3 warmups, 20 runs,
  * the median. `mise run bench-runtimes` builds kvik and pins the runtimes; see docs/benchmarks.md.
  *
- * Environment: KVIK, NODE, BUN, and DENO name the binaries, else each one comes from PATH. The runs work in
+ * Environment: KVIK, NODE, and BUN name the binaries, else each one comes from PATH. The runs work in
  * target/bench-runtimes: Bun reads the folders above its working folder, and the crowded temporary folder of macOS
  * doubles its start.
  */
@@ -45,55 +45,32 @@ await mkdir(work, { recursive: true });
 const kvik = await binary("KVIK", "kvik");
 const node = await binary("NODE", "node");
 const bun = await binary("BUN", "bun");
-const deno = await binary("DENO", "deno");
 
 /** The command line of each runtime for one case. */
-type Case = Record<"kvik" | "node" | "bun" | "deno", string[]>;
+type Case = Record<"kvik" | "node" | "bun", string[]>;
 
 /**
  * The commands of a script that each runtime runs as it is.
  *
- * @param {string} name The script without its extension; Node gets the `.mjs` copy.
+ * @param {string} file The script in this folder.
  * @returns {Case} The commands.
  */
-function same(name: string): Case {
+function script(file: string): Case {
   return {
-    kvik: [kvik, "run", `${folder}/${name}.js`],
-    node: [node, `${folder}/${name}.mjs`],
-    bun: [bun, `${folder}/${name}.js`],
-    deno: [deno, "run", "-A", `${folder}/${name}.js`],
-  };
-}
-
-/**
- * The commands of a case whose script differs between Node and Deno, as their APIs do. kvik and Bun run the Node
- * script.
- *
- * @param {string} name The case: the scripts are `<name>-node.mjs` and `<name>-deno.js`.
- * @returns {Case} The commands.
- */
-function own(name: string): Case {
-  return {
-    kvik: [kvik, "run", `${folder}/${name}-node.mjs`],
-    node: [node, `${folder}/${name}-node.mjs`],
-    bun: [bun, `${folder}/${name}-node.mjs`],
-    deno: [deno, "run", "-A", `${folder}/${name}-deno.js`],
+    kvik: [kvik, "run", `${folder}/${file}`],
+    node: [node, `${folder}/${file}`],
+    bun: [bun, `${folder}/${file}`],
   };
 }
 
 const cases: Record<string, Case> = {
-  "hello (JS)": same("hello"),
-  "hello (TS)": {
-    kvik: [kvik, "run", `${folder}/hello.ts`],
-    node: [node, `${folder}/hello.ts`],
-    bun: [bun, `${folder}/hello.ts`],
-    deno: [deno, "run", "-A", `${folder}/hello.ts`],
-  },
-  "read a 1 MB file x50": own("fs"),
-  "spawn a process x20": own("spawn"),
-  "fetch x100 (local HTTP)": same("fetch"),
-  "JSON 10k objects x20": same("json"),
-  "CPU mix (fib, strings, Map, sort)": same("cpu"),
+  "hello (JS)": script("hello.mjs"),
+  "hello (TS)": script("hello.ts"),
+  "read a 1 MB file x50": script("fs.mjs"),
+  "spawn a process x20": script("spawn.mjs"),
+  "fetch x100 (local HTTP)": script("fetch.mjs"),
+  "JSON 10k objects x20": script("json.mjs"),
+  "CPU mix (fib, strings, Map, sort)": script("cpu.mjs"),
 };
 
 /**
@@ -129,32 +106,30 @@ try {
     await output(kvik, ["--version"]),
     `node ${await output(node, ["--version"])}`,
     `bun ${await output(bun, ["--version"])}`,
-    (await output(deno, ["--version"])).split(" ").slice(0, 2).join(" "),
   ];
   console.log(`${versions.join(", ")}. Median of 20 runs (hyperfine), wall ms / CPU ms / peak MB.\n`);
-  console.log("| Case | kvik | Bun | Deno | Node |\n| --- | --- | --- | --- | --- |");
+  console.log("| Case | kvik | Bun | Node |\n| --- | --- | --- | --- |");
   for (const [name, commands] of Object.entries(cases)) {
     const outputs = new Set<string>();
     for (const command of Object.values(commands)) outputs.add(await output(command[0], command.slice(1)));
     if (outputs.size !== 1) throw new Error(`the runtimes print different outputs for ${name}: ${[...outputs].join(" / ")}`);
     const cells: string[] = [];
-    for (const runtime of ["kvik", "bun", "deno", "node"] as const) {
+    for (const runtime of ["kvik", "bun", "node"] as const) {
       const [wall, cpu, memory] = await measure(commands[runtime]);
       cells.push(`${wall.toFixed(1)} / ${cpu.toFixed(1)} / ${memory.toFixed(1)}`);
     }
     console.log(`| ${name} | ${cells.join(" | ")} |`);
   }
 
-  await output(kvik, ["compile", "-o", "hello-kvik", `${folder}/hello.js`]);
-  await output(bun, ["build", "--compile", `${folder}/hello.js`, "--outfile", "hello-bun"]);
-  await output(deno, ["compile", "-A", "-o", "hello-deno", `${folder}/hello.js`]);
+  await output(kvik, ["compile", "-o", "hello-kvik", `${folder}/hello.mjs`]);
+  await output(bun, ["build", "--compile", `${folder}/hello.mjs`, "--outfile", "hello-bun"]);
   const megabytes = async (path: string): Promise<string> => ((await stat(path)).size / 1048576).toFixed(1);
-  console.log("\n| Size MB | kvik | Bun | Deno | Node |\n| --- | --- | --- | --- | --- |");
+  console.log("\n| Size MB | kvik | Bun | Node |\n| --- | --- | --- | --- |");
   console.log(
-    `| Runtime binary | ${await megabytes(kvik)} | ${await megabytes(bun)} | ${await megabytes(deno)} | ${await megabytes(node)} |`,
+    `| Runtime binary | ${await megabytes(kvik)} | ${await megabytes(bun)} | ${await megabytes(node)} |`,
   );
   console.log(
-    `| Compiled hello | ${await megabytes(`${work}/hello-kvik`)} | ${await megabytes(`${work}/hello-bun`)} | ${await megabytes(`${work}/hello-deno`)} | - |`,
+    `| Compiled hello | ${await megabytes(`${work}/hello-kvik`)} | ${await megabytes(`${work}/hello-bun`)} | - |`,
   );
 } finally {
   server.kill();

@@ -1,10 +1,10 @@
-//! `node:buffer`, `node:path`, and `node:url` give what Node gives for each case of `tests/conformance/cases.ts`.
-//! `tests/conformance/generate.ts` writes the outcomes of Node to `expected.json`.
+//! `node:buffer`, `node:path`, and `node:url` give what Node gives for each case of `tests/compat/cases.ts`.
+//! `tests/compat/generate.ts` writes the outcomes of Node to `expected.json`.
 
 #[tokio::test(flavor = "local")]
 async fn the_modules_give_what_node_gives() {
     let runtime = kvik_core::Runtime::new(kvik_core::Options {
-        cache: Some(kvik_core::testing::folder("kvik-node-conformance")),
+        cache: Some(kvik_core::testing::folder("kvik-node-compat")),
         internal_imports: true,
         ..kvik_core::Options::default()
     })
@@ -12,7 +12,7 @@ async fn the_modules_give_what_node_gives() {
     kvik_web::install(&runtime).await.unwrap();
     kvik_node::install(&runtime).await.unwrap();
 
-    let cases = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/conformance/cases.ts");
+    let cases = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/compat/cases.ts");
     let source = format!(
         r#"
         import {{ inspect }} from "kvik:internal/web/inspect";
@@ -31,9 +31,9 @@ async fn the_modules_give_what_node_gives() {
         }}
         globalThis.result = differences.join("\n");
         "#,
-        expected = include_str!("conformance/expected.json"),
+        expected = include_str!("compat/expected.json"),
     );
-    let differences = kvik_core::testing::run_module(&runtime, "kvik-node-conformance", &source).await;
+    let differences = kvik_core::testing::run_module(&runtime, "kvik-node-compat", &source).await;
     assert!(
         differences.is_empty(),
         "{} differences:\n{differences}",

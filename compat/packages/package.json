@@ -1,8 +1,8 @@
 {
-  "name": "kvik-conformance-packages",
+  "name": "kvik-compat-packages",
   "private": true,
   "type": "module",
-  "description": "The packages that the smoke scripts of conformance/packages/cases import",
+  "description": "The packages that the smoke scripts of compat/packages/cases import",
   "dependencies": {
     "@clack/prompts": "^1.9.0",
     "@inquirer/prompts": "^8.8.1",

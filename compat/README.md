@@ -1,4 +1,4 @@
-# Node conformance suite
+# Node compat suite
 
 Each case is a script that runs on Node 26 and on kvik. The runner compares the stdout, the stderr, and the exit code
 of the two runs, and reports a pass rate for each layer. kvik passes a case when all three are equal.
@@ -12,12 +12,12 @@ of the two runs, and reports a pass rate for each layer. kvik passes a case when
 ## Run
 
 ```sh
-mise run conformance                          # build kvik, install the packages, run all cases
-mise run conformance -- --filter builtins/fs  # only the cases whose name contains the text
-mise run conformance -- --expect              # exit 1 when a case of the baseline that passed now fails
+mise run compat                          # build kvik, install the packages, run all cases
+mise run compat -- --filter builtins/fs  # only the cases whose name contains the text
+mise run compat -- --expect              # exit 1 when a case of the baseline that passed now fails
 ```
 
-The task runs `node conformance/run.js` with Node 26.10.0 from mise. To use another kvik, set `KVIK=/path/to/kvik`.
+The task runs `node compat/run.js` with Node 26.10.0 from mise. To use another kvik, set `KVIK=/path/to/kvik`.
 All flags:
 
 | Flag                | Meaning                                                                                     |
@@ -49,13 +49,12 @@ BROKEN packages/foo  node: exit 1, wanted 0: ...
 
 ## How a run works
 
-- The runner starts each program in a fresh folder under `target/conformance/<runtime>/<case>/`. That folder is the
+- The runner starts each program in a fresh folder under `target/compat/<runtime>/<case>/`. That folder is the
   working folder, `HOME`, and `TMPDIR`. The environment is only `PATH`, `HOME`, `TMPDIR`, `LANG`, `TZ=UTC`, and `CI=1`.
   stdin is empty.
 - The output is normalized before the comparison: the working folder becomes `<work>`, the repository becomes `<root>`,
   and `(node:123)` becomes `(node:<pid>)`.
-- Case files are `.js` ES modules (`conformance/package.json` sets `"type": "module"`), because kvik runs `.js` and
-  `.ts` files.
+- Case files are `.js` ES modules: `compat/package.json` sets `"type": "module"`.
 
 ## Add a case
 
@@ -65,14 +64,14 @@ BROKEN packages/foo  node: exit 1, wanted 0: ...
 2. Keep a case about one thing. The comparison stops at the first difference, so a case that checks ten things hides
    nine of them while the first one differs. Print arrays and objects of strings with `JSON.stringify` unless the case
    is about the output of `console.log`.
-3. Check it on Node: `mise run conformance -- --check-node --filter <name>` must print `STABLE`.
-4. Run it on both and record it: `mise run conformance -- --filter <name> --update-baseline`.
+3. Check it on Node: `mise run compat -- --check-node --filter <name>` must print `STABLE`.
+4. Run it on both and record it: `mise run compat -- --filter <name> --update-baseline`.
 
 A comment of the first eight lines sets directives for a case that does not end with code 0 or whose stderr differs by
 design (an uncaught error):
 
 ```js
-// conformance: exit=1, ignore-stderr
+// compat: exit=1, ignore-stderr
 ```
 
 - `exit=N`: the exit code that Node must give. The default is 0.

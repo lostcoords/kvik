@@ -49,10 +49,10 @@ mise exec cargo:bindgen-cli@0.72.1 -- bindgen quickjs.bind.h -o src/bindings.rs 
 '''
 
 [tasks.bench-runtimes]
-description = "Compare kvik with Node, Bun, and Deno: start, files, processes, fetch, computation, and size (needs hyperfine 2)"
+description = "Compare kvik with Node and Bun: start, files, processes, fetch, computation, and size (needs hyperfine 2)"
 run = [
   "cargo build --release -p kvik-cli",
-  "KVIK=$PWD/target/release/kvik mise exec node@26.10.0 bun@1.4.4 deno@2.9.8 -- target/release/kvik run benchmarks/runtimes/run.ts",
+  "KVIK=$PWD/target/release/kvik mise exec node@26.10.0 bun@1.4.4 -- target/release/kvik run benchmarks/runtimes/run.ts",
 ]
 
 [tasks.bench-engine]
@@ -62,10 +62,10 @@ run = [
   "KVIK=${KVIK:-$PWD/target/release/kvik} mise exec node@26.10.0 -- node benchmarks/engine/run.mjs",
 ]
 
-[tasks.conformance]
-description = "Run the Node conformance suite: each case on Node and on kvik, compared. Arguments: --filter text, --expect, --update-baseline, --check-node"
+[tasks.compat]
+description = "Run the Node compat suite: each case on Node and on kvik, compared. Arguments: --filter text, --expect, --update-baseline, --check-node"
 run = [
   "cargo build -p kvik-cli",
-  "mise exec node@26.10.0 -- npm install --ignore-scripts --no-audit --no-fund --prefix conformance/packages",
-  "mise exec node@26.10.0 -- node conformance/run.js",
+  "mise exec node@26.10.0 -- npm install --ignore-scripts --no-audit --no-fund --prefix compat/packages",
+  "mise exec node@26.10.0 -- node compat/run.js",
 ]

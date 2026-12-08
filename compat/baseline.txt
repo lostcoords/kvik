@@ -1,4 +1,4 @@
-# The result of each case when it was recorded. `mise run conformance -- --update-baseline` rewrites it.
+# The result of each case when it was recorded. `mise run compat -- --update-baseline` rewrites it.
 # builtins: 102/117
 # packages: 41/58
 pass builtins/abort-controller

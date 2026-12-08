@@ -1,9 +1,9 @@
 /**
- * The Node conformance suite. It runs each case on Node and on kvik, then compares the stdout, the stderr, and the exit
+ * The Node compat suite. It runs each case on Node and on kvik, then compares the stdout, the stderr, and the exit
  * code. A case is a script of `builtins/` or `packages/cases/`. The report has one line per case, the causes of the
  * failures, and the pass rate of each layer. See README.md.
  *
- * Usage: node conformance/run.js [--filter text] [--expect] [--update-baseline] [--timeout seconds] [--jobs n]
+ * Usage: node compat/run.js [--filter text] [--expect] [--update-baseline] [--timeout seconds] [--jobs n]
  * [--verbose] [--check-node] [--kvik path] [--node path]
  *
  * Environment: KVIK and NODE name the binaries. The default of kvik is target/debug/kvik.
@@ -16,7 +16,7 @@ import { parseArgs } from "node:util";
 
 const folder = import.meta.dirname;
 const root = path.dirname(folder);
-const workRoot = path.join(root, "target", "conformance");
+const workRoot = path.join(root, "target", "compat");
 const baselinePath = path.join(folder, "baseline.txt");
 
 /** The folders of the layers: the name of the layer and the folder of its scripts. */
@@ -75,7 +75,7 @@ function discover(layer) {
     const source = readFileSync(path.join(layer.folder, file), "utf8");
     const directives = { ignoreStderr: false, exit: 0 };
     for (const line of source.split("\n").slice(0, 8)) {
-      const match = /^\/\/ conformance: (.*)$/.exec(line);
+      const match = /^\/\/ compat: (.*)$/.exec(line);
       if (!match) continue;
       for (const word of match[1].split(/[ ,]+/)) {
         if (word === "ignore-stderr") directives.ignoreStderr = true;
@@ -335,9 +335,7 @@ function readBaseline() {
  */
 function writeBaseline(statuses) {
   const names = [...statuses.keys()].sort();
-  const lines = [
-    "# The result of each case when it was recorded. `mise run conformance -- --update-baseline` rewrites it.",
-  ];
+  const lines = ["# The result of each case when it was recorded. `mise run compat -- --update-baseline` rewrites it."];
   for (const layer of layers) {
     const own = names.filter((name) => name.startsWith(`${layer.name}/`));
     const passing = own.filter((name) => statuses.get(name) === "pass").length;
@@ -369,7 +367,7 @@ if (!existsSync(config.kvik)) {
   process.exit(2);
 }
 if (!existsSync(path.join(folder, "packages", "node_modules"))) {
-  console.error("conformance/packages/node_modules is missing: run npm ci --ignore-scripts in conformance/packages.");
+  console.error("compat/packages/node_modules is missing: run npm ci --ignore-scripts in compat/packages.");
 }
 
 const filters = values.filter ?? [];

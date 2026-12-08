@@ -419,40 +419,40 @@ A program pays for the modules it uses, about as before. A second run at load av
 (hello 4.78 → 3.05 ms). What stays at the start: the engine (about 110 µs), `console` with its formatter, the timers,
 and the four imports of the globals of the extensions.
 
-## kvik, Node, Bun, and Deno
+## kvik, Node, and Bun
 
-`mise run bench-runtimes` compares the four runtimes on the work of a CLI. It builds a release kvik, pins Node,
-Bun, and Deno with mise, and runs `benchmarks/runtimes/run.ts` on kvik. Each case checks that the four runtimes print
-the same output; hyperfine 2 gives the median of 20 runs (3 warmups) of the wall time, the CPU time, and the peak
-memory. The fetch cases call a local Node server, so the network adds no noise. kvik and Bun run the Node scripts of `fs`
-and `spawn` as they are; Deno has its own. The runs work in `target/bench-runtimes`: in the temporary folder of macOS (10,000 entries) Bun reads the
-folders above it, and its start doubles.
+`mise run bench-runtimes` compares the three runtimes on the work of a CLI. It builds a release kvik, pins Node and Bun
+with mise, and runs `benchmarks/runtimes/run.ts` on kvik. Each case is one script that each runtime runs as it is, and
+the three runtimes must print the same output; hyperfine 2 gives the median of 20 runs (3 warmups) of the wall time, the
+CPU time, and the peak memory. The fetch cases call a local Node server, so the network adds no noise. The runs work in
+`target/bench-runtimes`: in the temporary folder of macOS (10,000 entries) Bun reads the folders above it, and its start
+doubles.
 
 ### After the move to `node:*` (KVIK-22, 2026-12-08)
 
-kvik 0.1.0-dev at 1f04fda0 (release, `strip = "symbols"`), node v26.10.0, bun 1.4.4, deno 2.9.8, macOS arm64, 8 cores,
+kvik 0.1.0-dev at 1f04fda0 (release, `strip = "symbols"`), node v26.10.0, bun 1.4.4, macOS arm64, 8 cores,
 load average 3.2 to 3.6. Wall ms / CPU ms / peak MB.
 
-| Case | kvik | Bun | Deno | Node |
-| --- | --- | --- | --- | --- |
-| hello (JS) | 3.5 / 3.1 / 5.0 | 5.7 / 4.8 / 9.3 | 8.7 / 10.0 / 19.0 | 28.0 / 27.6 / 50.1 |
-| hello (TS) | 2.9 / 2.4 / 4.3 | 5.1 / 4.3 / 9.4 | 8.6 / 9.8 / 19.0 | 47.3 / 55.1 / 75.0 |
-| read a 1 MB file x50 | 13.8 / 13.1 / 8.3 | 17.5 / 18.0 / 38.0 | 33.9 / 36.5 / 27.7 | 41.8 / 46.3 / 71.8 |
-| spawn a process x20 | 26.6 / 25.6 / 6.6 | 34.5 / 37.0 / 22.2 | 32.1 / 32.7 / 24.1 | 53.5 / 55.8 / 55.9 |
-| fetch x100 (local HTTP) | 13.4 / 11.0 / 5.8 | 10.8 / 8.4 / 14.1 | 21.3 / 22.1 / 27.8 | 74.5 / 107.1 / 89.3 |
-| JSON 10k objects x20 | 413.1 / 411.6 / 16.4 | 46.1 / 49.1 / 33.5 | 74.1 / 78.4 / 48.0 | 92.5 / 94.6 / 77.1 |
-| CPU mix (fib, strings, Map, sort) | 144.7 / 143.7 / 42.1 | 55.7 / 69.3 / 74.1 | 83.5 / 88.4 / 74.2 | 102.1 / 104.9 / 104.9 |
+| Case | kvik | Bun | Node |
+| --- | --- | --- | --- |
+| hello (JS) | 3.5 / 3.1 / 5.0 | 5.7 / 4.8 / 9.3 | 28.0 / 27.6 / 50.1 |
+| hello (TS) | 2.9 / 2.4 / 4.3 | 5.1 / 4.3 / 9.4 | 47.3 / 55.1 / 75.0 |
+| read a 1 MB file x50 | 13.8 / 13.1 / 8.3 | 17.5 / 18.0 / 38.0 | 41.8 / 46.3 / 71.8 |
+| spawn a process x20 | 26.6 / 25.6 / 6.6 | 34.5 / 37.0 / 22.2 | 53.5 / 55.8 / 55.9 |
+| fetch x100 (local HTTP) | 13.4 / 11.0 / 5.8 | 10.8 / 8.4 / 14.1 | 74.5 / 107.1 / 89.3 |
+| JSON 10k objects x20 | 413.1 / 411.6 / 16.4 | 46.1 / 49.1 / 33.5 | 92.5 / 94.6 / 77.1 |
+| CPU mix (fib, strings, Map, sort) | 144.7 / 143.7 / 42.1 | 55.7 / 69.3 / 74.1 | 102.1 / 104.9 / 104.9 |
 
-| Size MB | kvik | Bun | Deno | Node |
-| --- | --- | --- | --- | --- |
-| Runtime binary | 7.4 | 84.6 | 77.8 | 140.1 |
-| Compiled hello | 7.4 | 85.0 | 65.1 | - |
+| Size MB | kvik | Bun | Node |
+| --- | --- | --- | --- |
+| Runtime binary | 7.4 | 84.6 | 140.1 |
+| Compiled hello | 7.4 | 85.0 | - |
 
 - kvik still starts first and with the least memory. A `.ts` or `.mjs` hello takes 2.9 ms (3.2 ms on 2026-12-04, before
   the lazy start). A `.js` hello takes 0.6 ms and 0.7 MB more: with no `"type"` in a `package.json` and no ES module
   syntax, it runs as CommonJS, as in Node, and the start loads `kvik:internal/commonjs`.
 - Files and processes now run through `node:fs` and `node:child_process`, the scripts that Node runs. kvik stays ahead
-  of Bun, Deno, and Node; a spawn takes 26.6 ms for 20, against 31.7 ms with the `Command` of the old `kvik:process`.
+  of Bun and Node; a spawn takes 26.6 ms for 20, against 31.7 ms with the `Command` of the old `kvik:process`.
 - JSON measures 303 ms or 413 ms, by the size of the environment: the count of instructions is 6.2 or 8.1 billion,
   so the stack address picks a path in QuickJS-NG. About one environment size in 128 (an 8-byte window in each 1 KB)
   gives the fast path; 413 ms is the usual one, and the 303 ms of 2026-12-04 was the fast window. The other cases do

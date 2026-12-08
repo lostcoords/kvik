@@ -11,7 +11,6 @@ The commands in this document describe the `kvik` binary.
 - `kvik run` runs one JavaScript or TypeScript file.
 - `kvik test` runs `node:test` files (see its placeholder section below).
 - `kvik compile` writes one executable containing a program and its modules.
-- `kvik types`, `kvik check`, the import map `kvik.json`, and `compile --target` are not commands of this binary.
 
 ## Commands
 
@@ -23,7 +22,7 @@ kvik --version
 kvik --help
 ```
 
-- `<file>` is a `.ts` or `.js` file. A path is relative to the current folder.
+- `<file>` is a `.js`, `.mjs`, `.cjs`, `.ts`, or `.mts` file. A path is relative to the current folder.
 - `kvik run` gives every argument after `<file>` to the program unchanged. A flag of `kvik` comes before `<file>`.
 - `kvik compile` writes one executable. `--output` (`-o`) names it; an output ending in `/` is a folder for it.
 - `--include <path>` adds a module that no static import reaches. It can repeat.

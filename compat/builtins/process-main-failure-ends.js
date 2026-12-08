@@ -1,4 +1,4 @@
-// conformance: exit=1, ignore-stderr
+// compat: exit=1, ignore-stderr
 // A failure of the main module ends the program before more JavaScript runs: no tick, immediate, or timer after exit.
 process.on("exit", (code) => console.log("exit", code));
 setImmediate(() => console.log("immediate"));

@@ -158,7 +158,7 @@ const COMMONJS: &str = "kvik:internal/commonjs";
 ///
 /// An import with the attribute `type: "json"` of a `.json` file gives the parsed JSON as the default export, and each
 /// key of a JSON object as a named export too, as Bun does. One with `type: "text"` gives the text of any file, as in
-/// Bun and Deno. Another attribute, a `json` type for another file, a type for a built-in module, and a `.json` file
+/// Bun. Another attribute, a `json` type for another file, a type for a built-in module, and a `.json` file
 /// without the type throw a `TypeError` with the code and the message of Node.
 ///
 /// A built-in module has its name as `import.meta.url`. A file module has its `file:` URL, its `filename`, and its

@@ -5,8 +5,8 @@
       "crates/*/modules/**/*.ts",
       "crates/*/types/**/*.ts",
       "crates/*/type-tests/**/*.ts",
-      "conformance/**/*.js",
-      "!conformance/packages/node_modules"
+      "compat/**/*.js",
+      "!compat/packages/node_modules"
     ]
   },
   "plugins": [
@@ -25,7 +25,7 @@
   ],
   "overrides": [
     {
-      "includes": ["conformance/**/*.js"],
+      "includes": ["compat/**/*.js"],
       "linter": {
         "rules": {
           "correctness": { "noUnusedFunctionParameters": "off" },
