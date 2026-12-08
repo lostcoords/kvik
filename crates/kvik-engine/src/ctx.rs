@@ -204,7 +204,7 @@ impl<'js> Ctx<'js> {
 
     /// `new <class>(message)`, with the global error class `class`. The constructor keeps the whole message, where the
     /// `JS_Throw*Error` functions of QuickJS cut it at 255 bytes.
-    fn construct_error(self, class: &str, message: &str) -> Result<Value<'js>> {
+    pub(crate) fn construct_error(self, class: &str, message: &str) -> Result<Value<'js>> {
         self.globals()
             .get::<crate::Function<'js>>(class)
             .and_then(|class| class.construct(&[crate::IntoJs::into_js(message, self)?]))

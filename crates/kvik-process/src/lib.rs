@@ -1,6 +1,6 @@
-//! The module `kvik:process` of kvik: the arguments and the exit of the process, child programs, and its native module
-//! `kvik:internal/process/native`. A host adds them to a runtime with [`install`], then gives the arguments with
-//! [`set_args`].
+//! The process modules of kvik: `node:process` and the global `process`, `node:child_process`, `kvik:process`, and
+//! their native module `kvik:internal/process/native`. A host adds them to a runtime with [`install`], then gives the
+//! arguments with [`set_args`].
 
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));

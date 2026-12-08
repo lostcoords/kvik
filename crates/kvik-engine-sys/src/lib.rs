@@ -7,6 +7,9 @@
 //! - `src/inlines.rs` holds the inline functions. Each one that reads a field of the union of a `JSValue` is safe: a
 //!   value of QuickJS has all 8 bytes of the union set, and each bit pattern is valid for each field.
 //!
+//! - `kvik.c` compiles `quickjs/quickjs.c` with the helpers of kvik, which read its module records:
+//!   [`kvik_module_sync_check`].
+//!
 //! The inline functions and the bindgen options come from rquickjs-sys 0.15 (MIT); `NOTICE` holds its license.
 
 #![no_std]
@@ -20,3 +23,17 @@ pub const VERSION: &str = include_str!("../quickjs/VERSION");
 include!("bindings.rs");
 
 include!("inlines.rs");
+
+/// [`kvik_module_sync_check`]: the graph links and evaluates in one call.
+pub const KVIK_SYNC_OK: core::ffi::c_int = 0;
+/// [`kvik_module_sync_check`]: the graph reaches a module that links or evaluates now.
+pub const KVIK_SYNC_CYCLE: core::ffi::c_int = 1;
+/// [`kvik_module_sync_check`]: a module of the graph that has not run has a top-level `await`.
+pub const KVIK_SYNC_ASYNC: core::ffi::c_int = 2;
+
+unsafe extern "C" {
+    /// Whether the graph of the compiled module `m`, the root left out, can link and evaluate in one call: one of
+    /// [`KVIK_SYNC_OK`], [`KVIK_SYNC_CYCLE`], and [`KVIK_SYNC_ASYNC`]. A link that reaches a module that evaluates now
+    /// breaks the engine.
+    pub fn kvik_module_sync_check(m: *mut JSModuleDef) -> core::ffi::c_int;
+}

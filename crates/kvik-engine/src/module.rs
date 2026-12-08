@@ -7,7 +7,7 @@
 //! decides which ones it supports. One name with two sets of attributes is two modules.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fmt::Write as _;
 use std::ptr::{self, NonNull};
@@ -224,87 +224,80 @@ impl<'js> Ctx<'js> {
         self.import(&resolved)
     }
 
-    /// Synchronously load, link, and evaluate `name`, returning its module namespace object.
+    /// The name of the module that the module `base` imports as `name`, as the loader resolves it.
     ///
     /// # Errors
     ///
-    /// Returns [`Thrown`] when resolving, loading, linking, or evaluating fails, when `name` uses top-level `await`, or
-    /// when `name` is already being synchronously imported re-entrantly.
+    /// Returns [`Thrown`] with the throw of the loader.
+    pub fn resolve(self, base: &str, name: &str) -> Result<String> {
+        let loader = self.shared().loader.borrow().clone();
+        let loader = loader.ok_or_else(|| self.throw_error("the engine has no module loader"))?;
+        loader.resolve(self, base, name)
+    }
+
+    /// Load, link, and evaluate the module `name` at once, as Node's `require` of an ES module does, and give its
+    /// namespace. A second call gives the same namespace.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Thrown`] when the module does not resolve, load, or evaluate; with an error of the code
+    /// `ERR_REQUIRE_ASYNC_MODULE` when a module of its graph has a top-level `await`; and with one of the code
+    /// `ERR_REQUIRE_CYCLE_MODULE` when its graph reaches a module that evaluates now, such as the importer.
     pub fn import_sync(self, name: &str) -> Result<Value<'js>> {
-        let loader = self
-            .shared()
-            .loader
-            .borrow()
-            .clone()
-            .ok_or_else(|| self.throw_error("the engine has no module loader"))?;
-        let resolved = loader.resolve(self, "", name)?;
-        let state = self.userdata::<SyncImports>().unwrap_or_else(|| {
-            let state = SyncImports::default();
-            self.set_userdata(state);
+        let resolved = self.resolve("", name)?;
+        let cache = self.userdata::<SyncImports>().unwrap_or_else(|| {
+            self.set_userdata(SyncImports::default());
             self.userdata::<SyncImports>()
                 .unwrap_or_else(|| unreachable!("just inserted SyncImports"))
         });
-        if let Some(cached) = state.cached.borrow().get(&resolved) {
+        if let Some(cached) = cache.0.borrow().get(&resolved) {
             return Ok(cached.restore(self));
         }
-        if !state.loading.borrow_mut().insert(resolved.clone()) {
-            return Err(self.throw_error(&format!("cannot re-entrantly import '{resolved}'")));
-        }
-        let _guard = LoadingGuard {
-            state: Rc::clone(&state),
-            name: resolved.clone(),
-        };
-        let literal = js_string_literal(&resolved);
-        let source = format!("import * as ns from {literal}; export {{ ns }};");
+        let source = format!("import * as ns from {}; export {{ ns }};", string_literal(&resolved));
         let code = Code::text(self, source, "")?;
         let definition = code.definition();
+        // SAFETY: the compile resolved the graph of the module, which the context keeps.
+        let refused = match unsafe { qjs::kvik_module_sync_check(definition.as_ptr()) } {
+            qjs::KVIK_SYNC_CYCLE => Some((
+                "ERR_REQUIRE_CYCLE_MODULE",
+                format!("Cannot require() ES Module {resolved} in a cycle."),
+            )),
+            qjs::KVIK_SYNC_ASYNC => Some((
+                "ERR_REQUIRE_ASYNC_MODULE",
+                "require() cannot be used on an ESM graph with top-level await. Use import() instead.".to_owned(),
+            )),
+            _ => None,
+        };
+        if let Some((code_name, message)) = refused {
+            let error = self.new_error(&message)?;
+            error.set("code", code_name)?;
+            return Err(self.throw(error.into_value()));
+        }
         // SAFETY: `JS_EvalFunction` takes ownership of its argument, so we duplicate `code.module` first.
         let evaluated = unsafe {
             let dup = qjs::JS_DupValue(self.as_ptr(), code.module.as_raw());
             self.check(qjs::JS_EvalFunction(self.as_ptr(), dup))?
         };
-        if let Some(promise) = crate::Promise::from_value(evaluated) {
-            match promise.state() {
-                crate::PromiseState::Fulfilled => {}
-                crate::PromiseState::Rejected => {
-                    promise.mark_handled();
-                    return Err(self.throw(promise.result()));
-                }
-                crate::PromiseState::Pending => {
-                    promise.mark_handled();
-                    return Err(self.throw_error(&format!("cannot synchronously import async module '{resolved}'")));
-                }
-            }
+        if let Some(promise) = crate::Promise::from_value(evaluated)
+            && promise.state() == crate::PromiseState::Rejected
+        {
+            promise.mark_handled();
+            return Err(self.throw(promise.result()));
         }
         // SAFETY: `definition` is a resolved and evaluated module owned by this context.
         let wrapper_ns = unsafe { self.check(qjs::JS_GetModuleNamespace(self.as_ptr(), definition.as_ptr()))? };
         let namespace: Value<'js> = Object::from_value_unchecked(wrapper_ns).get("ns")?;
-        state.cached.borrow_mut().insert(resolved, Persistent::save(&namespace));
+        cache.0.borrow_mut().insert(resolved, Persistent::save(&namespace));
         Ok(namespace)
     }
 }
 
-/// Per-context cache and re-entrancy guard for [`Ctx::import_sync`].
+/// The namespace of each module that [`Ctx::import_sync`] evaluated, by its name.
 #[derive(Default)]
-struct SyncImports {
-    cached: RefCell<HashMap<String, Persistent>>,
-    loading: RefCell<HashSet<String>>,
-}
+struct SyncImports(RefCell<HashMap<String, Persistent>>);
 
-/// Removes an in-progress module name from [`SyncImports::loading`] when [`Ctx::import_sync`] exits.
-struct LoadingGuard {
-    state: Rc<SyncImports>,
-    name: String,
-}
-
-impl Drop for LoadingGuard {
-    fn drop(&mut self) {
-        self.state.loading.borrow_mut().remove(&self.name);
-    }
-}
-
-/// Encode `text` as a strict-mode JavaScript double-quoted string literal.
-fn js_string_literal(text: &str) -> String {
+/// `text` as a JavaScript string literal in double quotes.
+pub fn string_literal(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for ch in text.chars() {

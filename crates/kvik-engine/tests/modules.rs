@@ -646,7 +646,7 @@ fn import_sync_caches_shares_identity_and_escapes_special_names() {
 }
 
 #[test]
-fn import_sync_marks_failed_and_async_promises_handled_and_rejects_reentrancy() {
+fn import_sync_refuses_an_async_graph_and_a_cycle_before_they_run() {
     let host = Host::new(&[
         ("/throws.js", "throw new Error('boom');"),
         ("/async.js", "await Promise.resolve(); throw new Error('late');"),
@@ -678,10 +678,10 @@ fn import_sync_marks_failed_and_async_promises_handled_and_rejects_reentrancy() 
         assert_eq!(field(&ctx.catch(), "message"), "boom");
 
         assert!(ctx.import_sync("/async.js").is_err());
-        assert!(field(&ctx.catch(), "message").contains("async module"));
+        assert_eq!(field(&ctx.catch(), "code"), "ERR_REQUIRE_ASYNC_MODULE");
 
         assert!(ctx.import_sync("/reentrant.js").is_err());
-        assert!(field(&ctx.catch(), "message").contains("re-entrantly"));
+        assert_eq!(field(&ctx.catch(), "code"), "ERR_REQUIRE_CYCLE_MODULE");
     });
     _ = engine.turn();
     assert!(

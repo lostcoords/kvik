@@ -9,12 +9,15 @@
 //! `Interrupted`.
 
 mod console;
+mod modules;
 mod workers;
 
 use std::cell::{Cell, RefCell};
 use std::io;
 
-use kvik_engine::{Completion, Ctx, FromJs, Function, IntoJs, Object, Persistent, Promise, Thrown, Value};
+use kvik_engine::{
+    Completion, CompletionId, Ctx, FromJs, Function, IntoJs, Object, Persistent, Promise, Thrown, Value,
+};
 use tokio::task::AbortHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -73,7 +76,31 @@ where
     T: Send + 'static,
     S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
 {
-    spawn(ctx, future, settle).map(|(promise, _task)| promise)
+    spawn(ctx, future, settle).map(|(promise, _task, _id)| promise)
+}
+
+/// Run `future` as [`spawn_promise`] does, and give its promise with the id of the completion that keeps the loop
+/// alive, which [`Ctx::reference_completion`](kvik_engine::Ctx::reference_completion) references and unreferences, as
+/// `ref` and `unref` of a child process of Node do.
+///
+/// # Errors
+///
+/// Returns [`Thrown`] when the engine is out of memory.
+///
+/// # Panics
+///
+/// Panics outside a [`tokio::task::LocalSet`] or a local runtime.
+pub fn spawn_promise_with_id<'js, T, F, S>(
+    ctx: Ctx<'js>,
+    future: F,
+    settle: S,
+) -> Result<(Promise<'js>, CompletionId), Thrown>
+where
+    F: Future<Output = T> + 'static,
+    T: Send + 'static,
+    S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
+{
+    spawn(ctx, future, settle).map(|(promise, _task, id)| (promise, id))
 }
 
 /// Run `future` as [`spawn_promise`] does, and give its promise: an `Ok` fulfills it with the value, and an `Err`
@@ -88,7 +115,7 @@ where
     T: for<'v> IntoJs<'v> + Send + 'static,
     E: for<'v> IntoJs<'v> + Send + 'static,
 {
-    spawn(ctx, future, settle_result).map(|(promise, _task)| promise.into_value())
+    spawn(ctx, future, settle_result).map(|(promise, _task, _id)| promise.into_value())
 }
 
 /// The value of an `Ok`, or the throw of the record of an `Err`.
@@ -124,19 +151,19 @@ where
     let workers = ctx
         .userdata::<Workers>()
         .ok_or_else(|| ctx.throw_error("the engine has no runtime to run blocking work"))?;
-    let (promise, settle) = promise(ctx, settle)?;
+    let (promise, settle, _id) = promise(ctx, settle)?;
     workers.run(Box::new(move || settle.complete(work())));
     Ok(promise)
 }
 
 /// Run `future` as [`spawn_promise`] says, and give its promise and the handle that aborts it.
-fn spawn<'js, T, F, S>(ctx: Ctx<'js>, future: F, settle: S) -> Result<(Promise<'js>, AbortHandle), Thrown>
+fn spawn<'js, T, F, S>(ctx: Ctx<'js>, future: F, settle: S) -> Result<(Promise<'js>, AbortHandle, CompletionId), Thrown>
 where
     F: Future<Output = T> + 'static,
     T: Send + 'static,
     S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
 {
-    let (promise, settle) = promise(ctx, settle)?;
+    let (promise, settle, id) = promise(ctx, settle)?;
     let stopping = ctx
         .userdata::<Stopping>()
         .map_or_else(CancellationToken::new, |stopping| stopping.0.clone());
@@ -146,11 +173,11 @@ where
             () = stopping.cancelled() => {}
         }
     });
-    Ok((promise, task.abort_handle()))
+    Ok((promise, task.abort_handle(), id))
 }
 
 /// A new promise, and the [`Settle`] that settles it with the value that `settle` makes of an output.
-fn promise<'js, T, S>(ctx: Ctx<'js>, settle: S) -> Result<(Promise<'js>, Settle<T>), Thrown>
+fn promise<'js, T, S>(ctx: Ctx<'js>, settle: S) -> Result<(Promise<'js>, Settle<T>, CompletionId), Thrown>
 where
     T: Send + 'static,
     S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
@@ -168,7 +195,8 @@ where
         };
         Function::from_js(&function)?.call(&[value]).map(drop)
     });
-    Ok((promise, Settle(Some(completion))))
+    let id = completion.id();
+    Ok((promise, Settle(Some(completion)), id))
 }
 
 /// The error of a native future that dropped before its output.
@@ -196,7 +224,7 @@ impl Operations {
         T: Send + 'static,
         S: for<'v> FnOnce(Ctx<'v>, T) -> Result<Value<'v>, Thrown> + 'static,
     {
-        let (promise, task) = spawn(ctx, future, settle)?;
+        let (promise, task, _id) = spawn(ctx, future, settle)?;
         self.track(task);
         Ok(promise)
     }
@@ -212,7 +240,7 @@ impl Operations {
         T: for<'v> IntoJs<'v> + Send + 'static,
         E: for<'v> IntoJs<'v> + Send + 'static,
     {
-        let (promise, task) = spawn(ctx, future, settle_result)?;
+        let (promise, task, _id) = spawn(ctx, future, settle_result)?;
         self.track(task);
         Ok(promise.into_value())
     }
@@ -243,22 +271,11 @@ impl Drop for Operations {
     }
 }
 
-/// Add `importSync` to `object`, for built-in modules to load another synchronous module lazily.
-fn add_modules<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
-    object.set(
-        "importSync",
-        Function::new(ctx, "importSync", 1, |ctx, args| {
-            let name = args.get::<String>(0)?;
-            ctx.import_sync(&name)
-        })?,
-    )
-}
-
 /// The name of the native module of the general natives.
 pub const GENERAL: &str = "kvik:internal/native";
 
 /// The general native groups.
-pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[console::add, crate::timers::add_loop, add_modules];
+pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[console::add, crate::timers::add_loop, modules::add];
 
 /// A copy of the app data of type `T`, which the host stored with [`crate::Runtime::set_app_data`]. A native reads it
 /// at each call and keeps no copy, as a Deno op reads its `OpState`: the engine drops the app data before it frees its

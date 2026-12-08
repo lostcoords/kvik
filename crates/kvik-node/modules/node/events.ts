@@ -6,7 +6,7 @@
  * `removeListener`, which a stream overrides.
  */
 
-import { abortError, coded, invalidArgType, show } from "kvik:internal/node/errors";
+import { abortError, coded, invalidArgType } from "kvik:internal/node/errors";
 import { validateNumber, validateObject } from "kvik:internal/node/validators";
 import { emitWarning } from "kvik:internal/node/warnings";
 import { AbortSignal as Signal, targetListeners } from "kvik:internal/web/events";
@@ -184,7 +184,7 @@ Object.assign(EventEmitter.prototype, {
       if (name !== "error") return false;
       const error = args[0];
       if (error instanceof Error) throw error;
-      const shown = typeof error === "object" && error !== null ? inspect(error) : show(error);
+      const shown = inspect(error);
       throw Object.assign(coded(Error, "ERR_UNHANDLED_ERROR", `Unhandled error. (${shown})`), { context: error });
     }
     if (typeof handler === "function") {
