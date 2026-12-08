@@ -43,6 +43,73 @@ declare module "kvik:internal/process/native" {
    */
   export function processStop(child: ProcessChild): void;
 
+  /** The code and the number of the error of a start or a kill that failed, from which JavaScript makes the error of Node. */
+  export interface ProcessFailure {
+    readonly code: string;
+    readonly errno: number;
+  }
+
+  /**
+   * Start a program for `node:child_process`: the command, its arguments with `argv0` apart, the folder, the whole
+   * environment as name and value pairs, `stdio` (-1 for a pipe, -2 for the null device, else a descriptor of kvik to
+   * share), `detached`, which makes it lead a new session, and the user and the group. A failed start gives its
+   * failure.
+   */
+  export function childSpawn(
+    command: string,
+    args: readonly string[],
+    argv0: string | undefined,
+    cwd: string | undefined,
+    env: readonly string[],
+    stdio: readonly number[],
+    detached: boolean,
+    uid: number | undefined,
+    gid: number | undefined,
+  ): { readonly child: ProcessChild; readonly pid: number } | ProcessFailure;
+
+  /** Write `bytes` to the stdin pipe of `child`, after the writes before. A closed pipe rejects with `EPIPE`. */
+  export function childWrite(child: ProcessChild, bytes: Uint8Array): Promise<void>;
+
+  /**
+   * Close the stdin pipe of `child`: at once, or after the write in flight. With `destroy`, the write in flight stops
+   * and closes the pipe.
+   */
+  export function childEnd(child: ProcessChild, destroy: boolean): void;
+
+  /** Make the wait of `processStatus` for `child` keep the event loop alive or not, as `ref` and `unref` of Node. */
+  export function childRef(child: ProcessChild, referenced: boolean): void;
+
+  /**
+   * Run a program to its end, as `spawnSync` of Node: the arguments of `childSpawn`, then the bytes for stdin, the
+   * timeout in milliseconds or 0, the number of the signal for a program past a limit, and the most bytes of the
+   * outputs together, 0 for no limit. `error` is `ETIMEDOUT` or `ENOBUFS` for a program killed past a limit, or the
+   * failed write of the input.
+   */
+  export function childSpawnSync(
+    command: string,
+    args: readonly string[],
+    argv0: string | undefined,
+    cwd: string | undefined,
+    env: readonly string[],
+    stdio: readonly number[],
+    detached: boolean,
+    uid: number | undefined,
+    gid: number | undefined,
+    input: Uint8Array | undefined,
+    timeout: number,
+    killSignal: number,
+    maxBuffer: number,
+  ):
+    | {
+        readonly pid: number;
+        readonly code: number;
+        readonly signal: import("kvik:process").Signal | undefined;
+        readonly stdout: Uint8Array<ArrayBuffer> | undefined;
+        readonly stderr: Uint8Array<ArrayBuffer> | undefined;
+        readonly error?: ProcessFailure;
+      }
+    | ProcessFailure;
+
   /** The value of the variable `name` of the process. `undefined` when it is missing or its value is not valid Unicode. */
   export function processEnv(name: string): string | undefined;
 

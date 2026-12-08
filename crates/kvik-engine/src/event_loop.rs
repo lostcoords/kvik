@@ -181,7 +181,16 @@ pub struct Completion<T> {
     value: PhantomData<fn(T)>,
 }
 
+/// The id of a [`Completion`], for [`Ctx::reference_completion`] while the completion is away on another thread.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CompletionId(u64);
+
 impl<T: Send + 'static> Completion<T> {
+    /// The id of the completion.
+    pub fn id(&self) -> CompletionId {
+        CompletionId(self.id)
+    }
+
     /// Give `value` to the closure, which runs in the next turn as a macrotask. Nothing runs when the engine is gone.
     pub fn complete(mut self, value: T) {
         if let Some(inbox) = self.inbox.take() {
@@ -675,6 +684,18 @@ impl<'js> Ctx<'js> {
             id,
             inbox: Some(Arc::clone(&queue.inbox)),
             value: PhantomData,
+        }
+    }
+
+    /// Make the completion `id` keep the loop alive or not, as `ref` and `unref` of a child process of Node do. A
+    /// completion that came or dropped does nothing.
+    pub fn reference_completion(self, id: CompletionId, referenced: bool) {
+        if let Some((_, hold, _)) = state(self).queue.pending.borrow_mut().get_mut(&id.0) {
+            if referenced {
+                hold.reference();
+            } else {
+                hold.unreference();
+            }
         }
     }
 

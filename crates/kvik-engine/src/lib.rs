@@ -39,7 +39,7 @@ pub use convert::{FromJs, IntoJs};
 pub use ctx::Ctx;
 pub use engine::Engine;
 pub use error::{Result, Thrown};
-pub use event_loop::{Completion, Hold, ImmediateId, TimerId, Turn};
+pub use event_loop::{Completion, CompletionId, Hold, ImmediateId, TimerId, Turn};
 pub use function::Function;
 pub use hooks::JobResult;
 pub use module::{Code, Loader, Source};

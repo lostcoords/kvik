@@ -1,5 +1,7 @@
 /** The errors of Node: an error with a `code` and the message of Node. */
 
+import { inspect } from "kvik:internal/web/format";
+
 /** A line of a stack for a frame in a built-in helper, such as `    at coded (kvik:internal/node/errors:15:27)`. */
 const INTERNAL_FRAME = /^\s+at .*kvik:internal\//;
 
@@ -65,24 +67,6 @@ export function describe(value: unknown): string {
 }
 
 /**
- * The text that Node gives for a value in an error: a string in quotes, a bigint with `n`, and the rest as it prints.
- *
- * @param value The value.
- */
-export function show(value: unknown): string {
-  if (typeof value === "string") return value.includes("'") ? JSON.stringify(value) : `'${value}'`;
-  if (typeof value === "bigint") return `${value}n`;
-  if (Object.is(value, -0)) return "-0";
-  if (typeof value === "function") return `[Function: ${value.name}]`;
-  if (value instanceof Uint8Array) {
-    const hex = Array.from(value, (byte) => byte.toString(16).padStart(2, "0")).join(" ");
-    return value.constructor.name === "Buffer" ? `<Buffer ${hex}>` : `Uint8Array(${value.length}) [${hex}]`;
-  }
-  if (typeof value === "object" && value !== null) return Array.isArray(value) ? "[Array]" : "[Object]";
-  return String(value);
-}
-
-/**
  * `ERR_INVALID_ARG_TYPE`: the argument has not the type that the function wants.
  *
  * @param name The name of the argument, such as `path`.
@@ -102,7 +86,7 @@ export function invalidArgType(name: string, expected: string, value: unknown): 
  * @param reason What is wrong, such as `is invalid`.
  */
 export function invalidArgValue(name: string, value: unknown, reason = "is invalid"): TypeError {
-  const shown = show(value);
+  const shown = inspect(value);
   const text = shown.length > 128 ? `${shown.slice(0, 128)}...` : shown;
   const kind = name.includes(".") ? "property" : "argument";
   return coded(TypeError, "ERR_INVALID_ARG_VALUE", `The ${kind} '${name}' ${reason}. Received ${text}`);
@@ -122,7 +106,7 @@ export function outOfRange(name: string, range: string, value: unknown): RangeEr
   } else if (typeof value === "bigint") {
     received = `${Math.abs(Number(value)) > 2 ** 32 ? separate(String(value)) : String(value)}n`;
   } else {
-    received = show(value);
+    received = inspect(value);
   }
   return coded(
     RangeError,
