@@ -1,6 +1,6 @@
 /**
  * Write `expected.json`: what `util.inspect` of Node 26 gives for each value of `cases.ts`, with the default options and
- * with the options of `kvik:assert`. Run it with `node generate.ts` in this folder after a change of the cases.
+ * with the options of a full report (every level and item, keys sorted, getters read). Run it with `node generate.ts` in this folder after a change of the cases.
  */
 import { writeFileSync } from "node:fs";
 import { inspect } from "node:util";

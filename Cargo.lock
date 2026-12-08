@@ -613,6 +613,7 @@ dependencies = [
  "kvik-net",
  "kvik-node",
  "kvik-process",
+ "kvik-test",
  "kvik-tui",
  "kvik-web",
  "tokio",
@@ -636,7 +637,6 @@ version = "0.1.0-dev"
 dependencies = [
  "kvik",
  "kvik-core",
- "kvik-test",
  "libc",
  "tokio",
 ]
@@ -762,8 +762,6 @@ version = "0.1.0-dev"
 dependencies = [
  "kvik-build",
  "kvik-core",
- "kvik-web",
- "tokio",
 ]
 
 [[package]]

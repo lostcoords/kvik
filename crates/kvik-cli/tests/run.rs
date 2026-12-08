@@ -357,47 +357,6 @@ fn a_signal_without_a_listener_acts_inside_kill() {
     assert_eq!((run.stdout.as_str(), run.signal), ("", Some(15)));
 }
 
-/// `kvik test` runs each test file in its own runtime inside one process: a signal unwatched in an earlier file can
-/// still be watched in a later file without leaving the OS disposition at `SIG_DFL`.
-#[test]
-fn kvik_test_re_watches_a_signal_across_test_files() {
-    let run = kvik(
-        "test-signal-rewatch",
-        &[
-            (
-                "a.test.js",
-                r#"import { test } from "kvik:test";
-                   test("watch and unwatch", () => {
-                     const fn = () => {};
-                     process.on("SIGUSR1", fn);
-                     process.off("SIGUSR1", fn);
-                   });"#,
-            ),
-            (
-                "b.test.js",
-                r#"import { test } from "kvik:test";
-                   test("watch again", async () => {
-                     let heard = 0;
-                     const keep = setTimeout(() => {}, 5000);
-                     const done = new Promise((resolve) => {
-                       process.once("SIGUSR1", () => {
-                         heard += 1;
-                         clearTimeout(keep);
-                         resolve();
-                       });
-                     });
-                     process.kill(process.pid, "SIGUSR1");
-                     await done;
-                     if (heard !== 1) throw new Error(`expected 1, got ${heard}`);
-                   });"#,
-            ),
-        ],
-        &["test"],
-    );
-
-    assert_eq!((run.code, run.signal), (Some(0), None), "stderr:\n{}", run.stderr);
-}
-
 /// Rust and Node ignore `SIGPIPE` at startup so writes to a closed pipe fail with `EPIPE` instead of killing the
 /// process; adding and removing a `SIGPIPE` listener must preserve `SIG_IGN`.
 #[test]
@@ -476,28 +435,6 @@ fn an_unsettled_top_level_await_with_an_exit_code_ends_with_that_code_and_no_war
     );
 
     assert_eq!((run.stderr.as_str(), run.code), ("", Some(3)));
-}
-
-/// Only a program with a main module ends at a fault, so `kvik test` emits no `exit` for one and keeps `exitCode`.
-#[test]
-fn kvik_test_emits_no_exit_for_a_fault() {
-    let run = kvik(
-        "test-no-exit",
-        &[(
-            "a.test.js",
-            r#"import { test } from "kvik:test";
-               process.on("exit", (code) => console.log("exit listener", code));
-               test("one", async () => {
-                 setTimeout(() => { throw new Error("late"); }, 0);
-                 await new Promise((resolve) => setTimeout(resolve, 20));
-               });
-               test("two", () => console.log("exitCode", process.exitCode));"#,
-        )],
-        &["test"],
-    );
-
-    assert!(!run.stdout.contains("exit listener"), "{}", run.stdout);
-    assert!(run.stdout.contains("exitCode undefined"), "{}", run.stdout);
 }
 
 /// Node emits `exit` on the way out of an uncaught exception, ignores a throw of its listener there, and prints the
@@ -667,323 +604,138 @@ fn help_and_version_write_to_stdout() {
     assert_eq!((help.code, version.code), (Some(0), Some(0)));
 }
 
-/// `text` without its durations, such as `(12ms)`, `(80µs)`, or `(900ns)`, without the lines of a stack, and without the empty
-/// lines at its end.
-fn steady(text: &str) -> String {
-    let mut lines = Vec::new();
-    for line in text.lines().filter(|line| !line.starts_with("    at ")) {
-        let mut kept = String::new();
-        let mut rest = line;
-        while let Some(start) = rest.find(" (") {
-            let (before, after) = rest.split_at(start);
-            kept.push_str(before);
-            let inside = &after[2..];
-            let digits = inside.find(|character: char| !character.is_ascii_digit()).unwrap_or(0);
-            let unit = ["ms)", "µs)", "ns)", "s)"]
-                .into_iter()
-                .find(|unit| inside[digits..].starts_with(unit));
-            match unit {
-                Some(unit) if digits > 0 => {
-                    kept.push_str(" (…)");
-                    rest = &inside[digits + unit.len()..];
-                }
-                _ => {
-                    kept.push_str(" (");
-                    rest = inside;
-                }
-            }
-        }
-        kept.push_str(rest);
-        lines.push(kept);
-    }
-    lines.join("\n").trim_end().to_owned()
-}
-
+/// `kvik test` ends with code 1 when a test fails and 0 when each one passes, as `node --test` does; a test file runs in
+/// its own process, so its `process.exit` ends only that file.
 #[test]
-fn kvik_test_runs_each_test_file_and_reports_as_deno_test() {
-    let run = kvik(
-        "test-output",
+fn kvik_test_ends_with_code_1_only_when_a_test_fails() {
+    let passing = kvik(
+        "node-test-pass",
         &[
             (
-                "math.test.ts",
-                r#"import { assertEquals } from "kvik:assert";
-import { test } from "kvik:test";
-test("adds", () => assertEquals(1 + 1, 2));
-test("fails", () => assertEquals({ a: [1, 2] }, { a: [1, 3] }));
-test({ name: "skipped", ignore: true, fn() {} });
-test("logs", () => console.log("hello from a test"));
-test("steps", async (t) => {
-  await t.step("one", () => {});
-  await t.step("two", () => { throw new Error("step broke"); });
-});
-test({ name: "hangs", fn: () => new Promise(() => {}) });
-test({ name: "loops", timeout: 50, fn: () => { while (true) {} } });
-test("nested", async (t) => {
-  await t.step("outer", async (t) => {
-    await t.step("inner", () => {});
-  });
-});
-"#,
+                "a.test.mjs",
+                r#"import { test } from "node:test"; test("passes", () => {});"#,
             ),
             (
-                "other_test.ts",
-                r#"import { test } from "kvik:test"; test("other", () => {});"#,
-            ),
-            ("broken.test.ts", r#"throw new Error("import broke");"#),
-            ("notes.ts", "not a test file"),
-        ],
-        &["test"],
-    );
-
-    assert_eq!(
-        steady(&run.stdout),
-        r"Uncaught error from ./broken.test.ts FAILED
-running 8 tests from ./math.test.ts
-adds ... ok (…)
-fails ... FAILED (…)
-skipped ... ignored (…)
-logs ...
-------- output -------
-hello from a test
------ output end -----
-logs ... ok (…)
-steps ...
-  one ... ok (…)
-  two ... FAILED (…)
-steps ... FAILED (due to 1 failed step) (…)
-hangs ... FAILED (…)
-loops ... FAILED (…)
-nested ...
-  outer ...
-    inner ... ok (…)
-  outer ... ok (…)
-nested ... ok (…)
-running 1 test from ./other_test.ts
-other ... ok (…)
-
- ERRORS 
-
-./broken.test.ts (uncaught error)
-error: (in promise) Error: import broke
-This error was not caught from a test and caused the test runner to fail on the referenced module.
-It most likely originated from a dangling promise, event/timeout handler or top-level code.
-
-fails => ./math.test.ts:4:1
-error: AssertionError: Values are not equal.
-
-
-    [Diff] Actual / Expected
-
-
-    {
-      a: [
-        1,
--       2
-+       3
-      ]
-    }
-
-
-steps ... two => ./math.test.ts:9:11
-error: Error: step broke
-
-hangs => ./math.test.ts:11:1
-error: Promise resolution is still pending but the event loop has already resolved.
-
-loops => ./math.test.ts:12:1
-error: Test timed out after 50ms.
-
- FAILURES 
-
-./broken.test.ts (uncaught error)
-fails => ./math.test.ts:4:1
-steps ... two => ./math.test.ts:9:11
-hangs => ./math.test.ts:11:1
-loops => ./math.test.ts:12:1
-
-FAILED | 4 passed (3 steps) | 5 failed (1 step) | 1 ignored (…)"
-    );
-    assert_eq!(run.stderr, "error: Test failed\n");
-    assert_eq!(run.code, Some(1));
-}
-
-#[test]
-fn kvik_test_writes_the_output_of_hooks_and_steps_where_it_comes_as_deno_test() {
-    let run = kvik(
-        "test-hooks",
-        &[
-            (
-                "a.test.ts",
-                r#"import { test } from "kvik:test";
-console.log("top");
-test.beforeEach(() => console.log("each"));
-test.afterAll(() => console.log("all"));
-test("steps", async (t) => {
-  console.log("before");
-  await t.step("one", () => console.log("in one"));
-  await t.step({ name: "skipped", ignore: true, fn() {} });
-  await t.step("failing", async (t) => { await t.step("inner", () => { throw new Error("inner broke"); }); });
-});
-test("second", () => {});
-"#,
-            ),
-            (
-                "b.test.ts",
-                r#"import { test } from "kvik:test";
-test.beforeAll(() => { throw new Error("setup broke"); });
-test("never", () => {});
-"#,
+                "b.test.mjs",
+                r#"import test from "node:test"; test("exits", () => {}); setTimeout(() => process.exit(0), 20);"#,
             ),
         ],
         &["test"],
     );
+    assert_eq!(passing.code, Some(0), "{}", passing.stdout);
+    assert!(passing.stdout.contains("ℹ pass 2\n"), "{}", passing.stdout);
 
-    assert_eq!(
-        steady(&run.stdout),
-        r"------- pre-test output -------
-top
------ pre-test output end -----
-running 2 tests from ./a.test.ts
-steps ...
-------- output -------
-each
-before
------ output end -----
-  one ...
-------- output -------
-in one
------ output end -----
-  one ... ok (…)
-  skipped ... ignored (…)
-  failing ...
-    inner ... FAILED (…)
-  failing ... FAILED (due to 1 failed step) (…)
-steps ... FAILED (due to 1 failed step) (…)
-second ...
-------- output -------
-each
------ output end -----
-second ... ok (…)
-------- post-test output -------
-all
------ post-test output end -----
-running 1 test from ./b.test.ts
-Uncaught error from ./b.test.ts FAILED
-
- ERRORS 
-
-steps ... failing ... inner => ./a.test.ts:9:50
-error: Error: inner broke
-
-./b.test.ts (uncaught error)
-error: Error: setup broke
-This error was not caught from a test and caused the test runner to fail on the referenced module.
-It most likely originated from a dangling promise, event/timeout handler or top-level code.
-
- FAILURES 
-
-steps ... failing ... inner => ./a.test.ts:9:50
-./b.test.ts (uncaught error)
-
-FAILED | 1 passed (1 step) | 2 failed (2 steps) | 0 ignored (1 step) (…)"
-    );
-    assert_eq!(run.code, Some(1));
-}
-
-#[test]
-fn kvik_test_with_fail_fast_stops_after_the_first_failed_test_and_still_runs_the_after_all_hooks() {
-    let run = kvik(
-        "test-fail-fast",
-        &[
-            (
-                "a.test.ts",
-                r#"import { test } from "kvik:test";
-test.afterAll(() => console.log("cleanup"));
-test("fails", () => { throw new Error("first"); });
-test("not run", () => {});
-"#,
-            ),
-            ("b.test.ts", r#"console.log("not loaded");"#),
-        ],
-        &["test", "--fail-fast"],
-    );
-
-    assert_eq!(
-        steady(&run.stdout),
-        r"running 2 tests from ./a.test.ts
-fails ... FAILED (…)
-------- post-test output -------
-cleanup
------ post-test output end -----
-
- ERRORS 
-
-fails => ./a.test.ts:3:1
-error: Error: first
-
- FAILURES 
-
-fails => ./a.test.ts:3:1
-
-FAILED | 0 passed | 1 failed (…)"
-    );
-    assert_eq!(run.code, Some(1));
-}
-
-#[test]
-fn kvik_test_with_a_filter_or_only_runs_a_part_and_only_fails_the_run() {
-    let source = r#"import { test } from "kvik:test";
-test("first", () => {});
-test("second", () => {});
-"#;
-    let filtered = kvik("test-filter", &[("a.test.ts", source)], &["test", "--filter", "sec"]);
-    assert_eq!(
-        steady(&filtered.stdout),
-        "running 1 test from ./a.test.ts\nsecond ... ok (…)\n\nok | 1 passed | 0 failed | 1 filtered out (…)"
-    );
-    assert_eq!(filtered.code, Some(0));
-
-    let only = kvik(
-        "test-only",
-        &[("a.test.ts", &source.replace(r#"test("first""#, r#"test.only("first""#))],
-        &["test"],
-    );
-    assert!(
-        steady(&only.stdout).ends_with("ok | 1 passed | 0 failed | 1 filtered out (…)"),
-        "{}",
-        only.stdout
-    );
-    assert_eq!(only.stderr, "error: Test failed because the \"only\" option was used\n");
-    assert_eq!(only.code, Some(1));
-}
-
-#[test]
-fn kvik_test_without_a_test_file_fails() {
-    let run = kvik("test-none", &[("main.ts", "")], &["test"]);
-    assert_eq!(run.stderr, "error: No test modules found\n");
-    assert_eq!(run.code, Some(1));
-}
-
-#[test]
-fn kvik_test_shows_a_thrown_value_that_is_no_error_as_inspect_does() {
-    let run = kvik(
-        "test-thrown-values",
+    let failing = kvik(
+        "node-test-fail",
         &[(
-            "values.test.ts",
-            r#"import { test } from "kvik:test";
-test("string", () => { throw "str"; });
-test("object", () => { throw { a: 1, b: [2] }; });
-test("step", async (t) => { await t.step("inner", () => { throw 42; }); });
-"#,
+            "a.test.mjs",
+            r#"import { test } from "node:test"; test("fails", () => { throw new Error("no"); });"#,
         )],
         &["test"],
     );
-    let errors: Vec<String> = steady(&run.stdout)
+    assert_eq!(failing.code, Some(1), "{}", failing.stdout);
+    assert!(failing.stdout.contains("✖ fails"), "{}", failing.stdout);
+}
+
+/// A test that throws later, outside of its function, fails, and the other tests of the file still run.
+#[test]
+fn an_uncaught_error_inside_a_test_fails_that_test() {
+    let run = kvik(
+        "node-test-uncaught",
+        &[(
+            "a.test.mjs",
+            r#"import { test } from "node:test";
+               test("throws later", async () => {
+                 setTimeout(() => { throw new Error("late"); }, 0);
+                 await new Promise((resolve) => setTimeout(resolve, 20));
+               });
+               test("still runs", () => {});"#,
+        )],
+        &["run", "a.test.mjs"],
+    );
+
+    assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(run.stdout.contains("✖ throws later"), "{}", run.stdout);
+    assert!(run.stdout.contains("✔ still runs"), "{}", run.stdout);
+    assert!(run.stdout.contains("Error: late"), "{}", run.stdout);
+}
+
+/// A test that waits on a promise that never settles is cancelled when the event loop empties, as in Node.
+#[test]
+fn a_test_that_never_settles_is_cancelled_at_the_end_of_the_loop() {
+    let run = kvik(
+        "node-test-pending",
+        &[(
+            "a.test.mjs",
+            r#"import { test } from "node:test";
+               test("waits forever", () => new Promise(() => {}));"#,
+        )],
+        &["run", "a.test.mjs"],
+    );
+
+    assert_eq!(run.code, Some(1));
+    assert!(run.stdout.contains("ℹ cancelled 1\n"), "{}", run.stdout);
+    assert!(
+        run.stdout
+            .contains("Promise resolution is still pending but the event loop has already resolved"),
+        "{}",
+        run.stdout
+    );
+}
+
+/// `kvik test` finds the files of the default pattern of `node --test`: a link to a file counts, a hidden file and
+/// `node_modules` stay out, and the report keeps the order of the files while they run at once.
+#[test]
+fn kvik_test_finds_the_files_of_node_and_reports_them_in_their_order() {
+    let folder = kvik_core::testing::folder("kvik-cli-node-test-files");
+    let files = [
+        ("lib/real.mjs", "slow linked"),
+        ("sub/b-test.mjs", "fast b"),
+        ("test/a.test.mjs", "fast a"),
+        (".hidden.test.mjs", "hidden"),
+        ("src/.dot.test.mjs", "dot"),
+        ("node_modules/m/m.test.mjs", "module"),
+    ];
+    for (file, name) in files {
+        let path = folder.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let wait = if name.starts_with("slow") { 200 } else { 0 };
+        let source = format!(
+            r#"import {{ test }} from "node:test"; test("{name}", () => new Promise((done) => setTimeout(done, {wait})));"#
+        );
+        std::fs::write(path, source).unwrap();
+    }
+    std::os::unix::fs::symlink("lib/real.mjs", folder.join("linked.test.mjs")).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args(["test", "--test-concurrency=3"])
+        .current_dir(&folder)
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8(output.stdout).unwrap();
+
+    let names: Vec<&str> = stdout
         .lines()
-        .filter(|line| line.starts_with("error: "))
-        .map(str::to_owned)
+        .filter_map(|line| line.strip_prefix("✔ "))
+        .map(|line| line.split(" (").next().unwrap())
         .collect();
-    assert_eq!(errors, ["error: 'str'", "error: { a: 1, b: [ 2 ] }", "error: 42"]);
+    assert_eq!(names, ["slow linked", "fast b", "fast a"], "{stdout}");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+/// A flag that `node --test` does not have is a bad command line, and a missing named file ends with code 1.
+#[test]
+fn kvik_test_refuses_an_unknown_flag_and_a_missing_file() {
+    let flag = kvik("node-test-flag", &[], &["test", "--filter", "x"]);
+    assert_eq!(
+        (flag.code, flag.stderr.as_str()),
+        (Some(2), "kvik: test has no option --filter\n")
+    );
+
+    let missing = kvik("node-test-missing", &[], &["test", "missing.test.mjs"]);
+    assert_eq!(
+        (missing.code, missing.stderr.as_str()),
+        (Some(1), "Could not find 'missing.test.mjs'\n")
+    );
 }
 
 /// Writing to a closed stdout pipe returns `false`, passes `EPIPE` to the write callback, and emits `error`.

@@ -11,6 +11,7 @@
 //! - [`fs`] (feature `fs`): the modules `node:fs` and `node:fs/promises`.
 //! - [`net`] (feature `net`): the module `node:net`, TCP and Unix sockets.
 //! - [`process`] (feature `process`): `node:process`, `node:child_process`, `node:tty`, and the global `process`.
+//! - [`test`](mod@test) (feature `test`): the module `node:test`. It needs the feature `process`.
 //! - [`tui`] (feature `tui`): the module `kvik:tui`. The host installs it.
 
 pub use kvik_core::*;
@@ -23,6 +24,8 @@ pub use kvik_net as net;
 pub use kvik_node as node;
 #[cfg(feature = "process")]
 pub use kvik_process as process;
+#[cfg(feature = "test")]
+pub use kvik_test as test;
 #[cfg(feature = "tui")]
 pub use kvik_tui as tui;
 pub use kvik_web as web;
@@ -48,5 +51,7 @@ pub async fn install(runtime: &Runtime) -> Result<(), Error> {
     net::install(runtime).await?;
     #[cfg(feature = "process")]
     process::install(runtime).await?;
+    #[cfg(feature = "test")]
+    test::install(runtime).await?;
     Ok(())
 }

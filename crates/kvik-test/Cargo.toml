@@ -1,29 +1,18 @@
 [package]
 name = "kvik-test"
 version.workspace = true
-description = "The test runner of kvik: the modules kvik:test and kvik:assert, and the run of test files, as deno test."
+description = "The test runner of kvik: node:test, and kvik test, which runs test files as node --test does."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 publish = false
-autotests = false
 
 [dependencies]
 kvik-core.workspace = true
-tokio = { workspace = true, features = ["rt", "sync", "time"] }
-
-[dev-dependencies]
-kvik-core = { workspace = true, features = ["testing"] }
-kvik-web.workspace = true
-tokio = { workspace = true, features = ["macros", "rt"] }
 
 [build-dependencies]
 kvik-build.workspace = true
 
 [lints]
 workspace = true
-
-[[test]]
-name = "tests"
-path = "tests/main.rs"

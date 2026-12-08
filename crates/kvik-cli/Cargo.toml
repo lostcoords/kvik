@@ -14,8 +14,7 @@ name = "kvik"
 path = "src/main.rs"
 
 [dependencies]
-kvik = { path = "../kvik", features = ["fetch", "fs", "net", "process", "tui"] }
-kvik-test.workspace = true
+kvik = { path = "../kvik", features = ["fetch", "fs", "net", "process", "test", "tui"] }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [dev-dependencies]

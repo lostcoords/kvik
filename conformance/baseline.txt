@@ -1,5 +1,5 @@
 # The result of each case when it was recorded. `mise run conformance -- --update-baseline` rewrites it.
-# builtins: 100/115
+# builtins: 102/117
 # packages: 41/58
 pass builtins/abort-controller
 pass builtins/assert-basics
@@ -95,6 +95,8 @@ pass builtins/stream-events
 pass builtins/stream-transform
 pass builtins/string-decoder
 fail builtins/structured-clone
+pass builtins/test-runner
+pass builtins/test-runner-edges
 fail builtins/text-codec
 fail builtins/text-codec-encode-into
 fail builtins/text-codec-labels

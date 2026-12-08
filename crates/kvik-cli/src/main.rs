@@ -12,16 +12,19 @@ use kvik::{Options, Program, Runtime};
 
 const USAGE: &str = "\
 Usage: kvik run <file> [arguments...]
-       kvik test [--filter <text>] [--fail-fast] [paths...]
+       kvik test [--test-name-pattern <pattern>] [--test-only] [patterns...]
        kvik compile [--output <path>] [--include <path>]... <file>
 
 Run a JavaScript or TypeScript program with every module of kvik.
 
 Commands:
   run <file> [arguments...]  Run <file>, a .ts or .js file. Each argument after <file> goes to the program.
-  test [paths...]            Run the test files of each path, or of the current folder, as deno test.
-                             --filter <text>  Run only the tests whose name has <text>, or matches /<pattern>/.
-                             --fail-fast      Stop after the first failure.
+  test [patterns...]         Run the node:test files of each glob or folder, or of the current folder, as node --test.
+                             --test-name-pattern <pattern>  Run only the tests whose name matches. It can repeat.
+                             --test-skip-pattern <pattern>  Skip the tests whose name matches. It can repeat.
+                             --test-only                    Run only the tests with `only`.
+                             --test-concurrency <n>         Run <n> files at once.
+                             --test-timeout <ms>            Fail each test that runs longer.
   compile <file>             Write one executable that runs <file>, as deno compile.
                              -o, --output <path>  The executable. The default is the name of <file>, as Deno infers it.
                              --include <path>     Add a module that no static import reaches. It can repeat.
@@ -39,9 +42,7 @@ enum Command {
         args: Vec<String>,
     },
     Test {
-        paths: Vec<PathBuf>,
-        filter: Option<String>,
-        fail_fast: bool,
+        args: Vec<String>,
     },
     Compile {
         file: String,
@@ -65,23 +66,9 @@ fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, String>
             }),
             None => Err("run needs a file".to_owned()),
         },
-        Some("test") => {
-            let (mut paths, mut filter, mut fail_fast) = (Vec::new(), None, false);
-            while let Some(argument) = arguments.next() {
-                match argument.as_str() {
-                    "--fail-fast" => fail_fast = true,
-                    "--filter" => filter = Some(arguments.next().ok_or("--filter needs a text")?),
-                    flag if flag.starts_with("--filter=") => filter = Some(flag["--filter=".len()..].to_owned()),
-                    flag if flag.starts_with('-') => return Err(format!("test has no option {flag}")),
-                    path => paths.push(PathBuf::from(path)),
-                }
-            }
-            Ok(Command::Test {
-                paths,
-                filter,
-                fail_fast,
-            })
-        }
+        Some("test") => Ok(Command::Test {
+            args: arguments.collect(),
+        }),
         Some("compile") => {
             let (mut file, mut output, mut includes) = (None, None, Vec::new());
             while let Some(argument) = arguments.next() {
@@ -168,11 +155,7 @@ fn main() -> ExitCode {
     };
     on_engine_thread(async move || match command {
         Command::Run { file, args } => run(&file, args).await,
-        Command::Test {
-            paths,
-            filter,
-            fail_fast,
-        } => test(paths, kvik_test::Options { filter, fail_fast }).await,
+        Command::Test { args } => test(args).await,
         Command::Compile { file, output, includes } => compile(&file, output, &includes),
         Command::Help | Command::Version => 0,
     })
@@ -303,47 +286,14 @@ async fn idle(runtime: &Runtime, main: &mut Option<Main>) -> Result<(), kvik::Er
 /// The exit code of Node for a top-level `await` that never settles.
 const UNSETTLED: i32 = 13;
 
-/// Run the test files of `paths`, or of the current folder, with `options`, and give the exit code, as `deno test`.
-async fn test(paths: Vec<PathBuf>, options: kvik_test::Options) -> i32 {
-    let paths = if paths.is_empty() {
-        vec![PathBuf::from(".")]
-    } else {
-        paths
+/// Run the test files of `args`, as `node --test` does with its patterns and flags, and give the exit code: the runner of
+/// `kvik_test` runs each file in its own `kvik run`.
+async fn test(args: Vec<String>) -> i32 {
+    let options = Options {
+        internal_imports: true,
+        ..Options::default()
     };
-    let files = match kvik_test::find_files(&paths) {
-        Ok(files) => files,
-        Err(error) => {
-            warn(&format!("kvik: cannot read the test files: {error}"));
-            return 1;
-        }
-    };
-    if files.is_empty() {
-        warn("error: No test modules found");
-        return 1;
-    }
-    let summary = match kvik_test::run(
-        &files,
-        &options,
-        async || start(None, Vec::new(), Options::default()).await,
-        &mut io::stdout(),
-    )
-    .await
-    {
-        Ok(summary) => summary,
-        Err(error) => {
-            warn(&format!("kvik: cannot write the report: {error}"));
-            return 1;
-        }
-    };
-    if summary.failed > 0 {
-        warn("error: Test failed");
-        1
-    } else if summary.used_only {
-        warn("error: Test failed because the \"only\" option was used");
-        1
-    } else {
-        0
-    }
+    run_main(kvik::test::RUNNER, "kvik test", kvik::test::RUNNER, args, options).await
 }
 
 /// Write the executable of the program `file`, with the modules of `includes`, to `output` or to the name that Deno

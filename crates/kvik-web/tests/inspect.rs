@@ -1,5 +1,5 @@
 //! `inspect` gives the text of `util.inspect` of Node for each value of `tests/inspect/cases.ts`, with the default
-//! options and with the options of `kvik:assert`. `tests/inspect/generate.ts` writes the texts of Node to
+//! options and with the options of a full report (every level, keys sorted, getters read). `tests/inspect/generate.ts` writes the texts of Node to
 //! `expected.json`.
 
 #[tokio::test(flavor = "local")]

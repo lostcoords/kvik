@@ -19,6 +19,7 @@ kvik-http = { workspace = true, optional = true }
 kvik-net = { workspace = true, optional = true }
 kvik-node.workspace = true
 kvik-process = { workspace = true, optional = true }
+kvik-test = { workspace = true, optional = true }
 kvik-tui = { workspace = true, optional = true }
 kvik-web.workspace = true
 
@@ -28,6 +29,7 @@ fetch = ["dep:kvik-fetch", "dep:kvik-http"]
 fs = ["dep:kvik-fs"]
 net = ["dep:kvik-net"]
 process = ["dep:kvik-process"]
+test = ["process", "dep:kvik-test"]
 tui = ["dep:kvik-tui"]
 
 [dev-dependencies]

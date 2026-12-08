@@ -550,9 +550,9 @@ mod tests {
     use crate::strip::Cache;
 
     #[test]
-    #[should_panic(expected = "two tables give the built-in module kvik:internal/numbers")]
+    #[should_panic(expected = "two tables give the built-in module kvik:internal/stack")]
     fn a_second_table_with_a_name_of_kvik_panics() {
-        static TABLE: [(&str, &[u8]); 1] = [("kvik:internal/numbers", &[])];
+        static TABLE: [(&str, &[u8]); 1] = [("kvik:internal/stack", &[])];
         // SAFETY: the test reads no bytecode: the insert panics first.
         #[expect(unsafe_code, reason = "the test needs a table")]
         let table = unsafe { BakedModules::new(&TABLE) };
