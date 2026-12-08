@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <title>kvik — Small and fast JavaScript runtime</title>
+  <rect width="1200" height="630" fill="#10131a" />
+  <image href="../../docs/public/logo.svg" x="72" y="52" width="96" height="96" style="filter: invert(1)" />
+  <g font-family="system-ui, -apple-system, sans-serif">
+    <text x="190" y="127" fill="#edf1f7" font-size="78" font-weight="750" letter-spacing="-4">kvik</text>
+    <rect x="72" y="192" width="80" height="6" rx="3" fill="#8db8ff" />
+    <text x="72" y="298" fill="#edf1f7" font-size="72" font-weight="750" letter-spacing="-3">Small and fast</text>
+    <text x="72" y="386" fill="#edf1f7" font-size="64" font-weight="750" letter-spacing="-2.5">JavaScript runtime.</text>
+    <text x="72" y="458" fill="#b6c1d2" font-size="29">Built for Node.js scripts and terminal tools.</text>
+    <text x="72" y="563" fill="#8db8ff" font-size="25">kvik.lostcoords.com</text>
+  </g>
+</svg>

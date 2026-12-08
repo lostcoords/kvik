@@ -4,6 +4,8 @@ import { defineConfig } from "vitepress";
 const website = fileURLToPath(new URL("..", import.meta.url));
 const repository = "https://github.com/lostcoords/kvik";
 const site = "https://kvik.lostcoords.com";
+const siteDescription =
+  "kvik is a small, fast JavaScript and TypeScript runtime for Node.js scripts, command-line tools, and terminal apps. Run, test, and compile your tools.";
 
 export default defineConfig({
   srcDir: "../docs",
@@ -19,7 +21,7 @@ export default defineConfig({
   },
   lang: "en",
   title: "kvik",
-  description: "A small JavaScript and TypeScript runtime for command-line tools and terminal interfaces.",
+  description: siteDescription,
   appearance: "dark",
   cleanUrls: true,
   sitemap: { hostname: site },
@@ -31,15 +33,51 @@ export default defineConfig({
     if (pageData.isNotFound) return [["meta", { name: "robots", content: "noindex" }]];
     const path = pageData.relativePath.replace(/(^|\/)index\.md$/, "$1").replace(/\.md$/, "");
     const url = `${site}/${path}`;
-    return [
+    const head = [
       ["link", { rel: "canonical", href: url }],
       ["meta", { property: "og:type", content: path ? "article" : "website" }],
       ["meta", { property: "og:site_name", content: "kvik" }],
       ["meta", { property: "og:url", content: url }],
       ["meta", { property: "og:title", content: title }],
       ["meta", { property: "og:description", content: description }],
-      ["meta", { name: "twitter:card", content: "summary" }],
+      ["meta", { property: "og:image", content: `${site}/social.png` }],
+      ["meta", { property: "og:image:type", content: "image/png" }],
+      ["meta", { property: "og:image:width", content: "1200" }],
+      ["meta", { property: "og:image:height", content: "630" }],
+      [
+        "meta",
+        {
+          property: "og:image:alt",
+          content: "kvik: small and fast JavaScript runtime. Built for Node.js scripts and terminal tools.",
+        },
+      ],
+      ["meta", { name: "twitter:card", content: "summary_large_image" }],
+      ["meta", { name: "twitter:title", content: title }],
+      ["meta", { name: "twitter:description", content: description }],
+      ["meta", { name: "twitter:image", content: `${site}/social.png` }],
+      [
+        "meta",
+        {
+          name: "twitter:image:alt",
+          content:
+            "The kvik cat and wordmark. Small and fast JavaScript runtime. Built for Node.js scripts and terminal tools.",
+        },
+      ],
     ];
+    if (path === "") {
+      head.push([
+        "script",
+        { type: "application/ld+json" },
+        JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "WebSite",
+          name: "kvik",
+          url,
+          description: siteDescription,
+        }),
+      ]);
+    }
+    return head;
   },
   themeConfig: {
     siteTitle: "kvik",
@@ -72,7 +110,6 @@ export default defineConfig({
     footer: {
       message:
         'Built by <a href="https://lostcoords.com">LOST COORDS</a>. Released under the <a href="https://github.com/lostcoords/kvik/blob/main/LICENSE.md">MIT License</a>.',
-      copyright: "kvik is pre-release. APIs may change.",
     },
   },
 });

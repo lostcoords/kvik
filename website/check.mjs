@@ -40,6 +40,29 @@ for (const file of pages) {
   );
   assert.ok(html.includes(`<meta property="og:url" content="${url.href}"`), `${path}: share URL matches the route`);
   assert.match(html, /<meta name="description" content="[^"]+"/, `${path}: description exists`);
+  const social = new URL(html.match(/<meta property="og:image" content="([^"]+)"/)[1]);
+  assert.equal(social.protocol, "https:", `${path}: social image is an absolute HTTPS URL`);
+  assert.equal(social.origin, url.origin, `${path}: social image uses the canonical domain`);
+  const image = served(social.pathname);
+  assert.ok(image, `${path}: social image is published`);
+  const bytes = readFileSync(image);
+  assert.equal(bytes.subarray(1, 4).toString(), "PNG", `${path}: social image is a PNG, not an unsupported SVG card`);
+  assert.equal(
+    Number(html.match(/property="og:image:width" content="(\d+)"/)[1]),
+    bytes.readUInt32BE(16),
+    `${path}: declared social width matches the image`,
+  );
+  assert.equal(
+    Number(html.match(/property="og:image:height" content="(\d+)"/)[1]),
+    bytes.readUInt32BE(20),
+    `${path}: declared social height matches the image`,
+  );
+  assert.ok(
+    html.includes(`<meta name="twitter:image" content="${social.href}"`),
+    `${path}: X and Open Graph share the same image`,
+  );
+  assert.match(html, /<meta property="og:image:alt" content="[^"]+"/, `${path}: social image has alternative text`);
+  assert.match(html, /<meta name="twitter:card" content="summary_large_image"/, `${path}: X uses the large image card`);
   for (const [, href] of html.matchAll(/(?:href|src)="([^"\s]+)"/g)) {
     const target = new URL(href.replaceAll("&amp;", "&"), url);
     if (target.origin !== url.origin) continue;
@@ -121,6 +144,17 @@ for (const result of benchmark.sizes) {
 }
 
 const home = readFileSync(join(output, "index.html"), "utf8");
+const websiteData = JSON.parse(home.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
+assert.equal(websiteData.url, `${site}/`, "site-name structured data matches the canonical homepage");
+assert.ok(
+  home.includes(`<meta property="og:site_name" content="${websiteData.name}"`),
+  "structured data and sharing metadata identify the same site",
+);
+assert.match(
+  home.match(/<h1[\s>][\s\S]*?<\/h1>/)[0],
+  /JavaScript[\s\S]*TypeScript/,
+  "the main heading identifies the runtime languages",
+);
 const detailed = readFileSync(join(output, "docs/benchmarks.html"), "utf8");
 const pattern = /<figure class="benchmark-chart" data-metric="([^"]+)">([\s\S]*?)<\/figure>/g;
 const homeCharts = [...home.matchAll(pattern)];

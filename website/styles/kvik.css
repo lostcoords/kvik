@@ -97,26 +97,64 @@
   letter-spacing: -0.035em;
 }
 
-.prerelease {
-  color: var(--vp-c-text-3);
-  font-family: var(--vp-font-family-mono);
-  font-size: 12px;
+.install-command {
+  max-width: 640px;
+  margin-top: 28px;
 }
 
-.capabilities {
+.install-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px 20px;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  background: var(--vp-c-bg-soft);
+  font-family: var(--vp-font-family-mono);
+  font-size: 13px;
+  line-height: 1.7;
+}
+
+.install-line > span {
+  color: var(--vp-c-text-3);
+}
+
+.install-line code {
+  overflow-wrap: anywhere;
+}
+
+.install-command p {
+  margin-top: 8px;
+  color: var(--vp-c-text-3);
+  font-size: 12px;
+  line-height: 1.7;
+}
+
+.install-command a {
+  margin-left: 8px;
+  color: var(--vp-c-brand-1);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.command-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 32px;
-  margin: 56px 0;
+  margin: 28px 0 48px;
 }
 
-.capabilities h3 {
+.command-grid h3 {
   margin-top: 0;
   font-size: 18px;
 }
 
-.VPHome .capabilities p {
+.VPHome .command-grid p {
   color: var(--vp-c-text-2);
+}
+
+.VPHome .command-grid div[class*="language-"] {
+  margin: 16px 0;
 }
 
 .benchmark-grid {
@@ -283,7 +321,7 @@
 
   .benchmark-grid,
   .benchmark-results .benchmark-grid,
-  .capabilities {
+  .command-grid {
     grid-template-columns: 1fr;
   }
 }

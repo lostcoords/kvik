@@ -7,6 +7,8 @@ mise run site        # http://127.0.0.1:5173
 mise run site-check  # format, example types, production build, links, and benchmark data
 ```
 
+The homepage install command is a layout preview, labelled “Installer coming soon.” There is no published installer endpoint yet.
+
 The build uses Node only as website tooling. kvik itself does not require Node.
 
 ## Deployment
@@ -38,3 +40,7 @@ To refresh the data:
 4. Run `mise run site-check`.
 
 All bars start at zero. Each chart has its own scale. Size and memory are MiB, even though the runner currently labels them MB.
+
+## Social preview
+
+`images/social.svg` is the editable source for `../docs/public/social.png`. Rasterize it at 1200×630 after changing the artwork or text. The site check verifies that the published PNG and its Open Graph dimensions agree.

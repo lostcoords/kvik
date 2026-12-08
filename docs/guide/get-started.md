@@ -5,11 +5,9 @@ description: Build kvik from source, run your first TypeScript script, and compi
 
 # Get started
 
-kvik is a small JavaScript and TypeScript runtime for command-line tools, automation, and terminal interfaces.
+kvik is a small, fast JavaScript and TypeScript runtime for Node.js scripts, command-line tools, and terminal apps.
 
-::: warning Pre-release
-APIs may change. Binary releases and an installer are not available yet. Build kvik from source to try it.
-:::
+Build kvik from source to get started. Prebuilt binaries and the installer are coming soon.
 
 ## Build from source
 
@@ -30,17 +28,15 @@ kvik currently targets 64-bit Unix systems. The published [benchmark results](/d
 
 ## Run a TypeScript script
 
-Save this as `files.ts`, or [download the example](/examples/files.ts):
+Save this as `hello.ts`, or [download the example](/examples/hello.ts):
 
-<<< @/public/examples/files.ts
-
-Run it with a folder as its first argument:
+<<< @/public/examples/hello.ts
 
 ```sh
-kvik run files.ts .
+kvik run hello.ts
 ```
 
-The script prints each entry in the folder. Change `.` to another path to list that folder instead.
+The script prints `Hello, kvik!`.
 
 kvik strips TypeScript types; it does not type-check your program. Use the TypeScript compiler separately for type checking. Only erasable syntax is supported: enums, namespaces, and parameter properties are not. See [TypeScript support](/docs/runtime#modules-and-typescript) for configuration.
 
@@ -53,13 +49,13 @@ kvik run main.js
 ## Share an executable
 
 ```sh
-kvik compile --output files files.ts
-./files .
+kvik compile --output hello hello.ts
+./hello
 ```
 
 The output includes the runtime and your modules. Move it to another folder: it does not need the original source files or a separate kvik installation. It targets the same platform as the kvik binary that compiled it.
 
-Files that your program reads at runtime remain external. Compiling the script does not package the contents of the folder that it lists.
+Files that your program reads at runtime remain external; compilation packages the program, not the contents of your working folder.
 
 ## Next steps
 

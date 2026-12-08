@@ -5,7 +5,7 @@ description: Use familiar Node modules, web globals, and the built-in terminal l
 
 # Runtime & APIs
 
-kvik is built for command-line tools, automation, and terminal interfaces.
+kvik is built for Node.js scripts, command-line tools, and terminal apps. Its focus is fast startup and a small footprint for I/O-heavy tools, rather than web servers or sustained computation.
 
 ## JavaScript support
 
