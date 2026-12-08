@@ -163,8 +163,8 @@ export function invalidBufferSize(unit: string): RangeError {
 class AbortError extends Error {
   code = "ABORT_ERR";
 
-  constructor(signal?: AbortSignal) {
-    super("The operation was aborted", signal === undefined ? undefined : { cause: signal.reason });
+  constructor(signal?: AbortSignal, message = "The operation was aborted") {
+    super(message, signal === undefined ? undefined : { cause: signal.reason });
     this.name = "AbortError";
   }
 }
@@ -173,7 +173,8 @@ class AbortError extends Error {
  * The `AbortError` of an operation that `signal` aborted.
  *
  * @param signal The signal, whose reason becomes the `cause`.
+ * @param message The message, when it is not that of Node for an aborted operation.
  */
-export function abortError(signal?: AbortSignal): Error {
-  return withoutInternalFrames(new AbortError(signal));
+export function abortError(signal?: AbortSignal, message?: string): Error {
+  return withoutInternalFrames(new AbortError(signal, message));
 }

@@ -161,8 +161,14 @@ declare module "kvik:internal/process/native" {
     signal: number,
   ): { readonly code: string; readonly errno: number } | undefined;
 
-  /** Write `bytes` to the standard error with `stderr`, else to the standard output, as `console` writes. */
-  export function processWrite(bytes: Uint8Array, stderr: boolean): void;
+  /** Write `bytes` to `fd`: the stdout and the stderr of kvik through their buffers, flushed, and any other at once. */
+  export function processWrite(bytes: Uint8Array, fd: number): void;
+
+  /** The kind of the descriptor `fd`, as `uv_guess_handle` of libuv. */
+  export function processHandleType(fd: number): "TTY" | "PIPE" | "TCP" | "FILE" | "UNKNOWN";
+
+  /** Set the mode of the terminal `fd`: 0 normal, 1 raw as `setRawMode(true)` of Node, 2 the full raw mode of `io`. */
+  export function processSetRawMode(fd: number, mode: number): ProcessFailure | undefined;
 
   /** Read the next chunk from fd 0, or `undefined` at EOF or after close. A failure rejects with the `Error` of Node. */
   export function processStdinRead(): Promise<Uint8Array<ArrayBuffer> | undefined>;
@@ -173,7 +179,7 @@ declare module "kvik:internal/process/native" {
   /** Stop reading fd 0 for this runtime and cancel any pending `processStdinRead`. */
   export function processStdinClose(): void;
 
-  /** The size of the terminal of the stream `fd` (0, 1, or 2), or `undefined` when it is no terminal. */
+  /** The size of the terminal `fd`, or `undefined` when it is no terminal. */
   export function processTerminal(fd: number): { readonly columns?: number; readonly rows?: number } | undefined;
 
   /** The seconds and the nanoseconds of a monotonic clock. */

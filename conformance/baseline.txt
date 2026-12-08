@@ -1,6 +1,6 @@
 # The result of each case when it was recorded. `mise run conformance -- --update-baseline` rewrites it.
-# builtins: 92/109
-# packages: 33/58
+# builtins: 95/111
+# packages: 41/58
 pass builtins/abort-controller
 pass builtins/assert-basics
 pass builtins/assert-messages
@@ -82,7 +82,8 @@ pass builtins/process-unsettled-await
 pass builtins/process-unsettled-before-exit
 pass builtins/process-unsettled-exit-code
 fail builtins/promise-combinators
-fail builtins/readline-basics
+pass builtins/readline-basics
+pass builtins/readline-interface
 pass builtins/regexp-and-strings
 pass builtins/set-immediate-order
 pass builtins/stream-basics
@@ -98,6 +99,7 @@ pass builtins/timers-handles
 pass builtins/timers-nested
 pass builtins/timers-order
 pass builtins/timers-promises
+pass builtins/tty-basics
 pass builtins/uncaught-error
 pass builtins/uncaught-in-timer
 pass builtins/unhandled-rejection
@@ -115,19 +117,19 @@ pass packages/ansi-colors
 pass packages/arg
 fail packages/boxen
 pass packages/cac
-fail packages/chalk
+pass packages/chalk
 fail packages/chokidar
 pass packages/citty
-fail packages/clack-prompts
-fail packages/cli-progress
+pass packages/clack-prompts
+pass packages/cli-progress
 pass packages/cli-spinners
 pass packages/cli-table3
 pass packages/commander
 fail packages/conf
 pass packages/cross-spawn
-fail packages/debug
+pass packages/debug
 pass packages/dotenv
-fail packages/enquirer
+pass packages/enquirer
 pass packages/env-paths
 fail packages/execa
 pass packages/fast-glob
@@ -141,7 +143,7 @@ pass packages/js-yaml
 pass packages/kleur
 fail packages/listr2
 pass packages/lodash
-fail packages/log-symbols
+pass packages/log-symbols
 pass packages/meow
 pass packages/minimatch
 pass packages/minimist
@@ -152,14 +154,14 @@ fail packages/nanoid
 fail packages/ora
 pass packages/picocolors
 pass packages/picomatch
-fail packages/prompts
+pass packages/prompts
 fail packages/rimraf
 pass packages/semver
 pass packages/smol-toml
 fail packages/string-width
 pass packages/strip-ansi
 fail packages/tar
-fail packages/tinyexec
+pass packages/tinyexec
 pass packages/tinyglobby
 fail packages/uuid
 pass packages/which

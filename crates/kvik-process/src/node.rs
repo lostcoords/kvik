@@ -2,7 +2,7 @@
 //! other processes, the standard output and error, the terminal size, and the clocks.
 
 use std::cell::{Cell, RefCell};
-use std::io::{self, Write};
+use std::io;
 use std::os::fd::AsRawFd as _;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -153,12 +153,6 @@ fn resident_bytes() -> Option<u64> {
     let statm = std::fs::read_to_string("/proc/self/statm").ok()?;
     let pages: u64 = statm.split_whitespace().nth(1)?.parse().ok()?;
     Some(pages * u64::try_from(rustix::param::page_size()).ok()?)
-}
-
-/// The size of `stream`, or `None` when it is no terminal. A terminal that gives no size has 0 columns and rows.
-fn terminal_size(stream: impl std::os::fd::AsFd) -> Option<(u16, u16)> {
-    rustix::termios::isatty(&stream)
-        .then(|| rustix::termios::tcgetwinsize(&stream).map_or((0, 0), |size| (size.ws_col, size.ws_row)))
 }
 
 /// Add the natives of the `process` of Node to `object`, the export object of the native module.
@@ -583,41 +577,9 @@ fn add_stdin<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     )
 }
 
-/// Add the natives of the standard streams and the clock.
+/// Add the natives of the standard input and the clock.
 fn add_io<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
-    object.set(
-        "processWrite",
-        Function::new(ctx, "processWrite", 2, |ctx, args| {
-            let bytes = args.get::<Vec<u8>>(0)?;
-            let written = if args.get::<bool>(1)? {
-                io::stderr().write_all(&bytes)
-            } else {
-                let mut stdout = io::stdout().lock();
-                stdout.write_all(&bytes).and_then(|()| stdout.flush())
-            };
-            written.map_err(|error| reject(ctx, SystemError::new(&error, "write")))?;
-            Ok(ctx.undefined())
-        })?,
-    )?;
     add_stdin(ctx, object)?;
-    object.set(
-        "processTerminal",
-        Function::new(ctx, "processTerminal", 1, |ctx, args| {
-            let size = match args.get::<i32>(0)? {
-                0 => terminal_size(io::stdin()),
-                1 => terminal_size(io::stdout()),
-                2 => terminal_size(io::stderr()),
-                _ => None,
-            };
-            let Some((columns, rows)) = size else {
-                return Ok(ctx.undefined());
-            };
-            let facts = Object::new(ctx)?;
-            facts.set("columns", (columns > 0).then_some(u32::from(columns)))?;
-            facts.set("rows", (rows > 0).then_some(u32::from(rows)))?;
-            Ok(facts.into_value())
-        })?,
-    )?;
     object.set(
         "processHrtime",
         Function::new(ctx, "processHrtime", 0, |ctx, _args| {

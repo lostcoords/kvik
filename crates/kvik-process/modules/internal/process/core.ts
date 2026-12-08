@@ -7,9 +7,11 @@ import { importSync, nextTick as queueTick } from "kvik:internal/native";
 import { coded, invalidArgType, invalidArgValue, outOfRange } from "kvik:internal/node/errors";
 import { validateInteger } from "kvik:internal/node/validators";
 import * as native from "kvik:internal/process/native";
+import { stdinReader } from "kvik:internal/process/stdin";
 import { EventEmitter } from "node:events";
 import type { NodeProcess } from "node:process";
 import type { Readable, Writable } from "node:stream";
+import type * as Tty from "node:tty";
 
 /** The version of Node that kvik follows. */
 const NODE_VERSION = "26.10.0";
@@ -79,77 +81,48 @@ function environment(): Record<string, string> {
   });
 }
 
-/** A standard output stream: a `Writable` whose writes stay synchronous and flushed, with `_isStdio` so `pipe` does not end it. */
+/**
+ * A standard output stream: a `tty.WriteStream` on a terminal, whose size follows `SIGWINCH`, else a `Writable`. Its
+ * writes stay synchronous and flushed, and `_isStdio` keeps `pipe` from ending it.
+ */
 function outputStream(fd: 1 | 2): NodeProcess["stdout"] | NodeProcess["stderr"] {
-  const { Writable: WritableStream } = streams();
-  const stream = new WritableStream({
-    write(chunk, _encoding, callback) {
-      try {
-        native.processWrite(chunk as Uint8Array, fd === 2);
-      } catch (error) {
-        callback(error as Error);
-        return;
-      }
-      callback();
-    },
-  }) as Writable & { fd: 1 | 2; _isStdio: boolean; isTTY?: true; columns?: number; rows?: number };
-  stream.fd = fd;
-  stream._isStdio = true;
-  const terminal = native.processTerminal(fd);
-  if (terminal !== undefined) {
-    stream.isTTY = true;
-    if (terminal.columns !== undefined) stream.columns = terminal.columns;
-    if (terminal.rows !== undefined) stream.rows = terminal.rows;
+  let stream: Writable & { fd: 1 | 2; _isStdio: boolean; _refreshSize?: () => void };
+  if (native.processTerminal(fd) !== undefined) {
+    const { WriteStream } = importSync<typeof Tty>("node:tty");
+    stream = new WriteStream(fd) as unknown as typeof stream;
+    Object.assign(stream, { fd, _type: "tty" });
+    process.on("SIGWINCH", () => stream._refreshSize?.());
+  } else {
+    const { Writable: WritableStream } = streams();
+    stream = new WritableStream({
+      write(chunk, _encoding, callback) {
+        try {
+          native.processWrite(chunk as Uint8Array, fd);
+        } catch (error) {
+          callback(error as Error);
+          return;
+        }
+        callback();
+      },
+    }) as typeof stream;
+    stream.fd = fd;
   }
-  return stream;
+  stream._isStdio = true;
+  return stream as unknown as NodeProcess["stdout"];
 }
 
-/** The standard input: a `Readable` backed by asynchronous reads of fd 0, with `isTTY` on a terminal. */
+/** The standard input: a `tty.ReadStream` on a terminal, else a `Readable` of the reads of fd 0. */
 function inputStream(): NodeProcess["stdin"] {
+  if (native.processTerminal(0) !== undefined) {
+    const { ReadStream } = importSync<typeof Tty>("node:tty");
+    return Object.assign(new ReadStream(0), { fd: 0 }) as unknown as NodeProcess["stdin"];
+  }
   const { Readable: ReadableStream } = streams();
-  let reading = false;
-  let epoch = 0;
-  const stream = new ReadableStream({
-    read() {
-      if (reading || this.destroyed) return;
-      reading = true;
-      const current = ++epoch;
-      native.processStdinRead().then(
-        (chunk) => {
-          if (current !== epoch) return;
-          reading = false;
-          if (this.destroyed) return;
-          if (chunk === undefined) {
-            this.push(null);
-            return;
-          }
-          this.push(chunk);
-        },
-        (error: Error) => {
-          if (current !== epoch) return;
-          reading = false;
-          if (!this.destroyed) this.destroy(error);
-        },
-      );
-    },
-    destroy(error, callback) {
-      epoch += 1;
-      reading = false;
-      native.processStdinClose();
-      callback(error);
-    },
-  }) as Readable & { fd: 0; isTTY?: true; _readableState: { reading: boolean } };
-  stream.on("pause", () => {
-    if (reading && !stream.destroyed) {
-      epoch += 1;
-      reading = false;
-      stream._readableState.reading = false;
-      native.processStdinPause();
-    }
-  });
+  const reader = stdinReader();
+  const stream = new ReadableStream(reader.options) as Readable & { fd: 0 };
+  reader.attach(stream);
   stream.fd = 0;
-  if (native.processTerminal(0) !== undefined) stream.isTTY = true;
-  return stream;
+  return stream as unknown as NodeProcess["stdin"];
 }
 
 /** Whether the hint of `--trace-warnings` was written. */
@@ -163,7 +136,7 @@ function printWarning(warning: Error & { code?: string }): void {
     hinted = true;
     text += "(Use `kvik --trace-warnings ...` to show where the warning was created)\n";
   }
-  native.processWrite(new TextEncoder().encode(text), true);
+  native.processWrite(new TextEncoder().encode(text), 2);
 }
 
 /**

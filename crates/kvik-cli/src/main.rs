@@ -115,6 +115,7 @@ fn warn(text: &str) {
 /// writes the buffered output first.
 fn end(code: i32) -> ! {
     kvik::tui::restore();
+    kvik::process::restore_terminals();
     _ = io::stdout().flush();
     _ = io::stderr().flush();
     std::process::exit(code);

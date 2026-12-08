@@ -84,3 +84,13 @@ declare module "timers/promises" {
   export * from "node:timers/promises";
   export { default } from "node:timers/promises";
 }
+
+declare module "readline" {
+  export * from "node:readline";
+  export { default } from "node:readline";
+}
+
+declare module "readline/promises" {
+  export * from "node:readline/promises";
+  export { default } from "node:readline/promises";
+}

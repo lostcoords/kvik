@@ -9,6 +9,7 @@ mod node;
 mod process;
 mod programs;
 mod signals;
+mod tty;
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::io::Write;
@@ -17,6 +18,7 @@ use std::sync::Arc;
 
 use kvik_core::native::Operations;
 use kvik_core::{Error, Extension, Handle, Runtime};
+pub use tty::restore_terminals;
 
 /// The name of the native module of `kvik:process`.
 pub const NATIVE: &str = "kvik:internal/process/native";
@@ -25,7 +27,7 @@ pub const NATIVE: &str = "kvik:internal/process/native";
 const EXTENSION: Extension = Extension {
     modules: baked::MODULES,
     native: NATIVE,
-    groups: &[process::add, process::add_own, node::add],
+    groups: &[process::add, process::add_own, node::add, tty::add],
     globals: Some("kvik:internal/process/globals"),
 };
 
@@ -40,6 +42,7 @@ const EXTENSION: Extension = Extension {
 /// Panics when `runtime` has the extension already, or lacks the web globals of `kvik_web`.
 pub async fn install(runtime: &Runtime) -> Result<(), Error> {
     _ = host(runtime).handle.set(runtime.handle());
+    tty::take_terminals();
     runtime.install(&EXTENSION).await?;
     runtime.with(|ctx| kvik_core::error::caught(ctx, node::set_fault_hook(ctx)))
 }

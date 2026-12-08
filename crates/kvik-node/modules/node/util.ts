@@ -9,6 +9,7 @@ import { isDeepStrictEqual } from "kvik:internal/node/deep_equal";
 import { invalidArgType, invalidArgValue } from "kvik:internal/node/errors";
 import { isProxy as nativeIsProxy } from "kvik:internal/node/native";
 import { parseArgs } from "kvik:internal/node/parse_args";
+import { stripVTControl } from "kvik:internal/node/readline_utils";
 import { TextDecoder, TextEncoder } from "kvik:internal/web/encoding";
 import { formatWithOptions as rawFormatWithOptions } from "kvik:internal/web/format";
 import { type InspectOptions, inspect as rawInspect } from "kvik:internal/web/inspect";
@@ -316,14 +317,10 @@ export function styleText(
   return `${prefix}${body}${suffix}`;
 }
 
-const VT_CONTROL_RE =
-  // biome-ignore lint/suspicious/noControlCharactersInRegex: strips ANSI/VT escape sequences as Node does.
-  /\x1b(?:\][^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)|\[[0-?]*[ -/]*[@-~]|[PX^_][^\x1b\x9c]*(?:\x1b\\|\x9c)|[ -/]+[\x30-\x7e]|[\x30-\x7e])|\x9b[0-?]*[ -/]*[@-~]/g;
-
 /** Remove VT/ANSI escape sequences from `str`. */
 export function stripVTControlCharacters(str: string): string {
   if (typeof str !== "string") throw invalidArgType("str", "of type string", str);
-  return str.replace(VT_CONTROL_RE, "");
+  return stripVTControl(str);
 }
 
 /** Test whether `section` matches any comma-separated pattern in the startup `NODE_DEBUG` snapshot. */
