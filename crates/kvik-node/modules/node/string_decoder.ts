@@ -1,15 +1,14 @@
 /**
  * The code of `node:string_decoder`: `StringDecoder`, which keeps the bytes of a character that a chunk splits until
- * the next chunk. Its declaration is `types/string_decoder.d.ts`.
+ * the next chunk.
  */
 
 import { encodingOf } from "kvik:internal/node/encoding";
 import { invalidArgType, unknownEncoding } from "kvik:internal/node/errors";
 import { Buffer, type BufferEncoding } from "node:buffer";
-import type * as Declared from "node:string_decoder";
 
 /** Decode chunks of bytes to text, with the bytes of a split character kept for the next chunk. */
-export class StringDecoder implements Declared.StringDecoder {
+export class StringDecoder {
   readonly encoding: string;
   readonly #utf8: TextDecoder | undefined;
   /** The bytes of one whole unit: 3 for base64, 2 for UTF-16, else 1. */
@@ -53,5 +52,5 @@ export class StringDecoder implements Declared.StringDecoder {
   }
 }
 
-const moduleObject: typeof Declared.default = { StringDecoder };
+const moduleObject = { StringDecoder };
 export default moduleObject;

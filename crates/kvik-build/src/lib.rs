@@ -6,7 +6,7 @@ mod commonjs;
 mod imports;
 mod typescript;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -33,20 +33,16 @@ pub(crate) const MODULES: kvik_core::BakedModules = unsafe { kvik_core::BakedMod
 /// Bake the built-in modules of the crate of a build script. Call it from `build.rs`.
 ///
 /// - Each `.ts` file below `modules/` becomes QuickJS bytecode with the module name of `collect`.
-/// - Each public module needs a declaration `declare module "<name>"` in `types/`, and each such declaration needs its
-///   module. A declaration of a bare name, such as `declare module "path"`, is no module of the crate.
 /// - `OUT_DIR/baked.rs` gets the constant `MODULES`, a `kvik_core::BakedModules`. The crate includes the file in a
 ///   module of its own and gives `MODULES` to its `kvik_core::Extension`.
 ///
 /// # Errors
 ///
-/// Returns an error when cargo gives no folders, when a module or a declaration is missing, when a file is not valid
-/// erasable TypeScript, when two files give one module name, when a module does not compile, or when the target has
-/// another byte order than the build host.
+/// Returns an error when cargo gives no folders, when a file is not valid erasable TypeScript, when two files give one
+/// module name, when a module does not compile, or when the target has another byte order than the build host.
 pub fn build(prefix: &str) -> Result<(), Box<dyn Error>> {
     let manifest = PathBuf::from(std::env::var("CARGO_MANIFEST_DIR")?);
     let modules = manifest.join("modules");
-    check_declarations(&modules, &manifest.join("types"), prefix)?;
     bake(&modules, prefix, &PathBuf::from(std::env::var("OUT_DIR")?))
 }
 
@@ -190,106 +186,5 @@ impl Loader for KeepNames {
         _attributes: &[(String, String)],
     ) -> kvik_engine::Result<Source<'js>> {
         Code::text(ctx, "", name).map(Source::from)
-    }
-}
-
-/// Check that each public module has a declaration in `types/`, and each such declaration has its code. A module is
-/// public when it is a module of Node, or has a name of the prefix without a `/`, such as `<prefix>:tui`, and its
-/// declaration is `declare module "<name>"`. A name with another prefix, a bare name, or a `/` after the prefix is an
-/// augmentation or an alias, and needs no module.
-///
-/// # Errors
-///
-/// Returns an error when the two lists differ, or when a file cannot be read.
-fn check_declarations(modules: &Path, types: &Path, prefix: &str) -> Result<(), Box<dyn Error>> {
-    #[expect(clippy::print_stdout, reason = "a build script talks to cargo on stdout")]
-    {
-        println!("cargo::rerun-if-changed={}", types.display());
-    }
-    let mut sources = BTreeMap::new();
-    collect(modules, modules, prefix, &mut sources)?;
-    let own = format!("{prefix}:");
-    let public: BTreeSet<&str> = sources
-        .keys()
-        .map(String::as_str)
-        .filter(|name| name.starts_with("node:") || !name.contains('/'))
-        .collect();
-
-    let mut declarations = Vec::new();
-    if types.is_dir() {
-        for entry in std::fs::read_dir(types)? {
-            let path = entry?.path();
-            if path.to_string_lossy().ends_with(".d.ts") {
-                declarations.push(std::fs::read_to_string(&path)?);
-            }
-        }
-    }
-    let declared: BTreeSet<&str> = declarations
-        .iter()
-        .flat_map(|text| text.lines())
-        .filter_map(|line| line.strip_prefix("declare module \"")?.split_once('"'))
-        .map(|(name, _)| name)
-        .filter(|name| name.starts_with("node:") || (name.starts_with(&own) && !name.contains('/')))
-        .collect();
-    if public == declared {
-        Ok(())
-    } else {
-        Err(format!("modules has {public:?}, and types declares {declared:?}: each needs the other").into())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::check_declarations;
-
-    /// A crate folder with the `modules` of `files` and the declarations `types` in `types/x.d.ts`.
-    fn check(name: &str, files: &[&str], types: &str) -> Result<(), String> {
-        let root = std::env::temp_dir().join(format!("kvik-build-{name}-{}", std::process::id()));
-        drop(std::fs::remove_dir_all(&root));
-        for file in files {
-            let path = root.join("modules").join(file);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, "export {};").unwrap();
-        }
-        std::fs::create_dir_all(root.join("types")).unwrap();
-        std::fs::write(root.join("types/x.d.ts"), types).unwrap();
-        let result = check_declarations(&root.join("modules"), &root.join("types"), "kvik");
-        std::fs::remove_dir_all(&root).unwrap();
-        result.map_err(|error| error.to_string())
-    }
-
-    #[test]
-    fn a_bare_name_and_an_internal_name_need_no_module() {
-        let types = "declare module \"node:path\" {}\ndeclare module \"node:path/posix\" {}\n\
-                     declare module \"kvik:tui\" {}\ndeclare module \"kvik:internal/native\" {}\n\
-                     declare module \"path\" {}\ndeclare module \"path/posix\" {}\n";
-        let files = [
-            "node/path.ts",
-            "node/path/posix.ts",
-            "runtime/tui.ts",
-            "internal/native.ts",
-        ];
-
-        assert_eq!(check("bare", &files, types), Ok(()));
-    }
-
-    #[test]
-    fn a_module_without_a_declaration_and_a_declaration_without_a_module_fail() {
-        assert!(
-            check(
-                "undeclared",
-                &["node/path/posix.ts"],
-                "declare module \"node:path\" {}\n"
-            )
-            .is_err()
-        );
-        assert!(
-            check(
-                "unbacked",
-                &["runtime/tui.ts"],
-                "declare module \"kvik:tui\" {}\ndeclare module \"kvik:gone\" {}\n"
-            )
-            .is_err()
-        );
     }
 }

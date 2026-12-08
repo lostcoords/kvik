@@ -1,6 +1,6 @@
 /**
  * The code of `node:stream`: `Stream`, `Readable`, `Writable`, `Duplex`, `Transform`, `PassThrough`, `pipeline`,
- * `finished`, and the helpers of Node. Its declaration is `types/stream.d.ts`. The classes are functions, as in Node, so
+ * `finished`, and the helpers of Node. The classes are functions, as in Node, so
  * a CommonJS package can call `Readable.call(this)` and set the prototype itself. The states keep the fields of Node
  * under the names of Node (`_readableState`, `_writableState`), which some packages read.
  */
@@ -11,11 +11,11 @@ import { abortError, coded, invalidArgType, invalidArgValue, unknownEncoding } f
 import { validateFunction, validateInteger } from "kvik:internal/node/validators";
 import { AbortSignal as Signal } from "kvik:internal/web/events";
 import { Buffer } from "node:buffer";
-import EventEmitter from "node:events";
-import type * as Declared from "node:stream";
+import { EventEmitter } from "node:events";
 
 type Callback = (error?: Error | null) => void;
-type Chunk = unknown;
+// biome-ignore lint/suspicious/noExplicitAny: object-mode stream chunks have no fixed type.
+type Chunk = any;
 
 /** A buffered write of a `Writable`. */
 interface Pending {
@@ -190,10 +190,10 @@ interface Options {
   readable?: boolean;
   writable?: boolean;
   signal?: AbortSignal;
-  read?: (this: Reading, size: number) => void;
-  write?: (this: Writing, chunk: Chunk, encoding: string, callback: Callback) => void;
-  writev?: (this: Writing, chunks: Pending[], callback: Callback) => void;
-  final?: (this: Writing, callback: Callback) => void;
+  read?: (this: Readable, size: number) => void;
+  write?: (this: Writable, chunk: Chunk, encoding: string, callback: Callback) => void;
+  writev?: (this: Writable, chunks: Pending[], callback: Callback) => void;
+  final?: (this: Writable, callback: Callback) => void;
   destroy?: (this: Streaming, error: Error | null, callback: Callback) => void;
   transform?: (this: Transforming, chunk: Chunk, encoding: string, callback: TransformCallback) => void;
   flush?: (this: Transforming, callback: TransformCallback) => void;
@@ -207,13 +207,15 @@ interface Streaming extends EventEmitter {
   _writableState?: WritableState;
   destroyed: boolean;
   destroy: (error?: Error | null, callback?: Callback) => this;
-  _destroy: (error: Error | null, callback: Callback) => void;
+  // biome-ignore lint/style/useConsistentMethodSignatures: subclasses override this prototype method.
+  _destroy(error: Error | null, callback: Callback): void;
 }
 
 /** A readable stream. */
 interface Reading extends Streaming {
   _readableState: ReadableState;
-  _read: (size: number) => void;
+  // biome-ignore lint/style/useConsistentMethodSignatures: subclasses override this prototype method.
+  _read(size: number): void;
   read: (n?: number) => Chunk;
   push: (chunk: Chunk, encoding?: string) => boolean;
   pause: () => this;
@@ -228,9 +230,12 @@ interface Reading extends Streaming {
 /** A writable stream. */
 interface Writing extends Streaming {
   _writableState: WritableState;
-  _write: (chunk: Chunk, encoding: string, callback: Callback) => void;
-  _writev?: (chunks: Pending[], callback: Callback) => void;
-  _final?: (callback: Callback) => void;
+  // biome-ignore lint/style/useConsistentMethodSignatures: subclasses override this prototype method.
+  _write(chunk: Chunk, encoding: string, callback: Callback): void;
+  // biome-ignore lint/style/useConsistentMethodSignatures: subclasses override this prototype method.
+  _writev?(chunks: Pending[], callback: Callback): void;
+  // biome-ignore lint/style/useConsistentMethodSignatures: subclasses override this prototype method.
+  _final?(callback: Callback): void;
   write: (chunk: Chunk, encoding?: string | Callback, callback?: Callback) => boolean;
   end: (chunk?: Chunk, encoding?: string | Callback, callback?: Callback) => this;
   writable: boolean;
@@ -2277,7 +2282,7 @@ function erroredOf(stream: Loose): Error | null {
   );
 }
 
-interface FinishedOptions {
+export interface FinishedOptions {
   readable?: boolean;
   writable?: boolean;
   error?: boolean;
@@ -2669,7 +2674,10 @@ async function pump(
 }
 
 /** The promise forms of `pipeline` and `finished`, as `node:stream/promises` gives them. */
-export const promises = {
+export const promises: {
+  pipeline: (source: PipelineSource, ...rest: (PipelineStage | PipelineOptions)[]) => Promise<unknown>;
+  finished: (stream: ReadableStream | WritableStream, options?: FinishedOptions) => Promise<void>;
+} = {
   pipeline(...stages: unknown[]): Promise<unknown> {
     let options: PipelineOptions = {};
     const last = stages.at(-1);
@@ -2700,7 +2708,90 @@ export function addAbortSignal<T>(signal: AbortSignal, stream: T): T {
   return stream;
 }
 
-const exported = Stream as unknown as typeof Declared.Stream;
+export type ReadableOptions = Options;
+export type WritableOptions = Options;
+export type DuplexOptions = Options;
+export type TransformOptions = Options;
+
+export interface Stream extends Streaming {
+  pipe: <T extends WritableStream>(dest: T, options?: { end?: boolean }) => T;
+}
+
+interface SignalOptions {
+  signal?: AbortSignal;
+}
+
+type Operator = (chunk: Chunk, options: SignalOptions) => unknown;
+
+export interface Readable extends Reading {
+  readonly readableEncoding: string | null;
+  wrap: (stream: ReadableStream) => this;
+  iterator: (options?: { destroyOnReturn?: boolean }) => AsyncIterableIterator<Chunk>;
+  [Symbol.asyncIterator]: () => AsyncIterableIterator<Chunk>;
+  map: (fn: Operator, options?: SignalOptions) => Readable;
+  filter: (fn: Operator, options?: SignalOptions) => Readable;
+  flatMap: (fn: Operator, options?: SignalOptions) => Readable;
+  take: (limit: number, options?: SignalOptions) => Readable;
+  drop: (limit: number, options?: SignalOptions) => Readable;
+  forEach: (fn: Operator, options?: SignalOptions) => Promise<void>;
+  toArray: (options?: SignalOptions) => Promise<Chunk[]>;
+  some: (fn: Operator, options?: SignalOptions) => Promise<boolean>;
+  every: (fn: Operator, options?: SignalOptions) => Promise<boolean>;
+  find: (fn: Operator, options?: SignalOptions) => Promise<Chunk>;
+  reduce: (
+    fn: (previous: Chunk, chunk: Chunk, options: SignalOptions) => unknown,
+    initial?: unknown,
+    options?: SignalOptions,
+  ) => Promise<Chunk>;
+  pipe: <T extends WritableStream>(dest: T, options?: { end?: boolean }) => T;
+  setEncoding: (encoding: string) => this;
+  isPaused: () => boolean;
+  unshift: (chunk: Chunk, encoding?: string) => void;
+  readonly readableEnded: boolean;
+  readableFlowing: boolean | null;
+  readonly readableHighWaterMark: number;
+  readonly readableLength: number;
+  readonly readableObjectMode: boolean;
+  readonly readableAborted: boolean;
+  readonly readableDidRead: boolean;
+  readonly closed: boolean;
+  readonly errored: Error | null;
+}
+
+export interface Writable extends Writing {
+  cork: () => void;
+  uncork: () => void;
+  setDefaultEncoding: (encoding: string) => this;
+  readonly writableEnded: boolean;
+  readonly writableFinished: boolean;
+  readonly writableHighWaterMark: number;
+  readonly writableLength: number;
+  readonly writableObjectMode: boolean;
+  readonly writableCorked: number;
+  readonly writableAborted: boolean;
+  readonly closed: boolean;
+  readonly errored: Error | null;
+}
+
+export type Duplex = Readable &
+  Writable & {
+    allowHalfOpen: boolean;
+  };
+
+export type Transform = Duplex & {
+  // biome-ignore lint/style/useConsistentMethodSignatures: subclasses override this prototype method.
+  _transform(chunk: Chunk, encoding: string, callback: TransformCallback): void;
+  // biome-ignore lint/style/useConsistentMethodSignatures: subclasses override this prototype method.
+  _flush?(callback: TransformCallback): void;
+};
+
+export type PassThrough = Transform;
+
+interface StreamCtor<T, O = Options> {
+  new (options?: O): T;
+  (this: unknown, options?: O): void;
+  readonly prototype: T;
+}
 
 Object.assign(Stream, {
   Stream,
@@ -2724,14 +2815,62 @@ Object.assign(Stream, {
   _uint8ArrayToBuffer: toBuffer,
 });
 
-const ExportedReadable = Readable as unknown as typeof Declared.Readable;
-const ExportedWritable = Writable as unknown as typeof Declared.Writable;
-const ExportedDuplex = Duplex as unknown as typeof Declared.Duplex;
-const ExportedTransform = Transform as unknown as typeof Declared.Transform;
-const ExportedPassThrough = PassThrough as unknown as typeof Declared.PassThrough;
+export type ReadableStream = Pick<
+  Readable,
+  | keyof EventEmitter
+  | "readable"
+  | "read"
+  | "setEncoding"
+  | "pause"
+  | "resume"
+  | "isPaused"
+  | "pipe"
+  | "unpipe"
+  | "unshift"
+  | "wrap"
+  | typeof Symbol.asyncIterator
+>;
+export type WritableStream = Pick<Writable, keyof EventEmitter | "writable" | "write" | "end">;
 
-const exportedFinished = finished as unknown as typeof Declared.finished;
-const exportedPipeline = pipeline as unknown as typeof Declared.pipeline;
+type PipelineSource = ReadableStream | Iterable<Chunk> | AsyncIterable<Chunk> | ((options: SignalOptions) => unknown);
+type PipelineStage = WritableStream | ((source: AsyncIterable<Chunk>, options: SignalOptions) => unknown);
+type PipelineCallback = (error: Error | null, value?: unknown) => void;
+
+const exportedFinished = finished as unknown as {
+  (stream: ReadableStream | WritableStream, callback: Callback): () => void;
+  (stream: ReadableStream | WritableStream, options: FinishedOptions, callback: Callback): () => void;
+};
+const exportedPipeline = pipeline as unknown as (
+  source: PipelineSource,
+  ...rest: (PipelineStage | PipelineCallback)[]
+) => Stream;
+
+const ExportedReadable = Readable as unknown as StreamCtor<Readable, ReadableOptions> & {
+  from: (iterable: Iterable<Chunk> | AsyncIterable<Chunk>, options?: ReadableOptions) => Readable;
+};
+const ExportedWritable = Writable as unknown as StreamCtor<Writable, WritableOptions>;
+const ExportedDuplex = Duplex as unknown as StreamCtor<Duplex, DuplexOptions>;
+const ExportedTransform = Transform as unknown as StreamCtor<Transform, TransformOptions>;
+const ExportedPassThrough = PassThrough as unknown as StreamCtor<PassThrough, TransformOptions>;
+const exported = Stream as unknown as StreamCtor<Stream> & {
+  Stream: StreamCtor<Stream>;
+  Readable: typeof ExportedReadable;
+  Writable: typeof ExportedWritable;
+  Duplex: typeof ExportedDuplex;
+  Transform: typeof ExportedTransform;
+  PassThrough: typeof ExportedPassThrough;
+  pipeline: typeof exportedPipeline;
+  finished: typeof exportedFinished;
+  promises: typeof promises;
+  addAbortSignal: typeof addAbortSignal;
+  getDefaultHighWaterMark: typeof getDefaultHighWaterMark;
+  setDefaultHighWaterMark: typeof setDefaultHighWaterMark;
+  isDestroyed: typeof isDestroyed;
+  isDisturbed: typeof isDisturbed;
+  isErrored: typeof isErrored;
+  isReadable: typeof isReadable;
+  isWritable: typeof isWritable;
+};
 
 export {
   ExportedDuplex as Duplex,
@@ -2743,4 +2882,4 @@ export {
   exportedFinished as finished,
   exportedPipeline as pipeline,
 };
-export default Stream as unknown as typeof Declared.default;
+export default exported;

@@ -211,3 +211,15 @@ async fn after_an_await_the_store_is_the_default_and_never_the_store_of_another_
 
     assert_eq!(result, r#"["default","default"]"#);
 }
+
+#[tokio::test(flavor = "local")]
+async fn assertions_narrow_the_value_they_check_and_reject_a_mismatch() {
+    let result = run("kvik-node-assertion-narrowing", include_str!("scripts/assertions.ts")).await;
+    assert_eq!(result, "OK ok okok");
+}
+
+#[tokio::test(flavor = "local")]
+async fn stream_subclasses_flush_and_web_sources_infer_their_controllers() {
+    let result = run("kvik-node-stream-subclass", include_str!("scripts/streams.ts")).await;
+    assert_eq!(result, "A B ! web");
+}

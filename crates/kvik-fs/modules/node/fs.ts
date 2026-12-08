@@ -1,6 +1,6 @@
 /**
  * The code of `node:fs`: the sync forms on the natives, the callback forms on the operations of
- * `kvik:internal/fs/async`, and `promises`. Its declaration is `types/fs.d.ts`.
+ * `kvik:internal/fs/async`, and `promises`.
  */
 
 import type {

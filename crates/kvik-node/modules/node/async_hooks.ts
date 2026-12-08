@@ -1,6 +1,6 @@
 /**
  * The code of `node:async_hooks`: `AsyncLocalStorage` and `AsyncResource`, on the async context that the engine keeps.
- * Its declaration is `types/async_hooks.d.ts`.
+ *
  */
 
 import { currentFrame, enterFrame, type Frame, runInFrame } from "kvik:internal/node/context";

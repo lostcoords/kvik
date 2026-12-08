@@ -1,8 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "paths": {"kvik:*": ["../kvik-core/modules/*.ts", "../kvik-web/modules/*.ts", "./modules/*.ts"]}
-  },
   "include": [
     "../kvik-core/modules/**/*.ts",
     "../kvik-core/types/**/*.d.ts",

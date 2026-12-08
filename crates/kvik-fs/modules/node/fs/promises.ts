@@ -1,6 +1,6 @@
 /**
  * The code of `node:fs/promises`: the operations of `kvik:internal/fs/async`, each with a rejection for a bad
- * argument, and `FileHandle`. Its declaration is `types/fs.d.ts`.
+ * argument, and `FileHandle`.
  */
 
 import type { ReadFileOptions, ReadResult, StatOptions, WriteFileOptions, WriteResult } from "kvik:internal/fs/async";
@@ -17,7 +17,6 @@ import type {
 } from "kvik:internal/fs/core";
 import { constants, pathOf } from "kvik:internal/fs/core";
 import type { Buffer, BufferEncoding } from "node:buffer";
-import type { FileHandle as Handle } from "node:fs/promises";
 
 export { constants };
 
@@ -83,7 +82,7 @@ function closed(syscall: string): Error {
 }
 
 /** An open file of `open`. `await using` closes it. */
-class FileHandle {
+export class FileHandle {
   #fd: number;
   #closing: Promise<void> | undefined;
   #tail: Promise<unknown> = Promise.resolve();
@@ -194,26 +193,26 @@ class FileHandle {
 }
 
 export function readFile(
-  path: PathLike | Handle,
+  path: PathLike | FileHandle,
   options: BufferEncoding | { encoding: BufferEncoding; flag?: OpenMode },
 ): Promise<string>;
 export function readFile(
-  path: PathLike | Handle,
+  path: PathLike | FileHandle,
   options?: { encoding?: null; flag?: OpenMode } | null,
 ): Promise<Buffer>;
 export function readFile(
-  path: PathLike | Handle,
+  path: PathLike | FileHandle,
   options?: ReadFileOptions | BufferEncoding | null,
 ): Promise<string | Buffer>;
 export async function readFile(
-  path: PathLike | Handle,
+  path: PathLike | FileHandle,
   options?: ReadFileOptions | BufferEncoding | null,
 ): Promise<string | Buffer> {
   return path instanceof FileHandle ? await path.readFile(options) : await operations.readFile(pathOf(path), options);
 }
 
 export async function writeFile(
-  path: PathLike | Handle,
+  path: PathLike | FileHandle,
   data: WriteData,
   options?: WriteFileOptions | BufferEncoding | null,
 ): Promise<void> {
@@ -223,7 +222,7 @@ export async function writeFile(
 }
 
 export async function appendFile(
-  path: PathLike | Handle,
+  path: PathLike | FileHandle,
   data: WriteData,
   options?: WriteFileOptions | BufferEncoding | null,
 ): Promise<void> {

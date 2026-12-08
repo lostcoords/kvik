@@ -1,4 +1,4 @@
-/** The code of `node:util/types`: re-exports `types` of `node:util`. Its declaration is `types/util.d.ts`. */
+/** The code of `node:util/types`: re-exports `types` of `node:util`. */
 
 import { types } from "node:util";
 

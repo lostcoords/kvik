@@ -8,8 +8,32 @@ import { invalidArgType, invalidArgValue, outOfRange } from "kvik:internal/node/
 import { validateInteger, validateObject } from "kvik:internal/node/validators";
 import type { BufferEncoding } from "node:buffer";
 import { Buffer } from "node:buffer";
-import type { StatsFields } from "node:fs";
 import { fileURLToPath } from "node:url";
+
+export interface StatsFields<T = number> {
+  readonly dev: T;
+  readonly ino: T;
+  readonly mode: T;
+  readonly nlink: T;
+  readonly uid: T;
+  readonly gid: T;
+  readonly rdev: T;
+  readonly size: T;
+  readonly blksize: T;
+  readonly blocks: T;
+  readonly atimeMs: T;
+  readonly mtimeMs: T;
+  readonly ctimeMs: T;
+  readonly birthtimeMs: T;
+  readonly atime: Date;
+  readonly mtime: Date;
+  readonly ctime: Date;
+  readonly birthtime: Date;
+  readonly atimeNs?: bigint;
+  readonly mtimeNs?: bigint;
+  readonly ctimeNs?: bigint;
+  readonly birthtimeNs?: bigint;
+}
 
 /** A path as Node takes it: a string, the bytes of a path, or a `file:` URL. */
 export type PathLike = string | Uint8Array | URL;

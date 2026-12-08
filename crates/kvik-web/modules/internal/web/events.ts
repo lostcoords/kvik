@@ -5,6 +5,26 @@
 import { referenceTimer } from "kvik:internal/native";
 import { dictionary, domString, stateOf, webClass } from "kvik:internal/web/webidl";
 
+export type EventListener = (this: EventTarget, event: Event) => void;
+export interface EventListenerObject {
+  handleEvent: (this: EventListenerObject, event: Event) => void;
+}
+export type EventListenerOrEventListenerObject = EventListener | EventListenerObject;
+export interface EventInit {
+  bubbles?: boolean;
+  cancelable?: boolean;
+}
+export interface CustomEventInit<T = unknown> extends EventInit {
+  detail?: T;
+}
+export interface EventListenerOptions {
+  capture?: boolean;
+}
+export interface AddEventListenerOptions extends EventListenerOptions {
+  once?: boolean;
+  signal?: AbortSignal;
+}
+
 interface EventState {
   readonly type: string;
   readonly bubbles: boolean;
@@ -181,6 +201,11 @@ export class EventTarget {
     retain(this);
   }
 
+  removeEventListener(
+    typeValue: string,
+    callbackValue: EventListenerOrEventListenerObject | null,
+    options?: boolean | EventListenerOptions,
+  ): void;
   removeEventListener(typeValue: string, callbackValue: EventListenerOrEventListenerObject | null): void {
     const listeners = listenersOf(this);
     const type = domString(typeValue);
@@ -268,7 +293,7 @@ function newSignal(): AbortSignal {
 
 export class AbortSignal extends EventTarget {
   /** Only this module makes a signal: use an `AbortController` or a static method. */
-  constructor() {
+  private constructor() {
     super();
     throw new TypeError("AbortSignal has no public constructor: use AbortController");
   }

@@ -31,8 +31,9 @@ build step, the HTTP client, and the terminal implementation.
 | `kvik-http` | A Rust HTTP/1.1 client on hyper and rustls. No JavaScript modules. |
 | `kvik-build` | The TypeScript stripper and module bytecode builder. No JavaScript modules. |
 
-Each module crate has one `install(&runtime)` function, its TypeScript in `modules/`, its declarations in `types/`,
-and its native module under `kvik:internal/`. Install `kvik-web` before `kvik-fetch`, `kvik-fs`, `kvik-node`,
+Each module crate has one `install(&runtime)` function, its TypeScript in `modules/`, and its native module under
+`kvik:internal/`. TypeScript checks imports against the implementations through `tsconfig.base.json`; `types/` keeps
+the native declarations and the global aliases. Install `kvik-web` before `kvik-fetch`, `kvik-fs`, `kvik-node`,
 `kvik-net`, `kvik-process`, and `kvik-test`. `kvik-tui` has no extension dependency. An install without a required
 extension panics with the name of the missing extension.
 

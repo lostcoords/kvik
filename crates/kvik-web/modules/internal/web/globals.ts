@@ -6,18 +6,16 @@
 import { importSync } from "kvik:internal/native";
 import { console } from "kvik:internal/web/console";
 
-const engineNow = globalThis.performance.now.bind(globalThis.performance);
+const enginePerformance = (globalThis as unknown as { performance: { now: () => number } }).performance;
+const engineNow = enginePerformance.now.bind(enginePerformance);
 const timeOrigin = Date.now() - engineNow();
-const performance: typeof globalThis.performance = Object.freeze({
+export const performance = Object.freeze({
   timeOrigin,
   now: (): number => engineNow(),
   toJSON: () => ({ timeOrigin }),
 });
 
-const objects = { console, performance } satisfies {
-  console: typeof globalThis.console;
-  performance: typeof globalThis.performance;
-};
+const objects = { console, performance };
 
 /**
  * Install `value` as the global `name`, as Web IDL does: a property that a script can replace, so writable,

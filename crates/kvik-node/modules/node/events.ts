@@ -1,6 +1,6 @@
 /**
  * The code of `node:events`: `EventEmitter`, `once`, `on`, `errorMonitor`, `getEventListeners`, `getMaxListeners`,
- * `setMaxListeners`, `listenerCount`, and `addAbortListener`. Its declaration is `types/events.d.ts`. `EventEmitter` is
+ * `setMaxListeners`, `listenerCount`, and `addAbortListener`. `EventEmitter` is
  * a function, as in Node, so a class of a CommonJS package can call it with `EventEmitter.call(this)`. The listeners
  * live in `_events`, which some packages read, and `once` and `removeAllListeners` go through `on` and
  * `removeListener`, which a stream overrides.
@@ -9,13 +9,30 @@
 import { abortError, coded, invalidArgType } from "kvik:internal/node/errors";
 import { validateNumber, validateObject } from "kvik:internal/node/validators";
 import { emitWarning } from "kvik:internal/node/warnings";
-import { AbortSignal as Signal, targetListeners } from "kvik:internal/web/events";
+import { type EventListener, AbortSignal as Signal, targetListeners } from "kvik:internal/web/events";
 import { inspect } from "kvik:internal/web/format";
-import type * as Declared from "node:events";
-import type { EventEmitter as Emitting } from "node:events";
 
 type Name = string | symbol;
-type Listener = ((...args: unknown[]) => unknown) & { listener?: Listener };
+// biome-ignore lint/suspicious/noExplicitAny: Node EventEmitter listeners accept arbitrary parameter lists.
+type Listener = ((...args: any[]) => unknown) & { listener?: Listener };
+
+export interface EventEmitter {
+  on: (event: Name, listener: Listener) => this;
+  addListener: (event: Name, listener: Listener) => this;
+  once: (event: Name, listener: Listener) => this;
+  prependListener: (event: Name, listener: Listener) => this;
+  prependOnceListener: (event: Name, listener: Listener) => this;
+  off: (event: Name, listener: Listener) => this;
+  removeListener: (event: Name, listener: Listener) => this;
+  removeAllListeners: (event?: Name) => this;
+  emit: (event: Name, ...args: unknown[]) => boolean;
+  listeners: (event: Name) => Listener[];
+  rawListeners: (event: Name) => Listener[];
+  listenerCount: (event: Name, listener?: Listener) => number;
+  eventNames: () => Name[];
+  setMaxListeners: (n: number) => this;
+  getMaxListeners: () => number;
+}
 
 /** A listener of `once`, which removes itself before it calls `listener`. */
 interface OnceWrapper extends Listener {
@@ -23,13 +40,13 @@ interface OnceWrapper extends Listener {
 }
 
 /** The fields of an emitter, which Node keeps on the object. */
-interface Emitter extends Emitting {
+interface Emitter extends EventEmitter {
   _events: Record<Name, Listener | Listener[] | undefined>;
   _eventsCount: number;
   _maxListeners: number | undefined;
 }
 
-export const errorMonitor: typeof Declared.errorMonitor = Symbol("events.errorMonitor") as never;
+export const errorMonitor: unique symbol = Symbol("events.errorMonitor");
 
 /** The default of `EventEmitter.defaultMaxListeners`, as the namespace of Node gives it: it never changes. */
 export const defaultMaxListeners = 10;
@@ -60,7 +77,7 @@ function checkEmitter(value: unknown): Emitter | EventTarget {
 }
 
 /** Set the fields of a new emitter, or of an emitter whose `_events` is the one of its prototype. */
-export function init(this: Emitting): void {
+export function init(this: EventEmitter): void {
   const emitter = this as Emitter;
   if (emitter._events === undefined || emitter._events === Object.getPrototypeOf(emitter)._events) {
     emitter._events = Object.create(null);
@@ -283,7 +300,7 @@ function listen(source: Emitter | EventTarget, name: Name, listener: Listener, o
 }
 
 export function once(
-  emitter: Emitting | EventTarget,
+  emitter: EventEmitter | EventTarget,
   name: Name,
   options: { signal?: AbortSignal } = {},
 ): Promise<unknown[]> {
@@ -344,7 +361,7 @@ interface Waiter {
 }
 
 function onEach(
-  emitter: Emitting | EventTarget,
+  emitter: EventEmitter | EventTarget,
   name: Name,
   options: { signal?: AbortSignal; close?: readonly Name[] } = {},
 ): AsyncIterableIterator<unknown[]> & AsyncDisposable {
@@ -425,19 +442,19 @@ function onEach(
 
 export { onEach as on };
 
-export function getEventListeners(emitter: Emitting | EventTarget, name: Name): unknown[] {
+export function getEventListeners(emitter: EventEmitter | EventTarget, name: Name): unknown[] {
   const source = checkEmitter(emitter);
   if (isTarget(source)) return targetListeners(source, name as string);
   return listenersOf(source, name, true);
 }
 
-export function getMaxListeners(emitter: Emitting | EventTarget): number {
+export function getMaxListeners(emitter: EventEmitter | EventTarget): number {
   const source = checkEmitter(emitter);
   if (isTarget(source)) return targetMaxima.get(source) ?? maxListeners;
   return source.getMaxListeners();
 }
 
-export function setMaxListeners(n = maxListeners, ...emitters: (Emitting | EventTarget)[]): void {
+export function setMaxListeners(n = maxListeners, ...emitters: (EventEmitter | EventTarget)[]): void {
   validateNumber(n, "setMaxListeners", 0);
   if (emitters.length === 0) maxListeners = n;
   for (const emitter of emitters) {
@@ -447,7 +464,7 @@ export function setMaxListeners(n = maxListeners, ...emitters: (Emitting | Event
   }
 }
 
-export function listenerCount(emitter: Emitting | EventTarget, name: Name): number {
+export function listenerCount(emitter: EventEmitter | EventTarget, name: Name): number {
   const source = checkEmitter(emitter);
   if (isTarget(source)) return targetListeners(source, name as string).length;
   return source.listenerCount(name);
@@ -490,7 +507,24 @@ Object.assign(EventEmitter, {
   addAbortListener,
 });
 
-const exported = EventEmitter as unknown as typeof Declared.EventEmitter;
+interface EventEmitterConstructor {
+  new (options?: object): EventEmitter;
+  (options?: object): void;
+  readonly prototype: EventEmitter;
+  defaultMaxListeners: number;
+  EventEmitter: EventEmitterConstructor;
+  init: typeof init;
+  errorMonitor: typeof errorMonitor;
+  once: typeof once;
+  on: typeof onEach;
+  getEventListeners: typeof getEventListeners;
+  getMaxListeners: typeof getMaxListeners;
+  setMaxListeners: typeof setMaxListeners;
+  listenerCount: typeof listenerCount;
+  addAbortListener: typeof addAbortListener;
+}
+
+const exported = EventEmitter as unknown as EventEmitterConstructor;
 
 export { exported as EventEmitter };
 export default exported;

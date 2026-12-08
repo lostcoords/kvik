@@ -1,7 +1,6 @@
 /**
  * The code of `node:readline`: `createInterface` and the `Interface` of callbacks, the cursor helpers, and
- * `emitKeypressEvents`, as `lib/readline.js` of Node 26 has them. `promises` is `node:readline/promises`. Its declaration
- * is `types/readline.d.ts`.
+ * `emitKeypressEvents`, as `lib/readline.js` of Node 26 has them. `promises` is `node:readline/promises`.
  */
 
 import { abortError } from "kvik:internal/node/errors";
@@ -17,9 +16,10 @@ import {
 } from "kvik:internal/node/readline_interface";
 import type { Key } from "kvik:internal/node/readline_utils";
 import { inspect } from "kvik:internal/web/format";
-import type * as Declared from "node:readline";
 import promises from "node:readline/promises";
 import type { Readable, Writable } from "node:stream";
+
+export type { Completer, InterfaceOptions as ReadLineOptions, Key };
 
 /** A completer of one argument, made into one of a callback, as Node takes both. */
 function callbackCompleter(completer: unknown): unknown {
@@ -135,6 +135,8 @@ function ttyWriteDumb(this: CallbackInterface, s: string | undefined, key?: Part
   }
 }
 
+export type Interface = CallbackInterface;
+
 /** The `Interface` of Node, which a call without `new` makes too. */
 export const Interface = function Interface(
   this: unknown,
@@ -144,7 +146,21 @@ export const Interface = function Interface(
   terminal?: boolean,
 ) {
   return Reflect.construct(CallbackInterface, [input, output, completer, terminal], new.target ?? Interface);
-} as unknown as typeof Declared.Interface;
+} as unknown as {
+  new (
+    input: Readable | InterfaceOptions,
+    output?: Writable | null,
+    completer?: Completer,
+    terminal?: boolean,
+  ): CallbackInterface;
+  (
+    input: Readable | InterfaceOptions,
+    output?: Writable | null,
+    completer?: Completer,
+    terminal?: boolean,
+  ): CallbackInterface;
+  prototype: CallbackInterface;
+};
 Interface.prototype = CallbackInterface.prototype;
 Object.defineProperty(CallbackInterface.prototype, "constructor", {
   value: Interface,
@@ -155,22 +171,17 @@ Object.setPrototypeOf(Interface, BaseInterface);
 
 /** A new `Interface`, as `readline.createInterface` of Node. */
 export function createInterface(
-  input: Readable | Declared.ReadLineOptions,
+  input: Readable | InterfaceOptions,
   output?: Writable | null,
-  completer?: Declared.Completer,
+  completer?: Completer,
   terminal?: boolean,
-): Declared.Interface {
-  return new CallbackInterface(
-    input as Readable | InterfaceOptions,
-    output,
-    completer as Completer,
-    terminal,
-  ) as unknown as Declared.Interface;
+): CallbackInterface {
+  return new CallbackInterface(input, output, completer, terminal);
 }
 
 export { clearLine, clearScreenDown, cursorTo, emitKeypressEvents, moveCursor, promises };
 
-const readline: typeof Declared.default = {
+const readline = {
   Interface,
   clearLine,
   clearScreenDown,
@@ -179,6 +190,6 @@ const readline: typeof Declared.default = {
   emitKeypressEvents,
   moveCursor,
   promises,
-} as unknown as typeof Declared.default;
+};
 
 export default readline;

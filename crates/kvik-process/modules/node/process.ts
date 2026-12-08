@@ -1,6 +1,5 @@
 /**
- * The code of `node:process`: re-exports the global `process` object and its named properties. Its declaration is
- * `types/node-process.d.ts`.
+ * The code of `node:process`: re-exports the global `process` object and its named properties.
  */
 
 import process from "kvik:internal/process/core";

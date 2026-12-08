@@ -1,7 +1,7 @@
 /**
  * The code of `node:util`: `format`, `formatWithOptions`, `inspect`, `promisify`, `callbackify`, `types`,
  * `isDeepStrictEqual`, `styleText`, `stripVTControlCharacters`, `parseArgs`, `debuglog`, `deprecate`, `inherits`,
- * `toUSVString`, `TextEncoder`, and `TextDecoder`. Its declaration is `types/util.d.ts`.
+ * `toUSVString`, `TextEncoder`, and `TextDecoder`.
  */
 
 import { nextTick } from "kvik:internal/native";
@@ -14,7 +14,14 @@ import { TextDecoder, TextEncoder } from "kvik:internal/web/encoding";
 import { formatWithOptions as rawFormatWithOptions } from "kvik:internal/web/format";
 import { type InspectOptions, inspect as rawInspect } from "kvik:internal/web/inspect";
 import { promiseState } from "kvik:internal/web/native";
-import type * as Declared from "node:util";
+
+export interface StyleTextOptions {
+  validateStream?: boolean;
+  stream?: { isTTY?: boolean; hasColors?: () => boolean; write?: unknown };
+}
+
+export type DebugLoggerFunction = (...args: unknown[]) => void;
+export type DebugLogger = DebugLoggerFunction & { readonly enabled: boolean };
 
 /** The `process` global when installed by `kvik-process`. */
 interface MaybeProcess {
@@ -135,7 +142,7 @@ function inspectFn(
   return rawInspect(value, options, inspect);
 }
 
-export const inspect: typeof Declared.inspect = Object.assign(inspectFn, {
+export const inspect = Object.assign(inspectFn, {
   custom: inspectCustom,
   defaultOptions: {
     showHidden: false,
@@ -205,7 +212,7 @@ function promisifyFn<T extends (...args: never[]) => unknown>(original: T): (...
   return Object.defineProperties(fn, Object.getOwnPropertyDescriptors(original));
 }
 
-export const promisify: typeof Declared.promisify = Object.assign(promisifyFn, { custom: promisifyCustom });
+export const promisify = Object.assign(promisifyFn, { custom: promisifyCustom });
 
 /** Convert an async / promise-returning function into a Node-style error-first callback function. */
 export function callbackify<T extends (...args: never[]) => Promise<unknown>>(
@@ -266,11 +273,7 @@ function shouldStyle(stream?: { isTTY?: boolean; hasColors?: () => boolean; writ
 }
 
 /** Format `text` with one or more ANSI style names, matching Node's `util.styleText`. */
-export function styleText(
-  formatSpec: string | readonly string[],
-  text: string,
-  options?: Declared.StyleTextOptions,
-): string {
+export function styleText(formatSpec: string | readonly string[], text: string, options?: StyleTextOptions): string {
   if (typeof text !== "string") throw invalidArgType("text", "of type string", text);
   if (options !== undefined && (typeof options !== "object" || options === null)) {
     throw invalidArgType("options", "of type object", options);
@@ -337,11 +340,11 @@ function isDebugEnabled(section: string): boolean {
 }
 
 /** Return a conditional debug logger controlled by `NODE_DEBUG`, matching Node's `util.debuglog`. */
-export function debuglog(section: string, callback?: (fn: Declared.DebugLoggerFunction) => void): Declared.DebugLogger {
+export function debuglog(section: string, callback?: (fn: DebugLoggerFunction) => void): DebugLogger {
   const name = String(section).toUpperCase();
   const enabled = isDebugEnabled(name);
   let initialized = false;
-  let activeFn: Declared.DebugLoggerFunction = () => {};
+  let activeFn: DebugLoggerFunction = () => {};
   const logger = ((...args: unknown[]) => {
     if (!initialized) {
       initialized = true;
@@ -356,7 +359,7 @@ export function debuglog(section: string, callback?: (fn: Declared.DebugLoggerFu
       if (typeof callback === "function") callback(activeFn);
     }
     activeFn(...args);
-  }) as Declared.DebugLogger;
+  }) as DebugLogger;
   Object.defineProperty(logger, "enabled", {
     enumerable: true,
     configurable: true,
@@ -513,7 +516,7 @@ function hasToStringTag(value: object): boolean {
   return false;
 }
 
-export const types: typeof Declared.types = {
+export const types = {
   isAnyArrayBuffer: (value: unknown): value is ArrayBufferLike => isArrayBuffer(value) || isSharedArrayBuffer(value),
   isArgumentsObject: (value: unknown): boolean => {
     if (typeof value !== "object" || value === null || hasToStringTag(value)) return false;
@@ -602,7 +605,7 @@ export const types: typeof Declared.types = {
   isWeakSet: (value: unknown): value is WeakSet<object> => isWeak(value, weakSetHas),
 };
 
-const util: typeof Declared.default = {
+const util = {
   callbackify,
   debug,
   debuglog,

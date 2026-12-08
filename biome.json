@@ -5,6 +5,7 @@
       "crates/*/modules/**/*.ts",
       "crates/*/types/**/*.ts",
       "crates/*/type-tests/**/*.ts",
+      "crates/*/tests/scripts/**/*.ts",
       "compat/**/*.js",
       "!compat/packages/node_modules"
     ]

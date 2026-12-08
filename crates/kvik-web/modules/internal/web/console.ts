@@ -166,4 +166,4 @@ export const console = {
     const head = data.length === 0 ? "Trace" : `Trace: ${format(data)}`;
     write("error", frames === "" ? head : `${head}\n${frames}`);
   },
-} satisfies typeof globalThis.console;
+};

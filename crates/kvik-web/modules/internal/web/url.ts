@@ -283,10 +283,10 @@ export class URLSearchParams {
     callback: (value: string, name: string, parent: URLSearchParams) => void,
     thisArg?: unknown,
   ) => void;
-  declare entries: () => URLSearchParamsIterator<[string, string]>;
-  declare keys: () => URLSearchParamsIterator<string>;
-  declare values: () => URLSearchParamsIterator<string>;
-  declare [Symbol.iterator]: () => URLSearchParamsIterator<[string, string]>;
+  declare entries: () => IterableIterator<[string, string]>;
+  declare keys: () => IterableIterator<string>;
+  declare values: () => IterableIterator<string>;
+  declare [Symbol.iterator]: () => IterableIterator<[string, string]>;
 }
 
 /** The pairs of `init`: pairs of an iterable, the properties of an object, or a query string with an optional `?`. */

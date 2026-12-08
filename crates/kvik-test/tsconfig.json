@@ -1,16 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
-  "compilerOptions": {
-    "paths": {
-      "kvik:*": [
-        "../kvik-core/modules/*.ts",
-        "../kvik-web/modules/*.ts",
-        "../kvik-node/modules/*.ts",
-        "../kvik-process/modules/*.ts",
-        "./modules/*.ts"
-      ]
-    }
-  },
   "include": [
     "../kvik-core/modules/**/*.ts",
     "../kvik-core/types/**/*.d.ts",
@@ -18,11 +7,11 @@
     "../kvik-web/types/**/*.d.ts",
     "../kvik-node/modules/**/*.ts",
     "../kvik-node/types/**/*.d.ts",
+    "../kvik-fs/modules/**/*.ts",
     "../kvik-fs/types/**/*.d.ts",
     "../kvik-process/modules/**/*.ts",
     "../kvik-process/types/**/*.d.ts",
     "modules/**/*.ts",
-    "types/**/*.d.ts",
-    "type-tests/**/*.ts"
+    "types/**/*.d.ts"
   ]
 }

@@ -1,6 +1,6 @@
 /**
  * The code of `node:assert`: the assertions of Node and their `AssertionError`, with the messages and the line diffs of
- * Node 26, without colors. `node:assert/strict` is `assert.strict`. Its declaration is `types/assert.d.ts`.
+ * Node 26, without colors. `node:assert/strict` is `assert.strict`.
  */
 
 import { importSync } from "kvik:internal/native";
@@ -9,7 +9,6 @@ import { coded, describe, invalidArgType, invalidArgValue } from "kvik:internal/
 import { validateFunction } from "kvik:internal/node/validators";
 import { format } from "kvik:internal/web/format";
 import { inspect } from "kvik:internal/web/inspect";
-import type * as Declared from "node:assert";
 
 type Fn = (...args: never[]) => unknown;
 
@@ -389,10 +388,12 @@ function innerOk(fn: Fn, args: unknown[]): void {
 }
 
 /** Throw an `AssertionError` when `value` is falsy. */
+function assert(value: unknown, ...message: unknown[]): asserts value;
 function assert(...args: unknown[]): void {
   innerOk(assert, args);
 }
 
+function ok(value: unknown, ...message: unknown[]): asserts value;
 function ok(...args: unknown[]): void {
   innerOk(ok, args);
 }
@@ -419,11 +420,14 @@ const bothNaN = (a: unknown, b: unknown) => Number.isNaN(a) && Number.isNaN(b);
 const equal = comparison("equal", (a, b) => a == b || bothNaN(a, b), "==");
 // biome-ignore lint/suspicious/noDoubleEquals: the loose equality of `assert.notEqual`.
 const notEqual = comparison("notEqual", (a, b) => !(a == b || bothNaN(a, b)), "!=");
-const strictEqual = comparison("strictEqual", Object.is);
+const strictEqual: <T>(actual: unknown, expected: T, ...message: unknown[]) => asserts actual is T = comparison(
+  "strictEqual",
+  Object.is,
+);
 const notStrictEqual = comparison("notStrictEqual", (a, b) => !Object.is(a, b));
 const deepEqual = comparison("deepEqual", isDeepEqual);
 const notDeepEqual = comparison("notDeepEqual", (a, b) => !isDeepEqual(a, b));
-const deepStrictEqual = comparison("deepStrictEqual", isDeepStrictEqual);
+const deepStrictEqual: typeof strictEqual = comparison("deepStrictEqual", isDeepStrictEqual);
 const notDeepStrictEqual = comparison("notDeepStrictEqual", (a, b) => !isDeepStrictEqual(a, b));
 
 const isRegExp = (value: unknown): value is RegExp => value instanceof RegExp;
@@ -703,23 +707,32 @@ const methods = {
 };
 
 /** `assert.strict`: the assertions with the strict comparisons as the loose names. */
+function strict(value: unknown, ...message: unknown[]): asserts value;
 function strict(...args: unknown[]): void {
   innerOk(strict, args);
 }
 
-Object.assign(assert, { AssertionError }, methods);
-Object.assign(strict, assert, {
+export type Assert = typeof assert &
+  Omit<typeof methods, "ok" | "strictEqual" | "deepStrictEqual" | "ifError"> & {
+    ok: typeof ok;
+    strictEqual: typeof strictEqual;
+    deepStrictEqual: typeof deepStrictEqual;
+    ifError: typeof ifError;
+    AssertionError: typeof AssertionError;
+    strict: Assert;
+  };
+
+const exportedAssert: Assert = Object.assign(assert, { AssertionError }, methods) as Assert;
+const strictAssert: Assert = Object.assign(strict, assert, {
   equal: strictEqual,
   deepEqual: deepStrictEqual,
   notEqual: notStrictEqual,
   notDeepEqual: notDeepStrictEqual,
-});
-Object.assign(strict, { strict });
-Object.assign(assert, { strict });
+}) as Assert;
+strictAssert.strict = strictAssert;
+exportedAssert.strict = strictAssert;
 
-const strictAssert = strict as unknown as Declared.Assert;
-
-export default assert as unknown as Declared.Assert;
+export default exportedAssert;
 export {
   AssertionError,
   deepEqual,

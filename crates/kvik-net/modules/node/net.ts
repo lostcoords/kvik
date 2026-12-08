@@ -1,6 +1,6 @@
 /**
  * The code of `node:net`: `Socket` and `Server` over TCP and Unix sockets, `connect`, `createConnection`,
- * `createServer`, and `isIP`. Its declaration is `types/net.d.ts`. A `Socket` is a `Duplex` of `node:stream`: the
+ * `createServer`, and `isIP`. A `Socket` is a `Duplex` of `node:stream`: the
  * reads pull one chunk of the native at a time, so a paused socket reads nothing.
  */
 
@@ -26,7 +26,6 @@ import {
 import { coded, describe, invalidArgType } from "kvik:internal/node/errors";
 import { Buffer } from "node:buffer";
 import EventEmitter from "node:events";
-import type * as Declared from "node:net";
 import { Duplex } from "node:stream";
 
 type Callback = (error?: Error | null) => void;
@@ -558,4 +557,4 @@ export { Socket as Stream };
 
 const net = { Socket, Stream: Socket, Server, connect, createConnection: connect, createServer, isIP, isIPv4, isIPv6 };
 
-export default net satisfies typeof Declared.default;
+export default net;

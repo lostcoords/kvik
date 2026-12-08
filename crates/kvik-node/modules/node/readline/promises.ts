@@ -1,7 +1,6 @@
 /**
  * The code of `node:readline/promises`: `createInterface`, the `Interface` whose `question` gives a promise, and
- * `Readline`, which gathers moves of the cursor until `commit`, as Node 26 has them. Its declaration is
- * `types/readline.d.ts`.
+ * `Readline`, which gathers moves of the cursor until `commit`, as Node 26 has them.
  */
 
 import { nextTick } from "kvik:internal/native";
@@ -20,7 +19,6 @@ import {
 } from "kvik:internal/node/readline_utils";
 import { validateInteger } from "kvik:internal/node/validators";
 import type { ReadLineOptions, Completer as ReadlineCompleter } from "node:readline";
-import type * as Declared from "node:readline/promises";
 import type { Readable, Writable } from "node:stream";
 
 /** The `Interface` of `node:readline/promises`: `question` gives a promise of the answer. */
@@ -130,9 +128,9 @@ export class Readline {
   }
 }
 
-const promises: typeof Declared.default = {
+const promises = {
   Interface,
   Readline,
   createInterface,
-} as unknown as typeof Declared.default;
+};
 export default promises;

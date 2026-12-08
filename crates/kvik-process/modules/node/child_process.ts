@@ -1,7 +1,7 @@
 /**
  * The code of `node:child_process`: `spawn`, `exec`, `execFile`, and their sync forms, as `lib/child_process.js` of
  * Node 26 has them, on the natives of `kvik:internal/process/native`. A child's pipes are streams of `node:stream`.
- * There is no `fork` and no IPC channel. Its declaration is `types/child_process.d.ts`.
+ * There is no `fork` and no IPC channel.
  */
 
 import { nextTick } from "kvik:internal/native";
@@ -22,8 +22,49 @@ import {
 } from "kvik:internal/process/native";
 import { inspect } from "kvik:internal/web/format";
 import { Buffer, type BufferEncoding } from "node:buffer";
-import type * as Declared from "node:child_process";
 import { EventEmitter } from "node:events";
+
+export type StdioOption = "pipe" | "overlapped" | "ignore" | "inherit" | number | null | undefined | { fd: number };
+
+export interface SpawnOptions {
+  uid?: number;
+  gid?: number;
+  windowsHide?: boolean;
+  cwd?: string | URL;
+  env?: Record<string, string | undefined>;
+  argv0?: string;
+  stdio?: "pipe" | "overlapped" | "ignore" | "inherit" | StdioOption[];
+  detached?: boolean;
+  shell?: boolean | string;
+  signal?: AbortSignal;
+  timeout?: number;
+  killSignal?: string | number;
+}
+
+export interface SpawnSyncOptions extends SpawnOptions {
+  input?: string | ArrayBufferView;
+  maxBuffer?: number;
+  encoding?: BufferEncoding | "buffer" | null;
+}
+
+export interface ExecFileOptions extends SpawnSyncOptions {
+  encoding?: BufferEncoding | "buffer" | null;
+  maxBuffer?: number;
+}
+
+export type ExecOptions = ExecFileOptions;
+type ExecCallback = (error: Error | null, stdout: string | Buffer, stderr: string | Buffer) => void;
+
+export interface SpawnSyncReturns<T = Buffer | string> {
+  pid: number;
+  output: [null, T | null, T | null] | null;
+  stdout: T;
+  stderr: T;
+  status: number | null;
+  signal: string | null;
+  error?: Error;
+}
+
 import { constants } from "node:os";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
@@ -78,7 +119,7 @@ interface Normalized {
   cwd: string | undefined;
   envPairs: string[];
   detached: boolean;
-  options: Declared.SpawnOptions & Declared.SpawnSyncOptions & { encoding?: BufferEncoding | "buffer" | null };
+  options: SpawnOptions & SpawnSyncOptions & { encoding?: BufferEncoding | "buffer" | null };
 }
 
 function normalizeSpawnArguments(file: unknown, args: unknown, options: unknown): Normalized {
@@ -340,6 +381,7 @@ function killSignalOf(killSignal: unknown): number | undefined {
 }
 
 /** Start `file` with `args`, as `spawn` of Node. */
+export function spawn(file: string, args?: readonly string[] | SpawnOptions, options?: SpawnOptions): ChildProcess;
 export function spawn(file: string, args?: unknown, options?: unknown): ChildProcess {
   const normalized = normalizeSpawnArguments(file, args, options);
   const { options: settings } = normalized;
@@ -404,7 +446,7 @@ function normalizeExecFileArgs(file: string, args: unknown, options: unknown, ca
   return {
     file,
     args: args as string[],
-    options: options as Declared.ExecFileOptions & Record<string, unknown>,
+    options: options as ExecFileOptions & Record<string, unknown>,
     callback: callback as ((error: Error | null, stdout: unknown, stderr: unknown) => void) | undefined,
   };
 }
@@ -415,6 +457,12 @@ function commandError(message: string, fields: Record<string, unknown>): Error &
 }
 
 /** Run `file` with `args`, and give its whole output to `callback`, as `execFile` of Node. */
+export function execFile(
+  file: string,
+  args?: readonly string[] | ExecFileOptions | ExecCallback | null,
+  options?: ExecFileOptions | ExecCallback | null,
+  callback?: ExecCallback,
+): ChildProcess;
 export function execFile(file: string, args?: unknown, options?: unknown, callback?: unknown): ChildProcess {
   const normalized = normalizeExecFileArgs(file, args, options, callback);
   const done = normalized.callback;
@@ -527,9 +575,10 @@ function errnoName(errno: number): string {
 }
 
 /** Run `command` in a shell, as `exec` of Node. */
+export function exec(command: string, options?: ExecOptions | ExecCallback, callback?: ExecCallback): ChildProcess;
 export function exec(command: string, options?: unknown, callback?: unknown): ChildProcess {
   const normalized = normalizeExecArgs(command, options, callback);
-  return execFile(normalized.file, normalized.options, normalized.callback);
+  return execFile(normalized.file, normalized.options, normalized.callback as ExecCallback | undefined);
 }
 
 function normalizeExecArgs(command: unknown, options: unknown, callback: unknown) {
@@ -564,9 +613,14 @@ promised(exec as (...args: unknown[]) => ChildProcess);
 promised(execFile as (...args: unknown[]) => ChildProcess);
 
 /** The result of `spawnSync`. */
-type SyncResult = Declared.SpawnSyncReturns<Buffer | string>;
+type SyncResult = SpawnSyncReturns<Buffer | string>;
 
 /** Run `file` with `args` to its end, as `spawnSync` of Node. */
+export function spawnSync(
+  file: string,
+  args?: readonly string[] | SpawnSyncOptions,
+  options?: SpawnSyncOptions,
+): SyncResult;
 export function spawnSync(file: string, args?: unknown, options?: unknown): SyncResult {
   const normalized = normalizeSpawnArguments(file, args, options);
   const settings = { maxBuffer: MAX_BUFFER, ...normalized.options };
@@ -652,6 +706,11 @@ function checkExecSyncError(result: SyncResult, args: string[] | undefined, cmd?
 }
 
 /** Run `file` to its end and give its stdout, as `execFileSync` of Node. */
+export function execFileSync(
+  file: string,
+  args?: readonly string[] | ExecFileOptions,
+  options?: ExecFileOptions,
+): Buffer | string;
 export function execFileSync(file: string, args?: unknown, options?: unknown): Buffer | string {
   const normalized = normalizeExecFileArgs(file, args, options);
   const inheritStderr = !normalized.options.stdio;
@@ -663,6 +722,7 @@ export function execFileSync(file: string, args?: unknown, options?: unknown): B
 }
 
 /** Run `command` in a shell to its end and give its stdout, as `execSync` of Node. */
+export function execSync(command: string, options?: ExecOptions): Buffer | string;
 export function execSync(command: string, options?: unknown): Buffer | string {
   const normalized = normalizeExecArgs(command, options, null);
   const inheritStderr = !normalized.options.stdio;
@@ -678,7 +738,7 @@ export function fork(): never {
   throw coded(Error, "ERR_METHOD_NOT_IMPLEMENTED", "The fork() method is not implemented");
 }
 
-const childProcess: typeof Declared.default = {
+const childProcess = {
   ChildProcess,
   exec,
   execFile,

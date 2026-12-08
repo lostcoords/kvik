@@ -1,28 +1,26 @@
-/** The code of `node:assert/strict`: `assert.strict` of `node:assert`. Its declaration is `types/assert.d.ts`. */
+/** The code of `node:assert/strict`: `assert.strict` of `node:assert`. */
 
-import assert from "node:assert";
+import { strict } from "node:assert";
 
-const strict = assert.strict;
-
-export const {
+export {
   AssertionError,
-  ok,
-  fail,
-  equal,
-  notEqual,
-  deepEqual,
-  notDeepEqual,
   deepStrictEqual,
-  notDeepStrictEqual,
-  strictEqual,
-  notStrictEqual,
-  match,
+  deepStrictEqual as deepEqual,
   doesNotMatch,
-  throws,
-  rejects,
-  doesNotThrow,
   doesNotReject,
+  doesNotThrow,
+  fail,
   ifError,
-} = strict;
-export { strict };
+  match,
+  notDeepStrictEqual,
+  notDeepStrictEqual as notDeepEqual,
+  notStrictEqual,
+  notStrictEqual as notEqual,
+  ok,
+  rejects,
+  strict,
+  strictEqual,
+  strictEqual as equal,
+  throws,
+} from "node:assert";
 export default strict;

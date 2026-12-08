@@ -1,4 +1,4 @@
-/** The code of `node:buffer`. Its declaration is `types/buffer.d.ts`. */
+/** The code of `node:buffer`. */
 
 import { decode, type Encoding, encode, byteLength as encodedLength, encodingOf } from "kvik:internal/node/encoding";
 import {
@@ -11,7 +11,20 @@ import {
   unknownEncoding,
 } from "kvik:internal/node/errors";
 import { validateInteger, validateNumber, validateString } from "kvik:internal/node/validators";
-import type { BufferConstructor, BufferEncoding, Buffer as BufferInterface } from "node:buffer";
+
+export type BufferEncoding =
+  | "ascii"
+  | "utf8"
+  | "utf-8"
+  | "utf16le"
+  | "utf-16le"
+  | "ucs2"
+  | "ucs-2"
+  | "base64"
+  | "base64url"
+  | "latin1"
+  | "binary"
+  | "hex";
 
 export const kMaxLength = 2 ** 31 - 1;
 export const kStringMaxLength = 2 ** 30 - 1;
@@ -489,16 +502,86 @@ function swap(bytes: Uint8Array, size: number): void {
 }
 
 /** The members that the tables `ACCESSORS` and `ENCODING_METHODS` add to the prototype of a `Buffer`. */
-type Generated = Pick<
-  BufferInterface,
-  Exclude<
-    Extract<
-      keyof BufferInterface,
-      `read${string}` | `write${string}` | `${string}Slice` | `${string}Write` | "parent" | "offset"
-    >,
-    "write"
-  >
->;
+interface Generated {
+  readonly parent: ArrayBufferLike;
+  readonly offset: number;
+  readInt8: (offset?: number) => number;
+  readUInt8: (offset?: number) => number;
+  readUint8: (offset?: number) => number;
+  readInt16LE: (offset?: number) => number;
+  readInt16BE: (offset?: number) => number;
+  readUInt16LE: (offset?: number) => number;
+  readUint16LE: (offset?: number) => number;
+  readUInt16BE: (offset?: number) => number;
+  readUint16BE: (offset?: number) => number;
+  readInt32LE: (offset?: number) => number;
+  readInt32BE: (offset?: number) => number;
+  readUInt32LE: (offset?: number) => number;
+  readUint32LE: (offset?: number) => number;
+  readUInt32BE: (offset?: number) => number;
+  readUint32BE: (offset?: number) => number;
+  readFloatLE: (offset?: number) => number;
+  readFloatBE: (offset?: number) => number;
+  readDoubleLE: (offset?: number) => number;
+  readDoubleBE: (offset?: number) => number;
+  readBigInt64LE: (offset?: number) => bigint;
+  readBigInt64BE: (offset?: number) => bigint;
+  readBigUInt64LE: (offset?: number) => bigint;
+  readBigUint64LE: (offset?: number) => bigint;
+  readBigUInt64BE: (offset?: number) => bigint;
+  readBigUint64BE: (offset?: number) => bigint;
+  readIntLE: (offset: number, byteLength: number) => number;
+  readIntBE: (offset: number, byteLength: number) => number;
+  readUIntLE: (offset: number, byteLength: number) => number;
+  readUintLE: (offset: number, byteLength: number) => number;
+  readUIntBE: (offset: number, byteLength: number) => number;
+  readUintBE: (offset: number, byteLength: number) => number;
+  writeInt8: (value: number, offset?: number) => number;
+  writeUInt8: (value: number, offset?: number) => number;
+  writeUint8: (value: number, offset?: number) => number;
+  writeInt16LE: (value: number, offset?: number) => number;
+  writeInt16BE: (value: number, offset?: number) => number;
+  writeUInt16LE: (value: number, offset?: number) => number;
+  writeUint16LE: (value: number, offset?: number) => number;
+  writeUInt16BE: (value: number, offset?: number) => number;
+  writeUint16BE: (value: number, offset?: number) => number;
+  writeInt32LE: (value: number, offset?: number) => number;
+  writeInt32BE: (value: number, offset?: number) => number;
+  writeUInt32LE: (value: number, offset?: number) => number;
+  writeUint32LE: (value: number, offset?: number) => number;
+  writeUInt32BE: (value: number, offset?: number) => number;
+  writeUint32BE: (value: number, offset?: number) => number;
+  writeFloatLE: (value: number, offset?: number) => number;
+  writeFloatBE: (value: number, offset?: number) => number;
+  writeDoubleLE: (value: number, offset?: number) => number;
+  writeDoubleBE: (value: number, offset?: number) => number;
+  writeBigInt64LE: (value: bigint, offset?: number) => number;
+  writeBigInt64BE: (value: bigint, offset?: number) => number;
+  writeBigUInt64LE: (value: bigint, offset?: number) => number;
+  writeBigUint64LE: (value: bigint, offset?: number) => number;
+  writeBigUInt64BE: (value: bigint, offset?: number) => number;
+  writeBigUint64BE: (value: bigint, offset?: number) => number;
+  writeIntLE: (value: number, offset: number, byteLength: number) => number;
+  writeIntBE: (value: number, offset: number, byteLength: number) => number;
+  writeUIntLE: (value: number, offset: number, byteLength: number) => number;
+  writeUintLE: (value: number, offset: number, byteLength: number) => number;
+  writeUIntBE: (value: number, offset: number, byteLength: number) => number;
+  writeUintBE: (value: number, offset: number, byteLength: number) => number;
+  utf8Slice: (start?: number, end?: number) => string;
+  latin1Slice: (start?: number, end?: number) => string;
+  asciiSlice: (start?: number, end?: number) => string;
+  hexSlice: (start?: number, end?: number) => string;
+  base64Slice: (start?: number, end?: number) => string;
+  base64urlSlice: (start?: number, end?: number) => string;
+  ucs2Slice: (start?: number, end?: number) => string;
+  utf8Write: (value: string, offset?: number, length?: number) => number;
+  latin1Write: (value: string, offset?: number, length?: number) => number;
+  asciiWrite: (value: string, offset?: number, length?: number) => number;
+  hexWrite: (value: string, offset?: number, length?: number) => number;
+  base64Write: (value: string, offset?: number, length?: number) => number;
+  base64urlWrite: (value: string, offset?: number, length?: number) => number;
+  ucs2Write: (value: string, offset?: number, length?: number) => number;
+}
 
 const Bytes = Uint8Array as unknown as new (
   source: number | ArrayLike<number> | ArrayBuffer,
@@ -1095,7 +1178,7 @@ const statics = {
   },
   copyBytesFrom,
   poolSize: 64 * 1024,
-} satisfies Omit<BufferConstructor, never>;
+};
 
 Object.defineProperty(BufferFunction, "name", { value: "Buffer" });
 Object.assign(BufferFunction, statics);
@@ -1107,6 +1190,35 @@ Object.defineProperty(FastBuffer.prototype, "constructor", {
   configurable: true,
 });
 
+export type Buffer = FastBuffer;
+export interface BufferConstructor {
+  new (size: number): Buffer;
+  new (data: ArrayLike<number>): Buffer;
+  new (arrayBuffer: ArrayBufferLike, byteOffset?: number, length?: number): Buffer;
+  new (text: string, encoding?: BufferEncoding): Buffer;
+  (size: number): Buffer;
+  (data: ArrayLike<number>): Buffer;
+  (arrayBuffer: ArrayBufferLike, byteOffset?: number, length?: number): Buffer;
+  (text: string, encoding?: BufferEncoding): Buffer;
+  readonly prototype: Buffer;
+  from: {
+    (arrayBuffer: ArrayBufferLike, byteOffset?: number, length?: number): Buffer;
+    (data: ArrayLike<number> | Iterable<number>): Buffer;
+    (json: { readonly type: "Buffer"; readonly data: readonly number[] }): Buffer;
+    (text: string, encoding?: BufferEncoding): Buffer;
+  };
+  of: typeof of;
+  alloc: (size: number, fill?: string | Uint8Array | number, encoding?: BufferEncoding) => Buffer;
+  allocUnsafe: (size: number) => Buffer;
+  allocUnsafeSlow: BufferConstructor["allocUnsafe"];
+  concat: (list: readonly Uint8Array[], totalLength?: number) => Buffer;
+  isBuffer: (value: unknown) => value is Buffer;
+  isEncoding: (encoding: unknown) => encoding is BufferEncoding;
+  byteLength: (value: string | ArrayBufferView | ArrayBufferLike, encoding?: BufferEncoding) => number;
+  compare: (first: Uint8Array, second: Uint8Array) => -1 | 0 | 1;
+  copyBytesFrom: (view: ArrayBufferView, offset?: number, length?: number) => Buffer;
+  poolSize: number;
+}
 export const Buffer = BufferFunction as unknown as BufferConstructor;
 
 /**

@@ -1,4 +1,4 @@
-/** The code of `node:os`: the facts of the machine, of the user, and the constants. Its declaration is `types/os.d.ts`. */
+/** The code of `node:os`: the facts of the machine, of the user, and the constants. */
 
 import {
   osConstants,
@@ -10,7 +10,20 @@ import {
   osUserInfo,
 } from "kvik:internal/node/native";
 import { Buffer, type BufferEncoding } from "node:buffer";
-import type * as Declared from "node:os";
+
+export interface CpuInfo {
+  model: string;
+  speed: number;
+  times: { user: number; nice: number; sys: number; idle: number; irq: number };
+}
+
+export interface UserInfo<T = string | Buffer> {
+  uid: number;
+  gid: number;
+  username: T;
+  homedir: T;
+  shell: T;
+}
 
 /** The `process` global, which `node:os` reads as Node does: `os.homedir()` follows a change of `process.env.HOME`. */
 const { process } = globalThis as unknown as {
@@ -45,7 +58,7 @@ export function tmpdir(): string {
 }
 
 /** One entry for each CPU: kvik knows their count, not their model, speed, or times. */
-export function cpus(): Declared.CpuInfo[] {
+export function cpus(): CpuInfo[] {
   return Array.from({ length: osParallelism() }, () => ({
     model: "",
     speed: 0,
@@ -54,11 +67,11 @@ export function cpus(): Declared.CpuInfo[] {
 }
 
 /** The user of the process; with `encoding: "buffer"`, its texts are `Buffer`s. */
-export function userInfo(options?: { encoding?: BufferEncoding | "buffer" }): Declared.UserInfo {
-  const info: Declared.UserInfo = Object.assign(Object.create(null), osUserInfo());
+export function userInfo(options?: { encoding?: BufferEncoding | "buffer" }): UserInfo {
+  const info: UserInfo = Object.assign(Object.create(null), osUserInfo());
   if (options?.encoding === "buffer") {
     for (const key of ["username", "homedir", "shell"] as const) {
-      (info as unknown as Record<string, unknown>)[key] = Buffer.from(info[key]);
+      (info as unknown as Record<string, unknown>)[key] = Buffer.from(info[key] as string);
     }
   }
   return info;
@@ -69,7 +82,7 @@ const table = (entries: Record<string, number>): Record<string, number> => Objec
 
 const native = osConstants();
 
-export const constants: typeof Declared.constants = Object.assign(Object.create(null), {
+export const constants = Object.assign(Object.create(null), {
   UV_UDP_REUSEADDR: 4,
   dlopen: table(native.dlopen),
   errno: table(native.errno),
@@ -84,7 +97,7 @@ export const constants: typeof Declared.constants = Object.assign(Object.create(
   }),
 });
 
-const os: typeof Declared.default = {
+const os = {
   arch,
   availableParallelism,
   cpus,

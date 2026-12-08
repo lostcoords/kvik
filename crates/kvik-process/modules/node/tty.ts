@@ -1,7 +1,7 @@
 /**
  * The code of `node:tty`: `isatty`, `ReadStream` with `setRawMode`, and `WriteStream` with its size, its colors, and
  * the cursor helpers of `node:readline`, as `lib/tty.js` of Node 26 has them. The streams are a `Readable` and a
- * `Writable` of `node:stream`, not sockets. A `ReadStream` reads fd 0 only. Its declaration is `types/tty.d.ts`.
+ * `Writable` of `node:stream`, not sockets. A `ReadStream` reads fd 0 only.
  */
 
 import { importSync } from "kvik:internal/native";
@@ -10,7 +10,6 @@ import { validateInteger } from "kvik:internal/node/validators";
 import { processHandleType, processSetRawMode, processTerminal, processWrite } from "kvik:internal/process/native";
 import { stdinReader } from "kvik:internal/process/stdin";
 import { Readable, Writable } from "node:stream";
-import type * as Declared from "node:tty";
 
 /** Whether `fd` is a terminal. */
 export function isatty(fd: unknown): boolean {
@@ -42,10 +41,17 @@ function checkTerminal(fd: unknown): asserts fd is number {
 /** The descriptor of each stream of a terminal. Node keeps it in the handle of the stream, not in `fd`. */
 const descriptors = new WeakMap<object, number>();
 
-interface ReadStream extends Readable {
+export interface ReadStream extends Readable {
   isRaw: boolean;
   rawMode: false | "raw" | "io";
   isTTY: true;
+  setRawMode: (mode: boolean | "raw" | "io") => this;
+}
+
+interface ReadStreamConstructor {
+  new (fd: number, options?: object): ReadStream;
+  (fd: number, options?: object): ReadStream;
+  readonly prototype: ReadStream;
 }
 
 /** The input of a terminal: a `Readable` of fd 0 with `setRawMode`. */
@@ -67,7 +73,7 @@ export const ReadStream = function ReadStream(this: ReadStream, fd: number, opti
   this.rawMode = false;
   this.isTTY = true;
   return this;
-} as unknown as typeof Declared.ReadStream;
+} as unknown as ReadStreamConstructor;
 Object.setPrototypeOf(ReadStream.prototype, Readable.prototype);
 Object.setPrototypeOf(ReadStream, Readable);
 
@@ -94,12 +100,26 @@ ReadStream.prototype.setRawMode = function setRawMode(this: ReadStream, mode: un
   this.isRaw = rawMode !== false;
   this.rawMode = rawMode;
   return this;
-} as typeof Declared.ReadStream.prototype.setRawMode;
+};
 
-interface WriteStream extends Writable {
+export interface WriteStream extends Writable {
   columns: number;
   rows: number;
+  readonly isTTY: true;
   _isStdio?: boolean;
+  getWindowSize: () => [number, number];
+  getColorDepth: (env?: Record<string, string | undefined>) => number;
+  hasColors: (count?: number | Record<string, string | undefined>, env?: Record<string, string | undefined>) => boolean;
+  clearLine: (dir: -1 | 0 | 1, callback?: () => void) => boolean;
+  clearScreenDown: (callback?: () => void) => boolean;
+  cursorTo: (x: number, y?: number | (() => void), callback?: () => void) => boolean;
+  moveCursor: (dx: number, dy: number, callback?: () => void) => boolean;
+}
+
+interface WriteStreamConstructor {
+  new (fd: number): WriteStream;
+  (fd: number): WriteStream;
+  readonly prototype: WriteStream;
 }
 
 /** The output of a terminal: a `Writable` whose writes are synchronous, with the size and the colors of the terminal. */
@@ -122,7 +142,7 @@ export const WriteStream = function WriteStream(this: WriteStream, fd: number) {
   this.columns = size?.columns ?? 0;
   this.rows = size?.rows ?? 0;
   return this;
-} as unknown as typeof Declared.WriteStream;
+} as unknown as WriteStreamConstructor;
 Object.setPrototypeOf(WriteStream.prototype, Writable.prototype);
 Object.setPrototypeOf(WriteStream, Writable);
 
@@ -305,5 +325,5 @@ Object.assign(WriteStream.prototype, {
   },
 });
 
-const tty: typeof Declared.default = { isatty, ReadStream, WriteStream };
+const tty = { isatty, ReadStream, WriteStream };
 export default tty;

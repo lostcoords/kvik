@@ -29,6 +29,54 @@
     "noImplicitReturns": true,
     "noFallthroughCasesInSwitch": true,
     "noUncheckedSideEffectImports": true,
-    "forceConsistentCasingInFileNames": true
+    "forceConsistentCasingInFileNames": true,
+
+    "paths": {
+      "kvik:*": [
+        "./crates/kvik-core/modules/*.ts",
+        "./crates/kvik-fetch/modules/*.ts",
+        "./crates/kvik-fs/modules/*.ts",
+        "./crates/kvik-net/modules/*.ts",
+        "./crates/kvik-node/modules/*.ts",
+        "./crates/kvik-process/modules/*.ts",
+        "./crates/kvik-test/modules/*.ts",
+        "./crates/kvik-tui/modules/*.ts",
+        "./crates/kvik-web/modules/*.ts"
+      ],
+      "node:*": [
+        "./crates/kvik-core/modules/node/*.ts",
+        "./crates/kvik-fs/modules/node/*.ts",
+        "./crates/kvik-net/modules/node/*.ts",
+        "./crates/kvik-node/modules/node/*.ts",
+        "./crates/kvik-process/modules/node/*.ts",
+        "./crates/kvik-test/modules/node/*.ts"
+      ],
+      "module": ["./crates/kvik-core/modules/node/module.ts"],
+      "fs/promises": ["./crates/kvik-fs/modules/node/fs/promises.ts"],
+      "fs": ["./crates/kvik-fs/modules/node/fs.ts"],
+      "net": ["./crates/kvik-net/modules/node/net.ts"],
+      "assert/strict": ["./crates/kvik-node/modules/node/assert/strict.ts"],
+      "assert": ["./crates/kvik-node/modules/node/assert.ts"],
+      "async_hooks": ["./crates/kvik-node/modules/node/async_hooks.ts"],
+      "buffer": ["./crates/kvik-node/modules/node/buffer.ts"],
+      "events": ["./crates/kvik-node/modules/node/events.ts"],
+      "os": ["./crates/kvik-node/modules/node/os.ts"],
+      "path/posix": ["./crates/kvik-node/modules/node/path/posix.ts"],
+      "path/win32": ["./crates/kvik-node/modules/node/path/win32.ts"],
+      "path": ["./crates/kvik-node/modules/node/path.ts"],
+      "readline/promises": ["./crates/kvik-node/modules/node/readline/promises.ts"],
+      "readline": ["./crates/kvik-node/modules/node/readline.ts"],
+      "stream/promises": ["./crates/kvik-node/modules/node/stream/promises.ts"],
+      "stream": ["./crates/kvik-node/modules/node/stream.ts"],
+      "string_decoder": ["./crates/kvik-node/modules/node/string_decoder.ts"],
+      "timers/promises": ["./crates/kvik-node/modules/node/timers/promises.ts"],
+      "timers": ["./crates/kvik-node/modules/node/timers.ts"],
+      "url": ["./crates/kvik-node/modules/node/url.ts"],
+      "util/types": ["./crates/kvik-node/modules/node/util/types.ts"],
+      "util": ["./crates/kvik-node/modules/node/util.ts"],
+      "child_process": ["./crates/kvik-process/modules/node/child_process.ts"],
+      "process": ["./crates/kvik-process/modules/node/process.ts"],
+      "tty": ["./crates/kvik-process/modules/node/tty.ts"]
+    }
   }
 }

@@ -5,6 +5,20 @@
  */
 import { dictionary, stateOf, webClass } from "kvik:internal/web/webidl";
 
+export type ReadableStreamReadResult<T> = { done: false; value: T } | { done: true; value?: undefined };
+export type ReadableStreamAsyncIterator<T> = AsyncGenerator<T, undefined, undefined>;
+
+export interface UnderlyingDefaultSource<R = unknown> {
+  start?: (controller: ReadableStreamDefaultController<R>) => unknown;
+  pull?: (controller: ReadableStreamDefaultController<R>) => unknown;
+  cancel?: (reason: unknown) => unknown;
+  type?: undefined;
+}
+
+export interface QueuingStrategy {
+  highWaterMark?: number;
+}
+
 interface StreamState {
   state: "readable" | "closed" | "errored";
   storedError: unknown;
@@ -42,6 +56,7 @@ const controllerState = (value: unknown): ControllerState =>
   stateOf(controllers, value, "a ReadableStreamDefaultController");
 
 export class ReadableStream<R = unknown> {
+  constructor(underlyingSource?: UnderlyingDefaultSource<R>, strategy?: QueuingStrategy);
   constructor(underlyingSource?: unknown, strategy?: unknown) {
     const fields = dictionary(strategy, "the strategy");
     const highWaterMark = fields.highWaterMark === undefined ? 1 : +(fields.highWaterMark as number);
@@ -127,7 +142,7 @@ async function* chunksOf<R>(reader: ReadableStreamDefaultReader<R>): ReadableStr
 
 export class ReadableStreamDefaultController<R = unknown> {
   /** Only `ReadableStream` makes a controller, without this constructor. */
-  constructor() {
+  private constructor() {
     throw new TypeError("ReadableStreamDefaultController has no public constructor");
   }
 

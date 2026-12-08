@@ -9,6 +9,7 @@ import { spawn } from "node:child_process";
 import { type Dirent, lstatSync, readdirSync, statSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { isAbsolute, join, relative, resolve } from "node:path";
+import type { Readable } from "node:stream";
 
 /** The settings of a run, from the command line. */
 interface Settings {
@@ -247,8 +248,8 @@ function runFile(file: string, settings: Settings, emit: (event: TestEvent) => v
     }
     emit(event);
   });
-  const stdout = child.stdout as NodeJS.ReadableStream & { setEncoding: (encoding: string) => void };
-  const stderr = child.stderr as NodeJS.ReadableStream & { setEncoding: (encoding: string) => void };
+  const stdout = child.stdout as Readable;
+  const stderr = child.stderr as Readable;
   stdout.setEncoding("utf8");
   stdout.on("data", (text: string) => reader.read(text));
   stderr.setEncoding("utf8");

@@ -9,9 +9,60 @@ import { validateInteger } from "kvik:internal/node/validators";
 import * as native from "kvik:internal/process/native";
 import { stdinReader } from "kvik:internal/process/stdin";
 import { EventEmitter } from "node:events";
-import type { NodeProcess } from "node:process";
 import type { Readable, Writable } from "node:stream";
 import type * as Tty from "node:tty";
+
+export interface OutputStream extends Writable {
+  readonly fd: 1 | 2;
+  readonly isTTY?: true;
+  readonly columns?: number;
+  readonly rows?: number;
+}
+
+export interface InputStream extends Readable {
+  readonly fd: 0;
+  readonly isTTY?: true;
+}
+
+export interface NodeProcess extends EventEmitter {
+  title: string;
+  readonly version: string;
+  readonly versions: { readonly node: string; readonly kvik: string };
+  readonly release: { readonly name: "node" };
+  readonly platform: string;
+  readonly arch: string;
+  readonly pid: number;
+  readonly ppid: number;
+  readonly execPath: string;
+  readonly argv0: string;
+  argv: string[];
+  readonly execArgv: string[];
+  env: Record<string, string | undefined>;
+  readonly stdin: InputStream;
+  readonly stdout: OutputStream;
+  readonly stderr: OutputStream;
+  exitCode: number | string | null | undefined;
+  cwd: () => string;
+  chdir: (directory: string) => void;
+  exit: (code?: number | string | null) => never;
+  nextTick: (callback: (...args: unknown[]) => void, ...args: unknown[]) => void;
+  hrtime: {
+    (time?: [number, number]): [number, number];
+    bigint: () => bigint;
+  };
+  uptime: () => number;
+  memoryUsage: {
+    (): { rss: number; heapTotal: number; heapUsed: number; external: number; arrayBuffers: number };
+    rss: () => number;
+  };
+  umask: (mask?: number | string) => number;
+  kill: (pid: number, signal?: string | number) => true;
+  getuid: () => number;
+  geteuid: () => number;
+  getgid: () => number;
+  getegid: () => number;
+  emitWarning: (warning: string | Error, ...args: unknown[]) => void;
+}
 
 /** The version of Node that kvik follows. */
 const NODE_VERSION = "26.10.0";

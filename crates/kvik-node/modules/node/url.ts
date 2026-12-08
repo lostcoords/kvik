@@ -1,4 +1,4 @@
-/** The code of `node:url`: the conversion of a file path and a `file:` URL. Its declaration is `types/url.d.ts`. */
+/** The code of `node:url`: the conversion of a file path and a `file:` URL. */
 
 import { coded, invalidArgType } from "kvik:internal/node/errors";
 import { platform } from "kvik:internal/node/native";

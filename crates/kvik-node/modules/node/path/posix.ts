@@ -1,12 +1,44 @@
 /**
- * The code of `node:path/posix`, which `node:path` re-exports, linked with `win32`. Its declaration is
- * `types/path.d.ts`.
+ * The code of `node:path/posix`, which `node:path` re-exports, linked with `win32`.
  */
 
 import { cwd } from "kvik:internal/node/native";
 import * as windows from "kvik:internal/node/path_win32";
 import { validateObject, validateString } from "kvik:internal/node/validators";
-import type { FormatInputPathObject, ParsedPath, PlatformPath } from "node:path/posix";
+
+export interface ParsedPath {
+  root: string;
+  dir: string;
+  base: string;
+  ext: string;
+  name: string;
+}
+
+export interface FormatInputPathObject {
+  root?: string;
+  dir?: string;
+  base?: string;
+  ext?: string;
+  name?: string;
+}
+
+export interface PlatformPath {
+  resolve: (...paths: string[]) => string;
+  normalize: (path: string) => string;
+  isAbsolute: (path: string) => boolean;
+  join: (...paths: string[]) => string;
+  relative: (from: string, to: string) => string;
+  toNamespacedPath: (path: string) => string;
+  dirname: (path: string) => string;
+  basename: (path: string, suffix?: string) => string;
+  extname: (path: string) => string;
+  format: (pathObject: FormatInputPathObject) => string;
+  parse: (path: string) => ParsedPath;
+  readonly sep: "/" | "\\";
+  readonly delimiter: ":" | ";";
+  readonly posix: PlatformPath;
+  readonly win32: PlatformPath;
+}
 
 const SLASH = 0x2f;
 

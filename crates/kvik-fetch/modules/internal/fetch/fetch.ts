@@ -12,6 +12,27 @@ import { isDisturbed, isReadableStream, ReadableStream, readAll } from "kvik:int
 import { invalidUrl, queryOf, URL } from "kvik:internal/web/url";
 import { byteString, bytesOf, dictionary, illegalInvocation, usvString, webClass } from "kvik:internal/web/webidl";
 
+export type RequestRedirect = "follow" | "error" | "manual";
+export type ResponseType = "default" | "basic" | "cors" | "error" | "opaque" | "opaqueredirect";
+export type HeadersInit = Headers | Iterable<readonly [string, string]> | Record<string, string>;
+export type BodyInit = string | ArrayBufferLike | ArrayBufferView | URLSearchParams | ReadableStream<Uint8Array>;
+export type RequestInfo = Request | URL | string;
+export interface RequestInit {
+  method?: string;
+  headers?: HeadersInit;
+  body?: BodyInit | null;
+  redirect?: RequestRedirect;
+  signal?: AbortSignal | null;
+  duplex?: "half";
+}
+export type Body = Pick<Response, "body" | "bodyUsed" | "arrayBuffer" | "bytes" | "json" | "text">;
+
+export interface ResponseInit {
+  status?: number;
+  statusText?: string;
+  headers?: HeadersInit;
+}
+
 interface BodyState {
   /** The stream of the body, or `null` for no body. */
   readonly stream: ReadableStream<Uint8Array> | null;

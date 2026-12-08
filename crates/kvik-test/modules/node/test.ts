@@ -1,7 +1,7 @@
 /**
  * The code of `node:test`: `test` and `it`, `describe` and `suite`, their forms `skip`, `todo`, and `only`, and the
  * hooks, as `lib/test.js` of Node 26 exports them. The default export is `test`, with the others as its properties.
- * There is no `mock`, `snapshot`, or `run` yet. Its declaration is `types/test.d.ts`.
+ * There is no `mock`, `snapshot`, or `run` yet.
  */
 
 import { hook, register, Suite, Test, type TestFn, type TestOptions } from "kvik:internal/test/harness";

@@ -1,4 +1,4 @@
-/** The code of `node:path/win32`: `path.win32`. Its declaration is `types/path.d.ts`. */
+/** The code of `node:path/win32`: `path.win32`. */
 
 import { win32 } from "node:path/posix";
 

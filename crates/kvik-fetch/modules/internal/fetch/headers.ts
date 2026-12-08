@@ -153,10 +153,10 @@ export class Headers {
   }
 
   declare forEach: (callback: (value: string, name: string, parent: Headers) => void, thisArg?: unknown) => void;
-  declare entries: () => HeadersIterator<[string, string]>;
-  declare keys: () => HeadersIterator<string>;
-  declare values: () => HeadersIterator<string>;
-  declare [Symbol.iterator]: () => HeadersIterator<[string, string]>;
+  declare entries: () => IterableIterator<[string, string]>;
+  declare keys: () => IterableIterator<string>;
+  declare values: () => IterableIterator<string>;
+  declare [Symbol.iterator]: () => IterableIterator<[string, string]>;
 }
 
 /** A new `Headers` with the pairs of `list`. An immutable one throws a `TypeError` at each change. */
