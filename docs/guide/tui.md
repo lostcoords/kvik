@@ -13,7 +13,7 @@ Importing it does not open the terminal. `Terminal.open()` does.
 
 Save this as `counter.ts`, or [download the example](/examples/counter.ts):
 
-<<< @/guide/examples/counter.ts
+<<< @/public/examples/counter.ts
 
 Run it in an interactive terminal:
 

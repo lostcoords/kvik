@@ -6,7 +6,7 @@
     "build": "vitepress build",
     "dev": "vitepress dev --host 127.0.0.1 --strictPort",
     "preview": "vitepress preview --host 127.0.0.1 --strictPort",
-    "check": "node check.mjs"
+    "check": "vitepress build && node check.mjs"
   },
   "engines": {
     "node": ">=24"

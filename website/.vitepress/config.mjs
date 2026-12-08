@@ -1,4 +1,3 @@
-import { cpSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitepress";
 
@@ -14,6 +13,7 @@ export default defineConfig({
   cacheDir: `${website}/../target/site-cache`,
   vite: {
     resolve: {
+      // Markdown lives outside website/, so resolve Vue from the site dependencies.
       alias: { vue: `${website}/node_modules/vue` },
     },
   },
@@ -24,7 +24,7 @@ export default defineConfig({
   cleanUrls: true,
   sitemap: { hostname: site },
   head: [
-    ["meta", { name: "theme-color", content: "#101210" }],
+    ["meta", { name: "theme-color", content: "#10131a" }],
     ["link", { rel: "icon", type: "image/svg+xml", href: "/favicon.svg" }],
   ],
   transformHead({ pageData, title, description }) {
@@ -40,10 +40,6 @@ export default defineConfig({
       ["meta", { property: "og:description", content: description }],
       ["meta", { name: "twitter:card", content: "summary" }],
     ];
-  },
-  buildEnd({ outDir }) {
-    cpSync(`${website}/../docs/guide/examples`, `${outDir}/examples`, { recursive: true });
-    writeFileSync(`${outDir}/robots.txt`, `User-agent: *\nSitemap: ${site}/sitemap.xml\n`);
   },
   themeConfig: {
     siteTitle: "kvik",

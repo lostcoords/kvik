@@ -19,9 +19,9 @@ hero:
 
 ## Built for the work around your code.
 
-Read files, call APIs, run processes, and build interactive terminal interfaces. kvik brings familiar Node APIs and a built-in TUI library together in one runtime, powered by QuickJS-NG and Rust.
+Read files, call APIs, run processes, and build interactive terminal interfaces. kvik brings familiar Node APIs and a built-in TUI library together in one runtime.
 
-<<< @/guide/examples/files.ts
+<<< @/public/examples/files.ts
 
 ```sh
 kvik run files.ts .
@@ -41,9 +41,9 @@ For scripts and command-line tools, startup time and memory are part of the work
 
 <div>
 
-### TypeScript, directly.
+### JavaScript & TypeScript.
 
-Run `.ts` files without a separate build step. kvik strips types and runs your code. Use `tsc` when you need type checking.
+Run JavaScript and TypeScript directly, with support for [ES2026 features](/docs/runtime#javascript-support).
 
 [Run your first script →](/docs/get-started)
 

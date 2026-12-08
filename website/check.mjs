@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -10,14 +9,7 @@ const root = resolve(website, "..");
 const output = join(root, "target/site");
 const site = "https://kvik.lostcoords.com";
 
-execFileSync("mise", ["exec", "--", "biome", "check", "website", "docs/guide/examples"], {
-  cwd: root,
-  stdio: "inherit",
-});
-execFileSync("mise", ["exec", "--", "tsc", "-p", "docs/tsconfig.json"], { cwd: root, stdio: "inherit" });
-execFileSync(join(website, "node_modules/.bin/vitepress"), ["build"], { cwd: website, stdio: "inherit" });
-
-/** Return all files below a directory. */
+/** @param {string} directory @returns {string[]} All files below the directory. */
 function files(directory) {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
     const path = join(directory, entry.name);
@@ -25,7 +17,7 @@ function files(directory) {
   });
 }
 
-/** Resolve a URL path as GitHub Pages does, including clean URLs. */
+/** @param {string} path @returns {string | undefined} The file served by GitHub Pages, including clean URLs. */
 function served(path) {
   const clean = decodeURIComponent(path).replace(/^\//, "");
   return [clean, `${clean}.html`, join(clean, "index.html")]
@@ -62,10 +54,10 @@ for (const file of pages) {
   }
 }
 
-for (const name of readdirSync(join(root, "docs/guide/examples"))) {
+for (const name of readdirSync(join(root, "docs/public/examples"))) {
   assert.deepEqual(
     readFileSync(join(output, "examples", name)),
-    readFileSync(join(root, "docs/guide/examples", name)),
+    readFileSync(join(root, "docs/public/examples", name)),
     `${name}: downloadable example matches the source`,
   );
 }
@@ -83,34 +75,59 @@ for (const path of ["cli", "tui", "benchmarks"]) {
 assert.match(readFileSync(join(output, "404.html"), "utf8"), /name="robots" content="noindex"/);
 assert.ok(readFileSync(join(output, "robots.txt"), "utf8").includes(`${site}/sitemap.xml`));
 
-const recorded = readFileSync(join(website, "benchmarks.txt"), "utf8")
-  .split("\n")
-  .filter((line) => line.startsWith("| ") && !line.startsWith("| ---"));
-for (const [index, result] of benchmark.cases.entries()) {
-  const cells = recorded[index + 1]
-    .split("|")
-    .slice(2, -1)
-    .map((cell) => cell.trim());
+const recorded = new Map(
+  readFileSync(join(website, "benchmarks.txt"), "utf8")
+    .split("\n")
+    .filter((line) => line.startsWith("| "))
+    .map((line) => {
+      const cells = line
+        .split("|")
+        .slice(1, -1)
+        .map((cell) => cell.trim());
+      return [cells[0], cells.slice(1)];
+    }),
+);
+assert.deepEqual(
+  recorded.get("Case"),
+  runtimes.map((runtime) => (runtime === "Node.js" ? "Node" : runtime)),
+);
+for (const result of benchmark.cases) {
   assert.equal(result.values.length, runtimes.length, `${result.name}: one result per runtime`);
   assert.deepEqual(
     result.values.map((values) => values.map((value) => value.toFixed(1)).join(" / ")),
-    cells,
+    recorded.get(result.name),
+    `${result.name}: published data matches the recorded workload`,
   );
 }
-for (const [index, result] of benchmark.sizes.entries()) {
-  const cells = recorded[benchmark.cases.length + 2 + index]
-    .split("|")
-    .slice(2, -1)
-    .map((cell) => cell.trim());
+for (const result of benchmark.sizes) {
   assert.deepEqual(
     result.values.map((value) => (value === null ? "-" : value.toFixed(1))),
-    cells,
+    recorded.get(result.name),
+    `${result.name}: published sizes match the recorded binaries`,
   );
 }
 
 const home = readFileSync(join(output, "index.html"), "utf8");
 assert.equal((home.match(/class="benchmark-chart"/g) ?? []).length, 3, "charts render without client JavaScript");
-assert.ok(home.includes("Runtime binary size"), "size chart renders on the homepage");
+const results = [
+  ...benchmark.cases.map((result) => ({
+    title: result.title,
+    values: result.values.map((value) => value[0]),
+    unit: "ms",
+  })),
+  ...benchmark.sizes.map((result) => ({ ...result, unit: "MiB" })),
+];
+for (const [, figure] of home.matchAll(/<figure class="benchmark-chart">([\s\S]*?)<\/figure>/g)) {
+  const title = figure.match(/<strong>([^<]+)<\/strong>/)[1];
+  const result = results.find((result) => result.title === title);
+  assert.ok(result, `${title}: chart describes a recorded workload`);
+  const values = [...figure.matchAll(/class="benchmark-value">([^<]+)</g)].map((match) => match[1]);
+  assert.deepEqual(
+    values,
+    result.values.map((value) => `${value.toFixed(1)} ${result.unit}`),
+    `${title}: chart values match its title`,
+  );
+}
 console.log(
   `Site check passed: ${pages.length} pages, ${links} internal links and assets, recorded benchmark values, and downloadable examples.`,
 );

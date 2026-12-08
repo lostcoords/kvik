@@ -15,6 +15,8 @@ For scripts and command-line tools, startup time and memory are part of the work
 
 <BenchmarkResults />
 
+System load was not recorded for this run.
+
 The charts and tables use the same recorded dataset. They describe this machine and these workloads, not a performance guarantee for every program.
 
 ## Method

@@ -32,7 +32,7 @@ kvik currently targets 64-bit Unix systems. The published [benchmark results](/d
 
 Save this as `files.ts`, or [download the example](/examples/files.ts):
 
-<<< @/guide/examples/files.ts
+<<< @/public/examples/files.ts
 
 Run it with a folder as its first argument:
 
@@ -42,7 +42,9 @@ kvik run files.ts .
 
 The script prints each entry in the folder. Change `.` to another path to list that folder instead.
 
-kvik strips TypeScript types; it does not type-check your program. Use the TypeScript compiler separately for type checking. JavaScript files run too:
+kvik strips TypeScript types; it does not type-check your program. Use the TypeScript compiler separately for type checking. Only erasable syntax is supported: enums, namespaces, and parameter properties are not. See [TypeScript support](/docs/runtime#modules-and-typescript) for configuration.
+
+JavaScript files run too:
 
 ```sh
 kvik run main.js

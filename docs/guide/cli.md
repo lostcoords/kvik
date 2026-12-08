@@ -63,14 +63,14 @@ kvik --version
 
 ## Run tests
 
-Write tests with `node:test` and `node:assert/strict`. Save this as `files.test.ts`, or [download the example](/examples/files.test.ts):
+Write tests with `node:test` and `node:assert/strict`. Save this as `paths.test.ts`, or [download the example](/examples/paths.test.ts):
 
-<<< @/guide/examples/files.test.ts
+<<< @/public/examples/paths.test.ts
 
 ```sh
 kvik test
-kvik test files.test.ts
-kvik test --test-name-pattern "entry" files.test.ts
+kvik test paths.test.ts
+kvik test --test-name-pattern "relative" paths.test.ts
 ```
 
 `kvik test` discovers test files and runs each file in a separate process, as `node --test` does. A failed test gives a nonzero exit code.

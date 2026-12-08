@@ -90,4 +90,9 @@ run = ["npm ci --ignore-scripts --prefix website", "npm run dev --prefix website
 
 [tasks.site-check]
 description = "Build the site, type-check its examples, and check links, metadata, and benchmarks"
-run = ["npm ci --ignore-scripts --prefix website", "npm run check --prefix website"]
+run = [
+  "npm ci --ignore-scripts --prefix website",
+  "biome ci --error-on-warnings website docs/public/examples",
+  "tsc -p docs/tsconfig.json",
+  "npm run check --prefix website",
+]

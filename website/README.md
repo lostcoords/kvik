@@ -1,6 +1,6 @@
 # kvik website
 
-VitePress builds the public Markdown in `../docs/index.md` and `../docs/guide/`. The older design notes in `../docs/` are not published. Generated pages and caches live in `../target/`.
+VitePress builds the public Markdown in `../docs/index.md` and `../docs/guide/`. Downloadable examples live in `../docs/public/examples/`. The older design notes in `../docs/` are not published. Generated pages and caches live in `../target/`.
 
 ```sh
 mise run site        # http://127.0.0.1:5173

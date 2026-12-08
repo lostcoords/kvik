@@ -1,7 +1,7 @@
 {
   "extends": "../tsconfig.base.json",
   "include": [
-    "guide/examples/**/*.ts",
+    "public/examples/**/*.ts",
     "../crates/*/types/**/*.d.ts"
   ],
   "compilerOptions": {

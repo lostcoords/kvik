@@ -11,6 +11,7 @@ import { benchmark, runtimes } from "../../benchmarks.mjs";
     Median of {{ benchmark.runs }} runs after {{ benchmark.warmups }} warmups.
   </p>
   <p>Each cell: wall time (ms) / CPU time (ms) / peak resident memory (MiB). Lower is better.</p>
+  <p class="benchmark-caption">Scroll the tables horizontally to compare all four runtimes.</p>
   <div class="benchmark-table" tabindex="0" role="region" aria-label="Runtime benchmark results">
     <table>
       <thead>
@@ -18,7 +19,7 @@ import { benchmark, runtimes } from "../../benchmarks.mjs";
       </thead>
       <tbody>
         <tr v-for="result in benchmark.cases" :key="result.name">
-          <th scope="row">{{ result.name }}</th>
+          <th scope="row">{{ result.title }}</th>
           <td v-for="(values, index) in result.values" :key="index">{{ values.map((value) => value.toFixed(1)).join(" / ") }}</td>
         </tr>
       </tbody>
@@ -31,7 +32,7 @@ import { benchmark, runtimes } from "../../benchmarks.mjs";
       </thead>
       <tbody>
         <tr v-for="result in benchmark.sizes" :key="result.name">
-          <th scope="row">{{ result.name }}</th>
+          <th scope="row">{{ result.title }}</th>
           <td v-for="(value, index) in result.values" :key="index">{{ value === null ? "Not measured" : value.toFixed(1) }}</td>
         </tr>
       </tbody>

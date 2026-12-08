@@ -13,7 +13,7 @@
       "website/**/*.json",
       "website/**/*.css",
       "!website/node_modules",
-      "docs/guide/examples/**/*.ts"
+      "docs/public/examples/**/*.ts"
     ]
   },
   "plugins": [
@@ -35,12 +35,8 @@
       "includes": ["compat/**/*.js"],
       "linter": {
         "rules": {
-          "correctness": {
-            "noUnusedFunctionParameters": "off"
-          },
-          "style": {
-            "useNodejsImportProtocol": "off"
-          },
+          "correctness": { "noUnusedFunctionParameters": "off" },
+          "style": { "useNodejsImportProtocol": "off" },
           "suspicious": {
             "noSelfCompare": "off",
             "noSparseArray": "off",
@@ -48,10 +44,7 @@
             "noThenProperty": "off",
             "useIterableCallbackReturn": "off"
           },
-          "nursery": {
-            "noFloatingPromises": "off",
-            "noMisusedPromises": "off"
-          }
+          "nursery": { "noFloatingPromises": "off", "noMisusedPromises": "off" }
         }
       }
     }
