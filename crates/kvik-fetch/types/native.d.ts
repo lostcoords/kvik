@@ -14,7 +14,10 @@ declare module "kvik:internal/fetch/native" {
     body: Uint8Array,
   ): HttpBody;
 
-  /** Read the response head as status, status text, and flat header name/value strings. */
+  /**
+   * Read the response head as status, status text, and flat header name/value strings. A failure rejects with the error
+   * that Node gives as the `cause` of a failed fetch, such as `connect ECONNREFUSED 127.0.0.1:8080`.
+   */
   export function httpHead(body: HttpBody): Promise<[status: number, statusText: string, ...headers: string[]]>;
 
   /** The next chunk of `body`, or `undefined` at the end. It rejects as `httpHead` does. */

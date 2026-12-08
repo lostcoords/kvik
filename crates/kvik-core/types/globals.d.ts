@@ -1,12 +1,12 @@
-/** What the host tells a module of itself, with the field names of Node, Deno, and Bun. A path keeps its links. */
+/** What the host tells a module of itself, with the field names of Node. A path keeps its links. */
 interface ImportMeta {
   /** The `file:` URL of the module, or its built-in name, such as `node:fs`. */
   readonly url: string;
-  /** The absolute path of the module file. A built-in module has none, as a remote module has none in Deno. */
+  /** The absolute path of the module file. A built-in module has none. */
   readonly filename?: string;
-  /** The absolute folder of the module file. A built-in module has none, as a remote module has none in Deno. */
+  /** The absolute folder of the module file. A built-in module has none. */
   readonly dirname?: string;
-  /** `true` in the main module of the program, as in Deno: the file of `kvik run`. */
+  /** `true` in the main module of the program, as in Node: the file of `kvik run`. */
   readonly main: boolean;
   /** The URL of the module that this module imports as `specifier`. A built-in module has none. */
   readonly resolve?: (specifier: string) => string;

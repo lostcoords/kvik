@@ -140,7 +140,7 @@ fn command_of(program: &Program) -> io::Result<std::process::Command> {
 }
 
 /// Start `program`, and give its pipes. The start blocks this thread until the child calls exec, as the spawn of
-/// Node and Deno does. A task waits for the exit of the child.
+/// Node does. A task waits for the exit of the child.
 pub(crate) fn spawn_program(program: &Program) -> io::Result<Spawned> {
     let mut command = Command::from(command_of(program)?);
     let mut child = command.spawn()?;

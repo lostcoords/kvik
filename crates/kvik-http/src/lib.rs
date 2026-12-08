@@ -94,40 +94,75 @@ impl fmt::Debug for Response {
     }
 }
 
-/// The errors that a request can return. An HTTP status is response data, not an error.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+/// The errors that a request can return. An HTTP status is response data, not an error. An error number is the
+/// `raw_os_error` of the I/O error of the system.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Error {
     /// The request holds an invalid header or too many headers. The request never left.
     InvalidRequest,
     /// The URL is invalid, or its scheme is not `http` or `https`.
     BadUrl,
-    /// The host did not resolve.
-    DnsFailed,
-    /// The socket or the TLS handshake never carried a request.
-    ConnectFailed,
-    /// The TLS handshake rejected the certificate of the peer, for example an expired one or one of an unknown issuer.
-    CertificateRejected,
+    /// The host has no address.
+    Dns {
+        /// The host, as the URL names it.
+        host: String,
+    },
+    /// No address took the connection: each address that the client tried, with the error number of its failure.
+    Connect {
+        /// The attempts, in their order.
+        attempts: Vec<(SocketAddr, Option<i32>)>,
+    },
+    /// The TLS handshake rejected the certificate of the peer.
+    Certificate {
+        /// What is wrong with the certificate.
+        problem: CertificateProblem,
+        /// The host, as the URL names it.
+        host: String,
+    },
+    /// The TLS handshake failed for another reason, such as a peer that speaks no TLS. The text is the one of rustls.
+    Handshake(String),
     /// The TLS configuration could not be built, for example because no root certificate loads.
     TlsSetupFailed,
-    /// An open connection broke during the request.
-    ConnectionLost,
+    /// An open connection broke during the request: a read or a write failed with the error number, or the peer
+    /// closed the connection (`None`).
+    ConnectionLost(Option<i32>),
     /// The peer sent a head or a chunk that HTTP/1.1 does not allow.
     MalformedResponse,
 }
 
-/// One sentence for the caller. It names no internal error and no credential.
+/// What is wrong with the certificate of a peer.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CertificateProblem {
+    /// It has expired.
+    Expired,
+    /// It is not valid yet.
+    NotValidYet,
+    /// No trusted root issued it, as a self-signed certificate.
+    UnknownIssuer,
+    /// It does not name the host: the DNS names and the IP addresses that it names instead.
+    NotValidForName(Vec<String>),
+    /// Its issuer revoked it.
+    Revoked,
+    /// Its signature does not verify, or uses an algorithm that the client does not support.
+    BadSignature,
+    /// Another fault, with the text of rustls.
+    Other(String),
+}
+
+/// One sentence for the caller. It names no credential.
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::InvalidRequest => "the request holds an invalid header or too many headers",
-            Self::BadUrl => "the URL is not a valid http or https URL",
-            Self::DnsFailed => "the host did not resolve",
-            Self::ConnectFailed => "the connection failed",
-            Self::CertificateRejected => "the client rejected the TLS certificate of the peer",
-            Self::TlsSetupFailed => "the client could not build its TLS configuration",
-            Self::ConnectionLost => "the connection ended",
-            Self::MalformedResponse => "the peer sent a malformed response",
-        })
+        match self {
+            Self::InvalidRequest => f.write_str("the request holds an invalid header or too many headers"),
+            Self::BadUrl => f.write_str("the URL is not a valid http or https URL"),
+            Self::Dns { host } => write!(f, "the host {host} has no address"),
+            Self::Connect { .. } => f.write_str("the connection failed"),
+            Self::Certificate { problem, .. } => write!(f, "the client rejected the TLS certificate: {problem:?}"),
+            Self::Handshake(text) => write!(f, "the TLS handshake failed: {text}"),
+            Self::TlsSetupFailed => f.write_str("the client could not build its TLS configuration"),
+            Self::ConnectionLost(_) => f.write_str("the connection ended"),
+            Self::MalformedResponse => f.write_str("the peer sent a malformed response"),
+        }
     }
 }
 
@@ -180,7 +215,9 @@ impl Client {
             Ok(head) => head,
             Err(unsent_request) => {
                 let open = self.connect(&target).await?;
-                send(open, unsent_request).await?.map_err(|_| Error::ConnectFailed)?
+                send(open, unsent_request)
+                    .await?
+                    .map_err(|_| Error::ConnectionLost(None))?
             }
         };
         let (parts, incoming) = response.into_parts();
@@ -250,19 +287,33 @@ impl Client {
     /// Open a new connection: TCP, TLS for `https`, and HTTP/1.1.
     async fn connect(&self, target: &Target) -> Result<Open, Error> {
         let tls = if target.tls { Some(self.tls()?) } else { None };
-        let addresses = tokio::net::lookup_host((target.host.as_str(), target.port))
+        let dns = || Error::Dns {
+            host: target.host.clone(),
+        };
+        let addresses = interleave(
+            tokio::net::lookup_host((target.host.as_str(), target.port))
+                .await
+                .map_err(|_| dns())?,
+        );
+        if addresses.is_empty() {
+            return Err(dns());
+        }
+        let tcp = race(addresses, TcpStream::connect)
             .await
-            .map_err(|_| Error::DnsFailed)?;
-        let tcp = race(interleave(addresses), TcpStream::connect)
-            .await
-            .ok_or(Error::ConnectFailed)?;
-        tcp.set_nodelay(true).map_err(|_| Error::ConnectFailed)?;
+            .map_err(|failed| Error::Connect {
+                attempts: failed
+                    .into_iter()
+                    .map(|(address, error)| (address, error.raw_os_error()))
+                    .collect(),
+            })?;
+        tcp.set_nodelay(true)
+            .map_err(|error| Error::ConnectionLost(error.raw_os_error()))?;
         let socket: Box<dyn Socket> = if let Some(tls) = tls {
             let name = ServerName::try_from(target.host.clone()).map_err(|_| Error::BadUrl)?;
             let stream = tokio_rustls::TlsConnector::from(tls)
                 .connect(name, tcp)
                 .await
-                .map_err(|error| handshake_error(&error))?;
+                .map_err(|error| handshake_error(&error, &target.host))?;
             Box::new(stream)
         } else {
             Box::new(tcp)
@@ -306,12 +357,45 @@ fn with_verifier(
     (!roots.is_empty()).then(|| builder.with_root_certificates(roots))
 }
 
-/// The error of a failed TLS handshake. The connector wraps the rustls error in the I/O error.
-fn handshake_error(error: &io::Error) -> Error {
-    match error.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
-        Some(rustls::Error::InvalidCertificate(_)) => Error::CertificateRejected,
-        _ => Error::ConnectFailed,
+/// The error of a failed TLS handshake with `host`. The connector wraps the rustls error in the I/O error.
+fn handshake_error(error: &io::Error, host: &str) -> Error {
+    use rustls::CertificateError as Fault;
+    let problem = match error.get_ref().and_then(|inner| inner.downcast_ref::<rustls::Error>()) {
+        Some(rustls::Error::InvalidCertificate(fault)) => match fault {
+            Fault::Expired | Fault::ExpiredContext { .. } => CertificateProblem::Expired,
+            Fault::NotValidYet | Fault::NotValidYetContext { .. } => CertificateProblem::NotValidYet,
+            Fault::UnknownIssuer => CertificateProblem::UnknownIssuer,
+            Fault::NotValidForName => CertificateProblem::NotValidForName(Vec::new()),
+            Fault::NotValidForNameContext { presented, .. } => {
+                CertificateProblem::NotValidForName(presented.iter().map(|name| plain_name(name)).collect())
+            }
+            Fault::Revoked => CertificateProblem::Revoked,
+            Fault::BadSignature
+            | Fault::UnsupportedSignatureAlgorithmContext { .. }
+            | Fault::UnsupportedSignatureAlgorithmForPublicKeyContext { .. } => CertificateProblem::BadSignature,
+            other => CertificateProblem::Other(other.to_string()),
+        },
+        Some(other) => return Error::Handshake(other.to_string()),
+        None => return Error::ConnectionLost(error.raw_os_error()),
+    };
+    Error::Certificate {
+        problem,
+        host: host.to_owned(),
     }
+}
+
+/// The name of a presented subject name, which rustls writes as `DnsName("example.com")` or `IpAddress(192.0.2.1)`.
+fn plain_name(presented: &str) -> String {
+    presented
+        .strip_prefix("DnsName(\"")
+        .and_then(|rest| rest.strip_suffix("\")"))
+        .or_else(|| {
+            presented
+                .strip_prefix("IpAddress(")
+                .and_then(|rest| rest.strip_suffix(')'))
+        })
+        .unwrap_or(presented)
+        .to_owned()
 }
 
 /// The wait before the next address gets an attempt while the earlier attempts still run (RFC 8305, section 5).
@@ -335,7 +419,8 @@ fn interleave(addresses: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr
     ordered
 }
 
-/// Attempt `addresses` in order, and return the first connection that opens, or `None` when each attempt fails.
+/// Attempt `addresses` in order, and return the first connection that opens, or each address with its error when each
+/// attempt fails.
 ///
 /// The next address starts after [`ATTEMPT_DELAY`] even while earlier attempts still run, so an address that drops
 /// packets costs that delay, not the timeout of the system. When no attempt runs, the next address starts at once. The
@@ -343,21 +428,22 @@ fn interleave(addresses: impl IntoIterator<Item = SocketAddr>) -> Vec<SocketAddr
 async fn race<T, F>(
     addresses: impl IntoIterator<Item = SocketAddr>,
     mut attempt: impl FnMut(SocketAddr) -> F,
-) -> Option<T>
+) -> Result<T, Vec<(SocketAddr, io::Error)>>
 where
     F: Future<Output = io::Result<T>>,
 {
     let mut waiting = addresses.into_iter();
-    let mut running: Vec<Pin<Box<F>>> = Vec::new();
+    let mut running: Vec<(SocketAddr, Pin<Box<F>>)> = Vec::new();
+    let mut failed = Vec::new();
     let mut delay = pin!(tokio::time::sleep(ATTEMPT_DELAY));
     std::future::poll_fn(|cx| {
         loop {
             let mut index = 0;
             while index < running.len() {
-                match running[index].as_mut().poll(cx) {
-                    Poll::Ready(Ok(connection)) => return Poll::Ready(Some(connection)),
-                    Poll::Ready(Err(_)) => {
-                        running.swap_remove(index);
+                match running[index].1.as_mut().poll(cx) {
+                    Poll::Ready(Ok(connection)) => return Poll::Ready(Ok(connection)),
+                    Poll::Ready(Err(error)) => {
+                        failed.push((running.swap_remove(index).0, error));
                     }
                     Poll::Pending => index += 1,
                 }
@@ -368,12 +454,12 @@ where
             }
             let Some(address) = waiting.next() else {
                 return if running.is_empty() {
-                    Poll::Ready(None)
+                    Poll::Ready(Err(std::mem::take(&mut failed)))
                 } else {
                     Poll::Pending
                 };
             };
-            running.push(Box::pin(attempt(address)));
+            running.push((address, Box::pin(attempt(address))));
             delay.as_mut().reset(Instant::now() + ATTEMPT_DELAY);
         }
     })
@@ -510,16 +596,14 @@ impl Drop for Pooled {
     }
 }
 
-/// Name one hyper failure. A truncated message is a lost connection, and a parse failure a malformed response.
+/// Name one hyper failure. A parse failure is a malformed response, a failed read or write gives its I/O error, and a
+/// message that ends early is a connection that the peer closed.
 fn error_of(error: &hyper::Error) -> Error {
     if error.is_user() {
         return Error::InvalidRequest;
     }
     if error.is_parse() || error.is_parse_status() {
         return Error::MalformedResponse;
-    }
-    if error.is_incomplete_message() {
-        return Error::ConnectionLost;
     }
     let mut source = std::error::Error::source(error);
     while let Some(cause) = source {
@@ -528,18 +612,18 @@ fn error_of(error: &hyper::Error) -> Error {
         }
         source = cause.source();
     }
-    Error::ConnectionLost
+    Error::ConnectionLost(None)
 }
 
 /// Name one read failure. A TLS failure ends the connection, so it is a lost connection. Other invalid bytes are a
 /// malformed response.
 fn io_error(io: &io::Error) -> Error {
     if matches!(io.get_ref(), Some(inner) if inner.is::<rustls::Error>()) {
-        return Error::ConnectionLost;
+        return Error::ConnectionLost(None);
     }
     match io.kind() {
         io::ErrorKind::InvalidData | io::ErrorKind::InvalidInput => Error::MalformedResponse,
-        _ => Error::ConnectionLost,
+        _ => Error::ConnectionLost(io.raw_os_error()),
     }
 }
 

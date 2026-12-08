@@ -10,7 +10,7 @@ import {
   type UrlComponent,
   updateUrl,
 } from "kvik:internal/web/native";
-import { pairIterable, pairsOf, stateOf, usvString, webClass } from "kvik:internal/web/webidl";
+import { pairIterable, pairsOf, usvString, webClass } from "kvik:internal/web/webidl";
 
 type Pair = [name: string, value: string];
 
@@ -55,8 +55,27 @@ interface QueryState {
 const urls = new WeakMap<URL, UrlState>();
 const queries = new WeakMap<URLSearchParams, QueryState>();
 
-const urlState = (value: unknown): UrlState => stateOf(urls, value, "a URL");
-const queryState = (value: unknown): QueryState => stateOf(queries, value, "a URLSearchParams");
+/** The state of a `URL`, or the `TypeError` of Node for another `this`. */
+function urlState(value: unknown): UrlState {
+  const state = urls.get(value as URL);
+  if (state === undefined) throw new TypeError("Receiver must be an instance of class URL");
+  return state;
+}
+
+/** The state of a `URLSearchParams`, or the `ERR_INVALID_THIS` of Node for another `this`. */
+function queryState(value: unknown): QueryState {
+  const state = queries.get(value as URLSearchParams);
+  if (state === undefined) {
+    throw Object.assign(new TypeError('Value of "this" must be of type URLSearchParams'), { code: "ERR_INVALID_THIS" });
+  }
+  return state;
+}
+
+/** The error of Node for a pair of a query that is not two values. */
+const invalidTuple = (): TypeError =>
+  Object.assign(new TypeError("Each query pair must be an iterable [name, value] tuple"), {
+    code: "ERR_INVALID_TUPLE",
+  });
 
 /** The parts of `url` against `base`, or `undefined` when either one is not valid. */
 function parse(url: string | URL, base?: string | URL): UrlParts | undefined {
@@ -92,16 +111,18 @@ function updateQuery(state: QueryState): void {
   url.parts = partsOf(updateUrl(url.parts.href, "search", serializeQuery(state.list)));
 }
 
+/** The error of a URL that does not parse, as Node gives it: `Invalid URL`, with the code, the input, and the base. */
+export function invalidUrl(input: string, base?: string): TypeError {
+  const error = Object.assign(new TypeError("Invalid URL"), { code: "ERR_INVALID_URL", input });
+  return base === undefined ? error : Object.assign(error, { base });
+}
+
 export class URL {
   constructor(url: string | URL, baseValue?: string | URL) {
     const input = usvString(url);
     const base = baseValue === undefined ? undefined : usvString(baseValue);
     const values = parseUrl(input, base);
-    if (values === undefined) {
-      throw new TypeError(
-        base === undefined ? `'${input}' is not a valid URL` : `'${input}' with the base '${base}' is not a valid URL`,
-      );
-    }
+    if (values === undefined) throw invalidUrl(input, base);
     urls.set(this, { parts: partsOf(values), query: undefined });
   }
 
@@ -124,7 +145,7 @@ export class URL {
     const state = urlState(this);
     const input = usvString(value);
     const values = parseUrl(input, undefined);
-    if (values === undefined) throw new TypeError(`'${input}' is not a valid URL`);
+    if (values === undefined) throw invalidUrl(input);
     state.parts = partsOf(values);
     refreshQuery(state);
   }
@@ -270,7 +291,8 @@ export class URLSearchParams {
 
 /** The pairs of `init`: pairs of an iterable, the properties of an object, or a query string with an optional `?`. */
 function initPairs(init: unknown): Pair[] {
-  if ((typeof init === "object" || typeof init === "function") && init !== null) return pairsOf(init, usvString);
+  if ((typeof init === "object" || typeof init === "function") && init !== null)
+    return pairsOf(init, usvString, invalidTuple);
   const text = usvString(init);
   return parseQuery(text.startsWith("?") ? text.slice(1) : text);
 }

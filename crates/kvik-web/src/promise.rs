@@ -1,5 +1,5 @@
 //! The state of a promise for `inspect`: `promiseState(promise)` gives `{ state, value }`. The read of a rejected
-//! promise leaves it unhandled, as in Deno, so its fault still comes.
+//! promise leaves it unhandled, as in Node, so its fault still comes.
 
 use kvik_core::engine::{Ctx, Function, Object, Promise, PromiseState, Thrown};
 

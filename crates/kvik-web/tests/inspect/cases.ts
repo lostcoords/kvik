@@ -1,5 +1,5 @@
 /**
- * The values of the parity test of `inspect`. `generate.ts` writes what Deno gives for each one to `expected.json`, and
+ * The values of the parity test of `inspect`. `generate.ts` writes what Node gives for each one to `expected.json`, and
  * `tests/inspect.rs` compares kvik with it.
  */
 

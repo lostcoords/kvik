@@ -24,6 +24,11 @@ export function dictionary(value: unknown, name: string): Readonly<Record<string
   return value as Record<string, unknown>;
 }
 
+/** The error of a method that gets a `this` of another class, as Node gives it: `Illegal invocation`. */
+export function illegalInvocation(): TypeError {
+  return Object.assign(new TypeError("Illegal invocation"), { code: "ERR_INVALID_THIS" });
+}
+
 /** Give `type` the class string `name`, as Web IDL does. */
 export function webClass(type: { readonly prototype: object }, name: string): void {
   Object.defineProperty(type.prototype, Symbol.toStringTag, { value: name, configurable: true });
@@ -43,11 +48,16 @@ export function bytesOf(value: unknown, name: string): Uint8Array {
     : new Uint8Array(buffer);
 }
 
-/** Convert `value` as a Web IDL `ByteString`: a symbol or a character above U+00FF throws a `TypeError`. */
-export function byteString(value: unknown, name: string): string {
+/** Convert `value` as a Web IDL `ByteString`: a symbol or a character above U+00FF throws the `TypeError` of Node. */
+export function byteString(value: unknown): string {
   const text = domString(value);
   for (let index = 0; index < text.length; index++) {
-    if (text.charCodeAt(index) > 0xff) throw new TypeError(`${name} has a character above U+00FF`);
+    const code = text.charCodeAt(index);
+    if (code > 0xff) {
+      throw new TypeError(
+        `Cannot convert argument to a ByteString because the character at index ${index} has a value of ${code} which is greater than 255.`,
+      );
+    }
   }
   return text;
 }
@@ -59,14 +69,19 @@ function isIterable(value: unknown): value is Iterable<unknown> {
 
 /**
  * The pairs of `init`, an object that is a Web IDL `sequence<sequence<T>>` or a `record<T, T>`, with `convert` for
- * each name and value. A pair that does not have exactly two values throws a `TypeError`.
+ * each name and value. An item that is no iterable, or a pair that does not have exactly two values, throws the error of
+ * `pairError`: the item, its index, and its number of values when it is iterable.
  */
-export function pairsOf(init: object, convert: (value: unknown) => string): [string, string][] {
+export function pairsOf(
+  init: object,
+  convert: (value: unknown) => string,
+  pairError: (item: unknown, index: number, length?: number) => TypeError,
+): [string, string][] {
   if (isIterable(init)) {
-    return Array.from(init, (item: unknown): [string, string] => {
-      if (!isIterable(item)) throw new TypeError("a pair of the init is not an iterable object");
+    return Array.from(init, (item: unknown, index: number): [string, string] => {
+      if (!isIterable(item)) throw pairError(item, index);
       const values = Array.from(item, (value) => convert(value));
-      if (values.length !== 2) throw new TypeError(`a pair of the init has ${values.length} values, not 2`);
+      if (values.length !== 2) throw pairError(item, index, values.length);
       return values as [string, string];
     });
   }

@@ -285,7 +285,7 @@ pub const GENERAL: &str = "kvik:internal/native";
 pub(crate) const GENERAL_GROUPS: &[NativeGroup] = &[console::add, crate::timers::add_loop, modules::add];
 
 /// A copy of the app data of type `T`, which the host stored with [`crate::Runtime::set_app_data`]. A native reads it
-/// at each call and keeps no copy, as a Deno op reads its `OpState`: the engine drops the app data before it frees its
+/// at each call and keeps no copy: the engine drops the app data before it frees its
 /// objects, and a copy in a function would live until then.
 ///
 /// # Errors

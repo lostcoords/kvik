@@ -312,7 +312,7 @@ impl Program {
     }
 
     /// Write to `output` a copy of the executable `binary` with this program at its end. On macOS the copy gets an
-    /// ad-hoc signature, as `deno compile` gives: the program goes inside `__LINKEDIT`, and `codesign` signs the copy.
+    /// ad-hoc signature: the program goes inside `__LINKEDIT`, and `codesign` signs the copy.
     ///
     /// # Errors
     ///

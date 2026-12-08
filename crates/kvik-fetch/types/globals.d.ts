@@ -53,8 +53,13 @@ type RequestRedirect = "follow" | "error" | "manual";
 
 /** The options of a request. */
 interface RequestInit {
-  /** A string, bytes, or a `URLSearchParams`. A `GET` or a `HEAD` request with a body throws a `TypeError`. */
-  body?: string | ArrayBuffer | SharedArrayBuffer | ArrayBufferView | URLSearchParams | null;
+  /**
+   * A string, bytes, a `URLSearchParams`, or a stream, which needs `duplex: "half"`. `fetch` reads a stream in full
+   * before it sends the request. A `GET` or a `HEAD` request with a body throws a `TypeError`.
+   */
+  body?: BodyInit | null;
+  /** `half`: the request sends its whole body before the response. A stream body needs it. */
+  duplex?: "half";
   /** A `Headers` gives its header list as it is. Another init gives its pairs. */
   headers?: HeadersInit;
   /**
@@ -92,6 +97,8 @@ interface Request extends Body {
   readonly redirect: RequestRedirect;
   /** A signal that aborts when the signal of the init or of the input request aborts. */
   readonly signal: AbortSignal;
+  /** Always `half`: the request sends its whole body before the response. */
+  readonly duplex: "half";
 }
 
 declare var Request: {
@@ -108,8 +115,12 @@ interface ResponseInit {
   statusText?: string;
 }
 
+/** The kind of a response: `basic` for a fetched one, `error` for `Response.error()`, `default` for a new one. */
+type ResponseType = "basic" | "cors" | "default" | "error" | "opaque" | "opaqueredirect";
+
 /** An HTTP response. */
 interface Response extends Body {
+  readonly type: ResponseType;
   /** The URL of the last request of a fetch, or an empty string. */
   readonly url: string;
   /** Whether the fetch followed a redirect. */
@@ -127,29 +138,14 @@ declare var Response: {
   new (body?: BodyInit | null, init?: ResponseInit): Response;
   /** A response with the JSON text of `data`. It adds `application/json` when `init` has no `content-type`. */
   json: (data: unknown, init?: ResponseInit) => Response;
+  /** A network error: status 0, no body, and immutable headers. */
+  error: () => Response;
 };
-
-/** The code of a `FetchFailure`. `redirect` names a refused redirect; each other code names a fault of the network. */
-type FetchFailureCode =
-  | "invalidRequest"
-  | "badUrl"
-  | "dnsFailed"
-  | "connectFailed"
-  | "certificateRejected"
-  | "tlsSetupFailed"
-  | "connectionLost"
-  | "malformedResponse"
-  | "redirect";
-
-/** The `cause` of the `TypeError` of a failed `fetch`: `(error.cause as FetchFailure).code`. */
-interface FetchFailure extends Error {
-  readonly code: FetchFailureCode;
-}
 
 /**
  * Fetch `input` with `init`, as `new Request(input, init)` describes the request. A redirect follows up to 20 times,
  * unless `redirect` is `manual` or `error`. A network failure rejects with a `TypeError("fetch failed")` whose `cause`
- * is a `FetchFailure`. An abort before the response rejects with the reason of the signal. An abort after it errors the
+ * is the error of Node, such as `connect ECONNREFUSED 127.0.0.1:8080` with its `code`, `errno`, and `syscall`. An abort before the response rejects with the reason of the signal. An abort after it errors the
  * body with the reason. The runtime sends `accept-encoding: identity` unless the request sets it, and it decodes no content
  * encoding. `fetch` sets no deadline: use `AbortSignal.timeout`.
  */

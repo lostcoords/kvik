@@ -1,5 +1,5 @@
-//! An extension: the built-in modules and the native module that one crate adds to a runtime, as a Deno extension
-//! does. [`crate::Runtime::install`] adds it.
+//! An extension: the built-in modules and the native module that one crate adds to a runtime.
+//! [`crate::Runtime::install`] adds it.
 
 use crate::loader::BakedModules;
 use crate::runtime::NativeGroup;

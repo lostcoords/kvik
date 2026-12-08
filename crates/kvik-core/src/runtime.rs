@@ -274,7 +274,7 @@ impl Runtime {
     }
 
     /// Import the module `name` as [`Runtime::import`] does, as the main module of the program: its `import.meta.main`
-    /// is `true`, as in Deno. The top level of an ES module runs in a job, as in Node, so its promises run before its
+    /// is `true`, as in Node. The top level of an ES module runs in a job, as in Node, so its promises run before its
     /// ticks; a CommonJS file runs in the call, so its ticks run first. Give one
     /// main module to a runtime. Its failure goes to the [`FaultHook`](crate::error::FaultHook) first, as the
     /// rejection of the main module of Node goes to `uncaughtException`; a failure that the hook handles is no error.

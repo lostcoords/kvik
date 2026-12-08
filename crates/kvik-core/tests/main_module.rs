@@ -1,4 +1,4 @@
-//! The main module of a program: only the module of `Runtime::import_main` has `import.meta.main`, as in Deno.
+//! The main module of a program: only the module of `Runtime::import_main` has `import.meta.main`, as in Node.
 #![cfg(feature = "testing")]
 
 use kvik_core::error::caught;

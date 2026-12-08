@@ -1,5 +1,6 @@
 //! The errors of the operating system. A module of Node throws a [`SystemError`]: the `Error` of Node with the POSIX
-//! name, the error number, the system call, and the paths.
+//! name, the error number, the system call, and the paths. A socket fails with a [`NetError`], which names the address
+//! as `node:net` does.
 
 use std::io;
 
@@ -81,6 +82,95 @@ impl SystemError {
     pub fn dest(mut self, dest: impl Into<String>) -> Self {
         self.dest = Some(dest.into());
         self
+    }
+}
+
+/// The address of a failure, as the `Error` of Node names it.
+#[derive(Debug)]
+pub enum Address {
+    /// No address, as for a read.
+    None,
+    /// A Unix socket.
+    Path(String),
+    /// An IP address and a port.
+    Ip(String, u16),
+    /// A host name that has no address.
+    Host(String),
+}
+
+/// A failure of a socket: the `Error` of Node, with the message, the order of keys, and the address of Node, such as
+/// `connect ECONNREFUSED 127.0.0.1:1` or `listen EADDRINUSE: address already in use :::80`.
+#[derive(Debug)]
+pub struct NetError {
+    code: &'static str,
+    errno: i32,
+    description: &'static str,
+    syscall: &'static str,
+    address: Address,
+}
+
+impl NetError {
+    /// The error of `error` from the system call `syscall` on `address`.
+    pub fn new(error: &io::Error, syscall: &'static str, address: Address) -> Self {
+        let system = SystemError::new(error, syscall);
+        Self {
+            code: system.code,
+            errno: system.errno,
+            description: system.description,
+            syscall,
+            address,
+        }
+    }
+}
+
+impl<'js> IntoJs<'js> for NetError {
+    fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, Thrown> {
+        let shown = match &self.address {
+            Address::None => String::new(),
+            Address::Path(path) | Address::Host(path) => format!(" {path}"),
+            Address::Ip(address, port) => format!(" {address}:{port}"),
+        };
+        let listen = self.syscall == "listen";
+        let message = if listen {
+            format!("listen {}: {}{shown}", self.code, self.description)
+        } else {
+            format!("{} {}{shown}", self.syscall, self.code)
+        };
+        let error = ctx.new_error(&message)?;
+        if listen {
+            error.set("code", self.code)?;
+            error.set("errno", self.errno)?;
+        } else {
+            error.set("errno", self.errno)?;
+            error.set("code", self.code)?;
+        }
+        error.set("syscall", self.syscall)?;
+        match self.address {
+            Address::None => {}
+            Address::Path(path) => {
+                error.set("address", path)?;
+                if listen {
+                    error.set("port", -1)?;
+                }
+            }
+            Address::Ip(address, port) => {
+                error.set("address", address)?;
+                error.set("port", i32::from(port))?;
+            }
+            Address::Host(host) => error.set("hostname", host)?,
+        }
+        Ok(error.into_value())
+    }
+}
+
+/// The failure of a host name that has no address: `ENOTFOUND` of `getaddrinfo`, as libuv names it.
+pub fn not_found(host: String) -> NetError {
+    NetError {
+        code: "ENOTFOUND",
+        errno: -3008,
+        description: "unknown node or service",
+        syscall: "getaddrinfo",
+        address: Address::Host(host),
     }
 }
 

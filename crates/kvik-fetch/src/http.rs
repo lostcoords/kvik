@@ -1,7 +1,8 @@
-//! The HTTP functions of `kvik:internal/fetch/native`, the native module of `fetch`, on the [`kvik_http::Client`] of the consumer. `httpSend` creates
-//! one request and gives an `HttpBody`. `httpHead` reads its head, `httpRead` reads one chunk, and `httpClose` closes it.
-//! A failure rejects with a record `{ code, message }`, and a close rejects the work in flight with `ECANCELED`. Header names and values
-//! cross as JavaScript strings with one character for each byte, as a Web IDL `ByteString` holds them.
+//! The HTTP functions of `kvik:internal/fetch/native`, the native module of `fetch`, on the [`kvik_http::Client`] of
+//! the consumer. `httpSend` creates one request and gives an `HttpBody`. `httpHead` reads its head, `httpRead` reads one
+//! chunk, and `httpClose` closes it. A failure rejects with the error that Node gives as the `cause` of a failed fetch,
+//! and a close rejects the work in flight with `ECANCELED`. Header names and values cross as JavaScript strings with
+//! one character for each byte, as a Web IDL `ByteString` holds them.
 
 use std::cell::RefCell;
 use std::future::Future;
@@ -12,6 +13,8 @@ use std::task::Poll;
 
 use kvik_core::engine::{Array, Class, Ctx, Function, Instance, IntoJs, Object, Uint8Array, Value};
 use kvik_core::native::Operations;
+use kvik_core::os::{Address, NetError, not_found};
+use kvik_http::CertificateProblem;
 use kvik_http::http::{HeaderMap, HeaderName, HeaderValue, Method};
 
 /// The body of a response. When QuickJS frees the object, the body drops. Its connection closes, unless the whole body
@@ -179,31 +182,102 @@ fn latin1(bytes: &[u8]) -> String {
     bytes.iter().copied().map(char::from).collect()
 }
 
-/// A failure of the HTTP client, which rejects with the record `{ code, message }`.
-#[derive(Clone, Copy)]
+/// A failure of the HTTP client. It rejects with the error that Node gives as the `cause` of a failed fetch.
 struct Failure(kvik_http::Error);
 
 impl<'js> IntoJs<'js> for Failure {
     fn into_js(self, ctx: Ctx<'js>) -> Result<Value<'js>, kvik_core::engine::Thrown> {
-        let record = Object::new(ctx)?;
-        record.set("code", code(self.0))?;
-        record.set("message", self.0.to_string())?;
-        Ok(record.into_value())
+        use kvik_http::Error;
+        match self.0 {
+            Error::Dns { host } => not_found(host).into_js(ctx),
+            Error::Connect { attempts } => connect_errors(ctx, attempts),
+            Error::Certificate { problem, host } => certificate_error(ctx, problem, &host),
+            Error::ConnectionLost(Some(errno)) => {
+                NetError::new(&std::io::Error::from_raw_os_error(errno), "read", Address::None).into_js(ctx)
+            }
+            Error::ConnectionLost(None) => coded(ctx, "SocketError", "other side closed", "UND_ERR_SOCKET"),
+            Error::MalformedResponse => {
+                let error = ctx.new_error("Response does not match the HTTP/1.1 protocol")?;
+                error.set("name", "HTTPParserError")?;
+                Ok(error.into_value())
+            }
+            other => Ok(ctx.new_error(&other.to_string())?.into_value()),
+        }
     }
 }
 
-/// Give the stable code of an HTTP failure.
-fn code(error: kvik_http::Error) -> &'static str {
-    match error {
-        kvik_http::Error::InvalidRequest => "invalidRequest",
-        kvik_http::Error::BadUrl => "badUrl",
-        kvik_http::Error::DnsFailed => "dnsFailed",
-        kvik_http::Error::ConnectFailed => "connectFailed",
-        kvik_http::Error::CertificateRejected => "certificateRejected",
-        kvik_http::Error::TlsSetupFailed => "tlsSetupFailed",
-        kvik_http::Error::ConnectionLost => "connectionLost",
-        kvik_http::Error::MalformedResponse => "malformedResponse",
+/// The error of an `Error` with the name `name`, the message, and the code.
+fn coded<'js>(ctx: Ctx<'js>, name: &str, message: &str, code: &str) -> Result<Value<'js>, kvik_core::engine::Thrown> {
+    let error = ctx.new_error(message)?;
+    error.set("name", name)?;
+    error.set("code", code)?;
+    Ok(error.into_value())
+}
+
+/// The errors of each address that refused a connection, as `node:net` gives them. `fetch` makes one error or an
+/// `AggregateError` of them.
+fn connect_errors(
+    ctx: Ctx<'_>,
+    attempts: Vec<(std::net::SocketAddr, Option<i32>)>,
+) -> Result<Value<'_>, kvik_core::engine::Thrown> {
+    let errors = Array::new(ctx)?;
+    for (index, (address, errno)) in attempts.into_iter().enumerate() {
+        let error = errno.map_or_else(
+            || std::io::ErrorKind::TimedOut.into(),
+            std::io::Error::from_raw_os_error,
+        );
+        let error = NetError::new(&error, "connect", Address::Ip(address.ip().to_string(), address.port()));
+        errors.set(u32::try_from(index).unwrap_or(u32::MAX), error)?;
     }
+    errors.into_js(ctx)
+}
+
+/// The error of a rejected certificate, with the code and the message of OpenSSL that Node gives. A fault that Node
+/// names with no code of its own keeps the text of rustls.
+fn certificate_error<'js>(
+    ctx: Ctx<'js>,
+    problem: CertificateProblem,
+    host: &str,
+) -> Result<Value<'js>, kvik_core::engine::Thrown> {
+    let (code, message) = match problem {
+        CertificateProblem::Expired => ("CERT_HAS_EXPIRED", "certificate has expired".to_owned()),
+        CertificateProblem::NotValidYet => ("CERT_NOT_YET_VALID", "certificate is not yet valid".to_owned()),
+        CertificateProblem::UnknownIssuer => (
+            "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+            "unable to verify the first certificate".to_owned(),
+        ),
+        CertificateProblem::NotValidForName(names) => return name_error(ctx, host, &names),
+        CertificateProblem::Revoked => ("CERT_REVOKED", "certificate revoked".to_owned()),
+        CertificateProblem::BadSignature => ("CERT_SIGNATURE_FAILURE", "certificate signature failure".to_owned()),
+        CertificateProblem::Other(text) => return Ok(ctx.new_error(&text)?.into_value()),
+    };
+    let error = ctx.new_error(&message)?;
+    error.set("code", code)?;
+    Ok(error.into_value())
+}
+
+/// The `ERR_TLS_CERT_ALTNAME_INVALID` of a certificate that does not name `host`, with the reason that
+/// `tls.checkServerIdentity` of Node writes from `names`, the names of the certificate.
+fn name_error<'js>(ctx: Ctx<'js>, host: &str, names: &[String]) -> Result<Value<'js>, kvik_core::engine::Thrown> {
+    let (ips, dns): (Vec<&str>, Vec<&str>) = names
+        .iter()
+        .map(String::as_str)
+        .partition(|name| name.parse::<std::net::IpAddr>().is_ok());
+    let reason = if host.parse::<std::net::IpAddr>().is_ok() {
+        format!("IP: {host} is not in the cert's list: {}", ips.join(", "))
+    } else {
+        let alt_names: Vec<String> = dns
+            .iter()
+            .map(|name| format!("DNS:{name}"))
+            .chain(ips.iter().map(|ip| format!("IP Address:{ip}")))
+            .collect();
+        format!("Host: {host}. is not in the cert's altnames: {}", alt_names.join(", "))
+    };
+    let error = ctx.new_error(&format!("Hostname/IP does not match certificate's altnames: {reason}"))?;
+    error.set("code", "ERR_TLS_CERT_ALTNAME_INVALID")?;
+    error.set("reason", reason)?;
+    error.set("host", host)?;
+    Ok(error.into_value())
 }
 
 #[cfg(test)]

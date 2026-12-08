@@ -249,7 +249,7 @@ async fn a_request_that_left_on_a_reused_connection_is_never_sent_again() {
     assert_eq!(run(&client, post(port)).await.bytes, b"ok");
     let out = run(&client, post(port)).await;
 
-    assert_eq!(out.error, Some(Error::ConnectionLost));
+    assert!(matches!(out.error, Some(Error::ConnectionLost(_))), "{:?}", out.error);
     assert!(!peer.await.unwrap(), "the client sent the request again");
 }
 
@@ -323,7 +323,7 @@ async fn malformed_or_truncated_body_fails() {
     let cases: [(&'static [u8], Error); 3] = [
         (
             b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nx",
-            Error::ConnectionLost,
+            Error::ConnectionLost(None),
         ),
         (
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n1\rX",
@@ -331,7 +331,7 @@ async fn malformed_or_truncated_body_fails() {
         ),
         (
             b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n3\r\nx",
-            Error::ConnectionLost,
+            Error::ConnectionLost(None),
         ),
     ];
     for (bytes, cause) in cases {
@@ -439,10 +439,25 @@ async fn send_error(url: &str) -> Option<Error> {
 async fn a_failed_send_names_the_dns_or_the_connect() {
     let nothing_listens = "http://127.0.0.1:1/messages";
     let error = send_error(nothing_listens).await;
-    assert_eq!(error, Some(Error::ConnectFailed));
+    let Some(Error::Connect { attempts }) = error else {
+        panic!("{error:?}");
+    };
+    let [(address, Some(errno))] = attempts[..] else {
+        panic!("{attempts:?}");
+    };
+    assert_eq!(address, SocketAddr::from(([127, 0, 0, 1], 1)));
+    assert_eq!(
+        io::Error::from_raw_os_error(errno).kind(),
+        io::ErrorKind::ConnectionRefused
+    );
     // External: the `.invalid` top-level name never resolves (RFC 2606).
     let error = send_error("http://host.invalid/messages").await;
-    assert_eq!(error, Some(Error::DnsFailed));
+    assert_eq!(
+        error,
+        Some(Error::Dns {
+            host: "host.invalid".to_owned()
+        })
+    );
 
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -451,7 +466,7 @@ async fn a_failed_send_names_the_dns_or_the_connect() {
         _ = stream.write_all(b"HTTP/1.1 400 Bad Request\r\n\r\n").await;
     });
     let error = send_error(&format!("https://127.0.0.1:{port}/messages")).await;
-    assert_eq!(error, Some(Error::ConnectFailed));
+    assert!(matches!(error, Some(Error::Handshake(_))), "{error:?}");
     peer.await.unwrap();
 }
 
@@ -505,7 +520,8 @@ async fn race_two(fate: impl Fn(SocketAddr) -> Fate) -> (Option<SocketAddr>, Dur
     });
     let winner = tokio::time::timeout(Duration::from_secs(60), racing)
         .await
-        .expect("the race ends");
+        .expect("the race ends")
+        .ok();
     (winner, start.elapsed())
 }
 
@@ -574,8 +590,30 @@ async fn the_winner_of_a_race_closes_the_attempts_that_lost() {
         }
     })
     .await;
-    assert_eq!(winner, Some(ipv4(1)));
+    assert_eq!(winner.ok(), Some(ipv4(1)));
     assert_eq!(dropped.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+async fn a_race_that_no_address_wins_gives_each_address_with_its_error() {
+    let failed = race([ipv6(1), ipv4(1)], |address| async move {
+        let kind = if address.is_ipv6() {
+            io::ErrorKind::NetworkUnreachable
+        } else {
+            io::ErrorKind::ConnectionRefused
+        };
+        Err::<(), _>(io::Error::from(kind))
+    })
+    .await
+    .unwrap_err();
+    let seen: Vec<_> = failed.iter().map(|(address, error)| (*address, error.kind())).collect();
+    assert_eq!(
+        seen,
+        [
+            (ipv6(1), io::ErrorKind::NetworkUnreachable),
+            (ipv4(1), io::ErrorKind::ConnectionRefused)
+        ]
+    );
 }
 
 #[tokio::test]
@@ -716,7 +754,13 @@ async fn ssl_cert_file_decides_whether_a_handshake_succeeds() {
         assert_eq!(out.status, Some(StatusCode::OK));
         assert_eq!(out.bytes, b"ok");
     } else {
-        assert_eq!(out.error, Some(Error::CertificateRejected));
+        assert_eq!(
+            out.error,
+            Some(Error::Certificate {
+                problem: CertificateProblem::UnknownIssuer,
+                host: "127.0.0.1".to_owned()
+            })
+        );
     }
     server.await.unwrap();
 }
@@ -748,10 +792,22 @@ fn url_parses_or_fails_as_bad_url() {
 }
 
 #[test]
+fn a_presented_name_of_rustls_becomes_the_plain_name() {
+    assert_eq!(plain_name("DnsName(\"example.com\")"), "example.com");
+    assert_eq!(plain_name("IpAddress(192.0.2.1)"), "192.0.2.1");
+    assert_eq!(plain_name("DirectoryName"), "DirectoryName");
+}
+
+#[test]
 fn io_errors_map_to_errors() {
     let tls = io::Error::new(io::ErrorKind::InvalidData, rustls::Error::DecryptError);
-    assert_eq!(io_error(&tls), Error::ConnectionLost);
+    assert_eq!(io_error(&tls), Error::ConnectionLost(None));
     let chunk = io::Error::new(io::ErrorKind::InvalidData, "invalid chunk size");
     assert_eq!(io_error(&chunk), Error::MalformedResponse);
-    assert_eq!(io_error(&io::ErrorKind::ConnectionReset.into()), Error::ConnectionLost);
+    let numbered = io::Error::from_raw_os_error(4242);
+    assert_eq!(
+        io_error(&numbered),
+        Error::ConnectionLost(Some(4242)),
+        "the error number is carried"
+    );
 }

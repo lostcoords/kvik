@@ -1,5 +1,5 @@
 //! `kvik run` and `kvik test`, through the built binary: the output, the arguments, the exit codes, and the end of a
-//! program, as Deno gives them.
+//! program, as Node gives them.
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 use std::process::{Command, Output};

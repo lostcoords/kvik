@@ -1,5 +1,5 @@
 //! `kvik compile` through the built binary: the executable runs its program from memory with each of its arguments,
-//! after its sources are gone, as `deno compile` gives it.
+//! after its sources are gone.
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 use std::path::{Path, PathBuf};

@@ -1,5 +1,5 @@
 /** The web class `Headers` of the Fetch Standard. `kvik:internal/web` installs it as a global. */
-import { byteString, pairIterable, pairsOf, webClass } from "kvik:internal/web/webidl";
+import { byteString, illegalInvocation, pairIterable, pairsOf, webClass } from "kvik:internal/web/webidl";
 
 /** A header list: the names keep the case of their first use, and a name can repeat. */
 type HeaderList = [name: string, value: string][];
@@ -14,7 +14,7 @@ const states = new WeakMap<Headers, HeadersState>();
 
 function headersState(value: unknown): HeadersState {
   const state = states.get(value as Headers);
-  if (state === undefined) throw new TypeError("the value is not a Headers");
+  if (state === undefined) throw illegalInvocation();
   return state;
 }
 
@@ -26,10 +26,10 @@ export function isToken(text: string): boolean {
   return TOKEN.test(text);
 }
 
-/** The header name of `value`. A name that is not an HTTP token throws a `TypeError`. */
-function headerNameOf(value: unknown): string {
-  const name = byteString(value, "the header name");
-  if (!isToken(name)) throw new TypeError(`'${name}' is not a valid header name`);
+/** The header name of `value` for the method `method`. A name that is not an HTTP token throws a `TypeError`. */
+function headerNameOf(value: unknown, method: string): string {
+  const name = byteString(value);
+  if (!isToken(name)) throw new TypeError(`Headers.${method}: "${name}" is an invalid header name.`);
   return name;
 }
 
@@ -37,9 +37,9 @@ function headerNameOf(value: unknown): string {
  * The header value of `value` without its leading and trailing tabs, spaces, and line breaks. A value with a NUL or a
  * line break inside throws a `TypeError`.
  */
-function headerValueOf(value: unknown): string {
-  const text = byteString(value, "the header value").replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
-  if (/[\0\n\r]/.test(text)) throw new TypeError("a header value has a NUL or a line break");
+function headerValueOf(value: unknown, method: string): string {
+  const text = byteString(value).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
+  if (/[\0\n\r]/.test(text)) throw new TypeError(`Headers.${method}: "${text}" is an invalid header value.`);
   return text;
 }
 
@@ -50,7 +50,7 @@ function appendHeader(list: HeaderList, name: string, value: string): void {
 }
 
 function checkMutable(state: HeadersState): void {
-  if (state.immutable) throw new TypeError("the headers are immutable");
+  if (state.immutable) throw new TypeError("immutable");
 }
 
 /** The values of `name` in `list`, joined with `, `, or `null` when `list` has no such name. */
@@ -73,6 +73,15 @@ function sortAndCombine(list: HeaderList): [string, string][] {
   );
 }
 
+/** The error of Node for an item of the init of `Headers` that is no pair. */
+function headersPairError(item: unknown, index: number, length?: number): TypeError {
+  return new TypeError(
+    length === undefined
+      ? `Headers constructor: init[${index}] (${String(item)}) is not iterable.`
+      : `Headers constructor: expected name/value pair to be length 2, found ${length}.`,
+  );
+}
+
 export class Headers {
   /** A `Headers`, a record, or pairs of a name and a value. */
   constructor(init?: unknown) {
@@ -80,18 +89,20 @@ export class Headers {
     states.set(this, state);
     if (init === undefined) return;
     if ((typeof init !== "object" && typeof init !== "function") || init === null) {
-      throw new TypeError("the headers init is not an object");
+      throw new TypeError(
+        "Headers constructor: Argument 1 could not be converted to one of: sequence<sequence<ByteString>>, record<ByteString, ByteString>.",
+      );
     }
-    for (const [name, value] of pairsOf(init, (value) => `${value as string}`)) {
-      appendHeader(state.list, headerNameOf(name), headerValueOf(value));
+    for (const [name, value] of pairsOf(init, (value) => `${value as string}`, headersPairError)) {
+      appendHeader(state.list, headerNameOf(name, "append"), headerValueOf(value, "append"));
     }
   }
 
   /** Add a value of `name`. */
   append(nameValue: string, inputValue: string): void {
     const state = headersState(this);
-    const name = headerNameOf(nameValue);
-    const value = headerValueOf(inputValue);
+    const name = headerNameOf(nameValue, "append");
+    const value = headerValueOf(inputValue, "append");
     checkMutable(state);
     appendHeader(state.list, name, value);
   }
@@ -99,7 +110,7 @@ export class Headers {
   /** Remove each value of `name`. */
   delete(name: string): void {
     const state = headersState(this);
-    const lower = headerNameOf(name).toLowerCase();
+    const lower = headerNameOf(name, "delete").toLowerCase();
     checkMutable(state);
     state.list = state.list.filter((pair) => pair[0].toLowerCase() !== lower);
   }
@@ -107,7 +118,7 @@ export class Headers {
   /** The values of `name` joined with `, `, or `null`. */
   get(name: string): string | null {
     const state = headersState(this);
-    return combined(state.list, headerNameOf(name));
+    return combined(state.list, headerNameOf(name, "get"));
   }
 
   /** The values of each `set-cookie` header, in order. */
@@ -120,15 +131,15 @@ export class Headers {
   /** Whether a header has `name`. */
   has(name: string): boolean {
     const state = headersState(this);
-    const lower = headerNameOf(name).toLowerCase();
+    const lower = headerNameOf(name, "has").toLowerCase();
     return state.list.some((pair) => pair[0].toLowerCase() === lower);
   }
 
   /** Give `name` the one value `value`: replace the first value, and remove the others. */
   set(nameValue: string, inputValue: string): void {
     const state = headersState(this);
-    const name = headerNameOf(nameValue);
-    const value = headerValueOf(inputValue);
+    const name = headerNameOf(nameValue, "set");
+    const value = headerValueOf(inputValue, "set");
     checkMutable(state);
     const lower = name.toLowerCase();
     const first = state.list.findIndex((pair) => pair[0].toLowerCase() === lower);
