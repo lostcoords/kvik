@@ -235,7 +235,7 @@ code and the output.
 | Script | median ms | range ms |
 | --- | --- | --- |
 | `console.log("hello")` | 4.3 | 4.0–4.6 |
-| imports `kvik:tui` and `kvik:fs` | 5.6 | 5.0–6.9 |
+| imports `kvik:tui` and `node:fs` | 5.6 | 5.0–6.9 |
 
 ## The hot paths of the engine
 

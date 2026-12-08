@@ -1,9 +1,8 @@
 # kvik compile
 
-`kvik compile [--output <path>] [--include <path>]... <file>` writes one executable that runs the program, as
-`deno compile` does. The executable runs from memory, so it still works after it moves and its sources are gone, and it
-gives each of its arguments to the program. Its default name is the one Deno infers: `main.ts` in folder `app` gives
-`app`.
+`kvik compile [--output <path>] [--include <path>]... <file>` writes one executable that runs the program. The
+executable runs from memory, so it still works after it moves and its sources are gone, and it gives each of its
+arguments to the program. Its default output name follows the entry file: `main.ts` in folder `app` gives `app`.
 
 ## Sub-features
 

@@ -9,37 +9,40 @@ The project is pre-release. Its API changes without a deprecation path.
 
 ## Crates
 
-Each part has its own crate, so a change, a review, and a rebuild stay in one place. The crates follow the model of
-Deno: a core, and a crate for each group of modules.
+The workspace has a core and one module crate for each group of runtime modules. Utility crates hold the engine, the
+build step, the HTTP client, and the terminal implementation.
 
 | Crate | What it holds |
 | --- | --- |
-| `kvik-cli` | The binary `kvik`: `kvik run main.ts` runs a program, and `kvik test` runs test files. See `docs/cli.md`. |
-| `kvik-test` | The test runner, as `deno test`, and the modules `kvik:test` (as `Deno.test`) and `kvik:assert` (as `@std/assert`). |
-| `kvik` | The umbrella: it re-exports the crates below with Cargo features, and `kvik::install` adds their modules. |
-| `kvik-core` | The runtime: the engine, the event loop, the loader, the timers, and the registration of modules. |
-| `kvik-web` | The web globals: `console`, `performance`, events, `AbortController`, streams, `TextEncoder`, `URL`. |
-| `kvik-fetch` | `fetch`, `Headers`, `Request`, and `Response`, on a `kvik-http` client that the host gives. |
-| `kvik-node` | The modules of Node that need no system call: `node:buffer`, `node:path`, `node:url`, and the global `Buffer`. |
-| `kvik-fs` | The modules `node:fs` and `node:fs/promises`. |
-| `kvik-net` | The module `node:net`: TCP and Unix sockets. |
-| `kvik-process` | `node:process` and the global `process`, `node:child_process`, `node:tty`, and the signals. |
-| `kvik-tui` | The terminal interface: the display, the frame loop, and the module `kvik:tui`. |
-| `kvik-term` | A terminal library for Rust, with no JavaScript: raw mode, an input parser, and a cell grid that diffs frames. |
-| `kvik-http` | An HTTP/1.1 client on hyper and rustls, with no JavaScript. |
-| `kvik-build` | The TypeScript stripper and the bake of the built-in modules of a crate to bytecode, for a build script. |
+| `kvik-cli` | The `kvik` binary: `kvik run`, `kvik test`, and `kvik compile`. See `docs/cli.md`. |
+| `kvik-test` | The test runner `kvik test` and the module `node:test`. |
+| `kvik` | The umbrella crate re-exports the core and module crates. `install` adds their modules with Cargo features. |
+| `kvik-core` | The runtime, event loop, loader, timer globals, `node:module`, and module registration. |
+| `kvik-web` | Web globals: `console`, `performance`, events, `AbortController`, streams, text encoding, and `URL`. |
+| `kvik-fetch` | The globals `fetch`, `Headers`, `Request`, and `Response`, using a `kvik-http` client. |
+| `kvik-node` | `node:` assert, async_hooks, buffer, events, os, path, readline, stream, string_decoder, timers, url, util. |
+| `kvik-fs` | `node:fs` and `node:fs/promises`. |
+| `kvik-net` | `node:net`, with TCP and Unix sockets. |
+| `kvik-process` | `node:process`, `node:child_process`, and `node:tty`, plus the global `process`. |
+| `kvik-tui` | The terminal interface and the module `kvik:tui`. |
+| `kvik-engine` | The safe Rust API over QuickJS-NG. It provides no JavaScript modules. |
+| `kvik-engine-sys` | The raw QuickJS-NG bindings. It provides no JavaScript modules. |
+| `kvik-term` | Rust terminal support: raw mode, input parsing, and a cell grid. No JavaScript modules. |
+| `kvik-http` | A Rust HTTP/1.1 client on hyper and rustls. No JavaScript modules. |
+| `kvik-build` | The TypeScript stripper and module bytecode builder. No JavaScript modules. |
 
 Each module crate has one `install(&runtime)` function, its TypeScript in `modules/`, its declarations in `types/`,
-and its native module `kvik:internal/<crate>/native`. Install `kvik-web` first: the other modules build on it, and an
-install without it panics with the name of the missing extension.
+and its native module under `kvik:internal/`. Install `kvik-web` before `kvik-fetch`, `kvik-fs`, `kvik-node`,
+`kvik-net`, `kvik-process`, and `kvik-test`. `kvik-tui` has no extension dependency. An install without a required
+extension panics with the name of the missing extension.
 
 ## A host
 
 ```rust
-let runtime = kvik::Runtime::new_with(kvik::Options::default()).await?;
+let runtime = kvik::Runtime::new(kvik::Options::default())?;
 kvik::install(&runtime).await?;
 let mut tui = kvik::tui::install(&runtime, kvik::tui::Terminal::Host(display)).await?;
-runtime.import("/path/to/main.ts").await?;
+runtime.import_main("/path/to/main.ts").await?;
 tui.show();
 ```
 

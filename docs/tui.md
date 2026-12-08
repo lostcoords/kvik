@@ -10,7 +10,7 @@ changes. The numbers come from `docs/benchmarks.md`.
 - One way for every program: `kvik run app.ts` and a compiled program open the terminal themselves. A host writes
   no terminal code, unless it keeps its own display, as yuke does.
 - Familiar names: an agent writes a kvik TUI without our docs. The models are ratatui (the terminal and its draw),
-  Deno (events as an async iterable, `using`), and the web (`requestAnimationFrame`-like frame requests).
+  async iterables and `using`, and the web (`requestAnimationFrame`-like frame requests).
 - The terminal always comes back: raw mode, the alternate screen, the cursor, and the mouse modes, after a quit, a
   `close`, an `exit`, a fault, and a panic.
 
@@ -26,7 +26,7 @@ changes. The numbers come from `docs/benchmarks.md`.
   keeps its own in `yuke:tui`, on the low-level terminal.
 - `Terminal.open(options)` is async and static, as `createCliRenderer` of OpenTUI: the open waits for the probe of the
   terminal, up to 1 s. A bare `open()` does not say what it opens. `Terminal` is a real class with no public
-  constructor, as `Deno.FsFile`.
+  constructor.
 - Callback options, one of each, with the names `on*` that the runtime calls. Rust owns the frame loop, so it calls
   the draw function; events as callbacks too keep one style. The only user of the raw terminal today is the core of
   the framework, which has one handler. Many listeners (`.on(type, listener)`) can come later with no break, when a

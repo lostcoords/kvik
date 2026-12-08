@@ -1,7 +1,6 @@
 //! The binary `kvik`. `kvik run <file> [arguments...]` runs a JavaScript or TypeScript program with every module of
-//! kvik, as `deno run` does, `kvik test` runs test files, as `deno test` does, and `kvik compile` writes one executable,
-//! as `deno compile` does. A compiled executable runs its program with each of its arguments. The spec is
-//! `docs/cli.md`.
+//! kvik, `kvik test` runs test files, and `kvik compile` writes one executable. A compiled executable runs its program
+//! with each of its arguments. The spec is `docs/cli.md`.
 
 use std::convert::Infallible;
 use std::io::{self, Write};
@@ -25,8 +24,8 @@ Commands:
                              --test-only                    Run only the tests with `only`.
                              --test-concurrency <n>         Run <n> files at once.
                              --test-timeout <ms>            Fail each test that runs longer.
-  compile <file>             Write one executable that runs <file>, as deno compile.
-                             -o, --output <path>  The executable. The default is the name of <file>, as Deno infers it.
+  compile <file>             Write one executable that runs <file>.
+                             -o, --output <path>  The executable. The default is inferred from the name of <file>.
                              --include <path>     Add a module that no static import reaches. It can repeat.
 
 Options:
@@ -296,8 +295,8 @@ async fn test(args: Vec<String>) -> i32 {
     run_main(kvik::test::RUNNER, "kvik test", kvik::test::RUNNER, args, options).await
 }
 
-/// Write the executable of the program `file`, with the modules of `includes`, to `output` or to the name that Deno
-/// infers, and give the exit code.
+/// Write the executable of the program `file`, with the modules of `includes`, to `output` or its inferred name, and
+/// give the exit code.
 fn compile(file: &str, output: Option<PathBuf>, includes: &[PathBuf]) -> i32 {
     let output = match output {
         Some(output) if output.as_os_str().to_string_lossy().ends_with('/') => output.join(inferred_name(file)),
@@ -329,8 +328,8 @@ fn compile(file: &str, output: Option<PathBuf>, includes: &[PathBuf]) -> i32 {
     }
 }
 
-/// Make room for the executable `output`, as `deno compile` does: a folder and a file that is no compiled program stay,
-/// an old compiled program goes, so the new one is a new file, and a missing parent folder comes.
+/// Make room for the executable `output`: a folder and a file that is no compiled program stay, an old compiled program
+/// goes, so the new one is a new file, and a missing parent folder comes.
 fn prepare_output(output: &Path) -> Result<(), String> {
     if output.is_dir() {
         return Err(format!(
@@ -361,8 +360,8 @@ fn prepare_output(output: &Path) -> Result<(), String> {
     }
 }
 
-/// The name of the executable of `file`, as `deno compile` infers it: the file name without its extension, else the name
-/// of its folder for `main`, `mod`, `index`, and `cli`, and without a version after an `@` that does not start it.
+/// The name of the executable of `file`: the file name without its extension, else the name of its folder for `main`,
+/// `mod`, `index`, and `cli`, and without a version after an `@` that does not start it.
 fn inferred_name(file: &str) -> String {
     let path = Path::new(file);
     let stem = path
@@ -418,7 +417,7 @@ mod tests {
     }
 
     #[test]
-    fn the_name_of_an_executable_is_the_one_that_deno_infers() {
+    fn the_name_of_an_executable_is_inferred_from_the_file() {
         let names: Vec<String> = [
             "server.ts",
             "tools/abc/main.ts",
