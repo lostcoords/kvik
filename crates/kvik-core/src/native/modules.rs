@@ -26,7 +26,8 @@ pub(super) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
         }),
         ("readModule", 1, |ctx, args| {
             let path = args.get::<String>(0)?;
-            let text = std::fs::read_to_string(&path)
+            let text = resolvers(ctx)?
+                .read(Path::new(&path))
                 .map_err(|error| ctx.throw_error(&format!("cannot read {path}: {error}")))?;
             text.strip_prefix('\u{feff}').unwrap_or(&text).into_js(ctx)
         }),
@@ -61,7 +62,7 @@ fn resolve_module<'js>(ctx: Ctx<'js>, args: &Args<'_, 'js>) -> Result<Value<'js>
             "ERR_UNKNOWN_BUILTIN_MODULE",
             &format!("No such built-in module: {builtin}"),
         )),
-        Ok(Resolved::File(path, _)) => path.to_string_lossy().into_js(ctx),
+        Ok(Resolved::File(path, _)) => resolvers(ctx)?.display_path(&path).to_string_lossy().into_js(ctx),
         Err(error) => match crate::resolve::throw(ctx, Kind::Require, &error, &name, &base) {
             Some(thrown) => Err(thrown),
             None => Ok(ctx.undefined()),

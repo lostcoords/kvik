@@ -11,7 +11,7 @@ use kvik_engine::{Code, Ctx, Function, IntoJs, Loader, Object, Source, Thrown, T
 use url::Url;
 
 use crate::native;
-use crate::program::{Body, Program, normal};
+use crate::program::{Body, Program};
 use crate::resolve::{Format, Kind, Resolved, Resolvers};
 use crate::runtime::NativeGroup;
 use crate::strip::{Cache, StripError};
@@ -124,12 +124,6 @@ impl Modules {
         );
     }
 
-    /// The name `node:<name>` when a built-in module has it, as Node gives `fs` for `node:fs`.
-    fn node_name(&self, name: &str) -> Option<String> {
-        let builtin = format!("node:{name}");
-        self.table.contains_key(builtin.as_str()).then_some(builtin)
-    }
-
     /// Whether a built-in module has the name `name`.
     pub(crate) fn has(&self, name: &str) -> bool {
         self.table.contains_key(name)
@@ -203,9 +197,6 @@ impl Loader for ModuleLoader {
             return Ok(name.to_owned());
         }
 
-        if modules.program.is_some() {
-            return program_path(ctx, &modules, base, name);
-        }
         let base_path = if Path::new(base).is_absolute() {
             PathBuf::from(base)
         } else {
@@ -219,6 +210,16 @@ impl Loader for ModuleLoader {
                 &format!("No such built-in module: {builtin}"),
             )),
             Ok(Resolved::File(path, _)) => Ok(path.to_string_lossy().into_owned()),
+            Err(crate::resolve::Failure::NotFound)
+                if modules.program.is_some()
+                    && (name.starts_with('/') || name.starts_with("./") || name.starts_with("../")) =>
+            {
+                let path = crate::program::normal(&base_path.parent().unwrap_or(Path::new("/")).join(name));
+                Err(ctx.throw_type_error(&format!(
+                    "the compiled program has no module {}: give it to kvik compile with --include",
+                    path.display()
+                )))
+            }
             Err(error) => Err(crate::resolve::throw(ctx, Kind::Import, &error, name, base)
                 .unwrap_or_else(|| ctx.throw_error(&format!("Cannot find module '{name}'")))),
         }
@@ -242,6 +243,9 @@ impl Loader for ModuleLoader {
         }
 
         if let Some(program) = &self.modules.borrow().program {
+            if self.resolvers.format(Path::new(name)) == Some(Format::Json) {
+                return Err(missing_json_attribute(ctx, Path::new(name)));
+            }
             let Some(compiled) = program.get(name) else {
                 return Err(ctx.throw_type_error(&format!(
                     "the compiled program has no module {name}: give it to kvik compile with --include"
@@ -253,14 +257,34 @@ impl Loader for ModuleLoader {
                 #[expect(unsafe_code, reason = "the engine reads bytecode without checks")]
                 Body::Bytecode(bytecode) => unsafe { Code::bytecode(ctx, bytecode, name) }?,
                 Body::JavaScript(javascript) => Code::text(ctx, javascript.as_str(), name)?,
+                Body::File => {
+                    return Err(throw_coded(
+                        ctx,
+                        "ERR_UNKNOWN_FILE_EXTENSION",
+                        &format!("Unsupported module format for {name}"),
+                    ));
+                }
+                Body::CommonJs(source) => {
+                    let mut names = Vec::new();
+                    let mut seen = HashSet::from([PathBuf::from(name)]);
+                    self.exports_of(
+                        Path::new(name),
+                        kvik_build::commonjs(source).unwrap_or_default(),
+                        &mut names,
+                        &mut seen,
+                    );
+                    return Code::text(ctx, facade(&compiled.path.to_string_lossy(), &names), name).map(Source::from);
+                }
             };
             return file_meta(ctx, code, &compiled.path).map(Source::from);
         }
 
         let path = Path::new(name);
         let format = self.resolvers.format(path).unwrap_or(Format::Module);
-        let source =
-            std::fs::read_to_string(path).map_err(|error| ctx.throw_error(&format!("cannot read {name}: {error}")))?;
+        let source = self
+            .resolvers
+            .read(path)
+            .map_err(|error| ctx.throw_error(&format!("cannot read {name}: {error}")))?;
         let code = match format {
             Format::Module
                 if path
@@ -289,14 +313,7 @@ impl Loader for ModuleLoader {
                     return Code::text(ctx, facade(name, &names), name).map(Source::from);
                 }
             },
-            Format::Json => {
-                let url = file_url(ctx, path)?;
-                return Err(throw_coded(
-                    ctx,
-                    "ERR_IMPORT_ATTRIBUTE_MISSING",
-                    &format!("Module \"{url}\" needs an import attribute of \"type: json\""),
-                ));
-            }
+            Format::Json => return Err(missing_json_attribute(ctx, path)),
             Format::Other => {
                 let extension = path.extension().map_or_default(|extension| extension.to_string_lossy());
                 return Err(throw_coded(
@@ -399,7 +416,7 @@ impl ModuleLoader {
                 continue;
             };
             if seen.insert(file.clone())
-                && let Ok(source) = std::fs::read_to_string(&file)
+                && let Ok(source) = self.resolvers.read(&file)
                 && let Some(found) = kvik_build::commonjs(&source)
             {
                 self.exports_of(&file, found, names, seen);
@@ -418,7 +435,9 @@ pub(crate) fn is_commonjs_main(ctx: Ctx<'_>, name: &str) -> bool {
     };
     match format {
         Format::CommonJs => true,
-        Format::Detect => std::fs::read_to_string(path).is_ok_and(|source| kvik_build::commonjs(&source).is_some()),
+        Format::Detect => resolvers
+            .read(&path)
+            .is_ok_and(|source| kvik_build::commonjs(&source).is_some()),
         _ => false,
     }
 }
@@ -447,31 +466,14 @@ fn facade(name: &str, names: &[String]) -> String {
     source
 }
 
-/// The module that `base` imports as `name` in a compiled program: a path among its modules.
-fn program_path(ctx: Ctx<'_>, modules: &Modules, base: &str, name: &str) -> Result<String, Thrown> {
-    let path = if Path::new(name).is_absolute() {
-        PathBuf::from(name)
-    } else if name.starts_with("./") || name.starts_with("../") {
-        match Path::new(base).parent() {
-            Some(folder) if Path::new(base).is_absolute() => folder.join(name),
-            _ => {
-                return Err(ctx.throw_type_error(&format!("'{base}' cannot import '{name}' by a relative path")));
-            }
-        }
-    } else if let Some(builtin) = modules.node_name(name) {
-        return Ok(builtin);
-    } else {
-        return Err(throw_coded(
-            ctx,
-            "ERR_MODULE_NOT_FOUND",
-            &format!("the compiled program has no package '{name}', imported from {base}"),
-        ));
-    };
-    let path = normal(&path);
-    if let Some(name) = modules.paths.get(&path) {
-        return Ok(name.clone());
-    }
-    Ok(path.to_string_lossy().into_owned())
+/// The error for a JSON module requested without its import type.
+fn missing_json_attribute(ctx: Ctx<'_>, path: &Path) -> Thrown {
+    let url = url_of(&path.to_string_lossy());
+    throw_coded(
+        ctx,
+        "ERR_IMPORT_ATTRIBUTE_MISSING",
+        &format!("Module \"{url}\" needs an import attribute of \"type: json\""),
+    )
 }
 
 /// The URL that names the module `name` in an error, as in Node: the `file:` URL of a file, or the name of a built-in

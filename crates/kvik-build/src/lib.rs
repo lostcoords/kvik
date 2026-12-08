@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use kvik_engine::{Code, Ctx, Engine, Loader, Source};
 
 pub use commonjs::{CommonJs, commonjs};
-pub use imports::{Import, imports};
+pub use imports::{Import, ImportKind, imports};
 pub use typescript::strip;
 
 /// The sources that decide the output of [`strip`]: the oxc versions of `Cargo.toml` and the stripper. A cache key

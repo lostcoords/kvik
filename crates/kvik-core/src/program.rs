@@ -6,12 +6,12 @@
 //! code signature comes after the block, inside `__LINKEDIT`.
 //!
 //! The payload is the entry, the modules (each one its path below the folder of the program, and its bytecode or its
-//! JavaScript), the texts (each file that an import with attributes reads, by its path), and the aliases (each one an absolute path that a source imports, and the path of its module). The name of a module is its
+//! JavaScript), the texts (JSON, typed imports, and package manifests), and aliases for absolute references and
+//! linked packages. The name of a module is its
 //! path below [`VIRTUAL_ROOT`], so a relative import in its bytecode resolves among the modules, and a stack names the
 //! file in the program and not the folder of the compile. An alias finds the module of an absolute import.
 
-use std::collections::BTreeMap;
-use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, HashMap};
 use std::error::Error;
 use std::fmt;
 use std::fs::File;
@@ -19,14 +19,16 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+use crate::resolve::{Format, Kind, Resolved, Resolvers};
+
 /// The last bytes of a compiled program.
 const MAGIC: &[u8; 8] = b"KVIKPROG";
 
 /// The folder of the names of the modules of a compiled program.
-const VIRTUAL_ROOT: &str = "/kvik-program";
+pub(crate) const VIRTUAL_ROOT: &str = "/kvik-program";
 
 /// The layout of the payload. A change of the layout raises it, so a start refuses a payload of another layout.
-const LAYOUT: u32 = 2;
+const LAYOUT: u32 = 3;
 
 /// The engine that wrote the bytecode, and the layout of the payload. QuickJS reads only bytecode of its own build, so
 /// a start checks it.
@@ -66,6 +68,10 @@ pub(crate) enum Body {
     /// The JavaScript of a module with an import with attributes, which compiles at the start: the bytecode of
     /// QuickJS-NG drops import attributes.
     JavaScript(String),
+    /// A CommonJS script, evaluated by the shared CommonJS loader.
+    CommonJs(String),
+    /// A file referenced only for resolution, or a native addon that the runtime refuses to load.
+    File,
 }
 
 impl Body {
@@ -74,13 +80,16 @@ impl Body {
         match self {
             Self::Bytecode(_) => 0,
             Self::JavaScript(_) => 1,
+            Self::CommonJs(_) => 2,
+            Self::File => 3,
         }
     }
 
     fn bytes(&self) -> &[u8] {
         match self {
             Self::Bytecode(bytes) => bytes,
-            Self::JavaScript(text) => text.as_bytes(),
+            Self::JavaScript(text) | Self::CommonJs(text) => text.as_bytes(),
+            Self::File => &[],
         }
     }
 }
@@ -93,9 +102,9 @@ pub struct Program {
     /// The path of the entry below the folder of the program.
     entry: String,
     modules: Vec<CompiledModule>,
-    /// Each file that an import with attributes reads: its path below the folder of the program, and its text.
+    /// JSON modules, typed imports, and package manifests, by path below the program folder.
     texts: Vec<(String, String)>,
-    /// Each absolute path that a source imports, and the path of its module.
+    /// Absolute references and symlinks, with their paths below the program folder.
     aliases: Vec<(String, String)>,
     /// The folder below which the modules are: the folder of the executable, or the common folder of the files.
     folder: PathBuf,
@@ -114,99 +123,115 @@ impl fmt::Display for CompileError {
 impl Error for CompileError {}
 
 impl Program {
-    /// Compile the program of `entry`, with the modules of `includes` that no static import reaches. It follows each
-    /// static `import`, each `export ... from`, and each `import()` of a literal with a relative or an absolute path, as
-    /// `deno compile` does, strips each `.ts` file, and compiles each module to bytecode. The file of an import with
-    /// attributes, such as `type: "json"`, goes in as its text, and a module with such an import as its JavaScript. A built-in name such as `node:fs` stays out: the binary has it.
+    /// Compile the reachable ESM and CommonJS graph with the runtime's package resolver. Literal imports and
+    /// requires are included; `includes` adds modules whose names are computed at runtime. JSON, text imports, and
+    /// package manifests travel with the graph. Built-in modules remain in the binary.
     ///
     /// # Errors
     ///
-    /// Returns a [`CompileError`] when a file cannot be read, is not a `.ts` or `.js` file, or does not compile.
+    /// Returns a [`CompileError`] when a source cannot be read, resolved, or compiled.
     pub fn compile(entry: &Path, includes: &[PathBuf]) -> Result<Self, CompileError> {
-        let canonical = |path: &Path| {
-            std::fs::canonicalize(path)
-                .map_err(|error| CompileError(format!("cannot read {}: {error}", path.display())))
-        };
-        let entry = canonical(entry)?;
-        let mut queue = vec![entry.clone()];
-        for include in includes {
-            queue.push(canonical(include)?);
-        }
-
-        let mut sources = BTreeMap::new();
-        let mut texts = BTreeMap::new();
-        let mut absolute = BTreeMap::new();
-        while let Some(path) = queue.pop() {
-            if sources.contains_key(&path) {
-                continue;
-            }
-            let (javascript, imports) = javascript_of(&path)?;
-            let typed = imports.iter().any(|import| !import.attributes.is_empty());
-            for kvik_build::Import { name, attributes } in imports {
-                let Some(imported) = imported_path(&path, &name) else {
-                    continue;
-                };
-                if !imported.is_file() {
-                    return Err(CompileError(format!(
-                        "{} imports {name}, and {} is no file",
-                        path.display(),
-                        imported.display()
-                    )));
-                }
-                if Path::new(&name).is_absolute() {
-                    absolute.insert(text_of(&imported)?.to_owned(), imported.clone());
-                }
-                if attributes.is_empty() {
-                    queue.push(imported);
-                } else if let Entry::Vacant(entry) = texts.entry(imported) {
-                    let text = read(entry.key())?;
-                    entry.insert(text);
-                }
-            }
-            sources.insert(path, (javascript, typed));
-        }
-
-        let folder = common_folder(sources.keys().chain(texts.keys()));
+        let Graph {
+            entry,
+            sources,
+            texts,
+            links,
+            absolute,
+        } = graph(entry, includes)?;
+        let folder = common_folder(
+            sources
+                .keys()
+                .chain(texts.keys())
+                .chain(links.iter().map(|(path, _)| path)),
+        );
         let below = |path: &Path| -> Result<String, CompileError> {
             Ok(text_of(path.strip_prefix(&folder).unwrap_or(path))?.replace('\\', "/"))
         };
-        let mut named = Vec::with_capacity(sources.len());
-        for (path, (javascript, _)) in &sources {
-            named.push((virtual_name(&below(path)?), javascript.clone()));
-        }
+        let esm: Vec<_> = sources
+            .iter()
+            .filter(|(_, input)| input.format == Format::Module)
+            .collect();
+        let named = esm
+            .iter()
+            .map(|(path, input)| Ok((virtual_name(&below(path)?), input.javascript.clone())))
+            .collect::<Result<Vec<_>, CompileError>>()?;
         let compiled = kvik_build::compile(&named).map_err(|error| CompileError(error.to_string()))?;
-        let bodies = sources.values().zip(compiled).map(|((javascript, typed), bytecode)| {
-            if *typed {
-                Body::JavaScript(javascript.clone())
-            } else {
-                Body::Bytecode(bytecode)
-            }
-        });
-        let modules = sources
-            .keys()
-            .zip(bodies)
-            .map(|(path, body)| {
+        let mut modules = esm
+            .into_iter()
+            .zip(compiled)
+            .map(|((path, input), bytecode)| {
                 Ok(CompiledModule {
                     path: below(path)?,
-                    body,
+                    body: if input.attributes {
+                        Body::JavaScript(input.javascript.clone())
+                    } else {
+                        Body::Bytecode(bytecode)
+                    },
                 })
             })
             .collect::<Result<Vec<_>, CompileError>>()?;
+        for (path, input) in &sources {
+            match input.format {
+                Format::CommonJs => modules.push(CompiledModule {
+                    path: below(path)?,
+                    body: Body::CommonJs(input.javascript.clone()),
+                }),
+                Format::Other => modules.push(CompiledModule {
+                    path: below(path)?,
+                    body: Body::File,
+                }),
+                _ => {}
+            }
+        }
+        modules.sort_by(|left, right| left.path.cmp(&right.path));
+        let mut aliases = BTreeMap::new();
+        for (path, target) in absolute {
+            aliases.insert(text_of(&path)?.to_owned(), below(&target)?);
+        }
+        for (path, target) in links {
+            aliases.insert(text_of(&path)?.to_owned(), below(&target)?);
+            if let Ok(relative) = path.strip_prefix(&folder) {
+                aliases.insert(virtual_name(text_of(relative)?), below(&target)?);
+            }
+        }
         let texts = texts
             .into_iter()
             .map(|(path, text)| Ok((below(&path)?, text)))
-            .collect::<Result<_, CompileError>>()?;
-        let aliases = absolute
-            .into_iter()
-            .map(|(name, path)| Ok((name, below(&path)?)))
             .collect::<Result<_, CompileError>>()?;
         Ok(Self {
             entry: below(&entry)?,
             modules,
             texts,
-            aliases,
+            aliases: aliases.into_iter().collect(),
             folder,
         })
+    }
+
+    /// The runtime resolver backed by this program rather than the host filesystem.
+    pub(crate) fn resolvers(&self) -> Resolvers {
+        let mut files = HashMap::new();
+        let mut formats = HashMap::new();
+        for module in &self.modules {
+            let path = PathBuf::from(virtual_name(&module.path));
+            let (format, source) = match &module.body {
+                Body::CommonJs(source) => (Format::CommonJs, Some(source.clone())),
+                Body::JavaScript(source) => (Format::Module, Some(source.clone())),
+                Body::Bytecode(_) => (Format::Module, None),
+                Body::File => (Format::Other, None),
+            };
+            formats.insert(path.clone(), format);
+            files.insert(path, source);
+        }
+        for (path, text) in &self.texts {
+            files
+                .entry(PathBuf::from(virtual_name(path)))
+                .or_insert_with(|| Some(text.clone()));
+        }
+        let aliases = self
+            .aliases()
+            .map(|(path, target)| (path, PathBuf::from(target)))
+            .collect();
+        Resolvers::embedded(self.folder.clone(), files, aliases, formats)
     }
 
     /// The program at the end of the executable `executable`, or `None` for a file with no program, such as `kvik`
@@ -359,6 +384,150 @@ impl Program {
     }
 }
 
+/// One input source and its resolved module format.
+struct Input {
+    javascript: String,
+    format: Format,
+    attributes: bool,
+}
+
+/// The sources and manifests reachable through imports and literal requires.
+struct Graph {
+    entry: PathBuf,
+    sources: BTreeMap<PathBuf, Input>,
+    texts: BTreeMap<PathBuf, String>,
+    links: Vec<(PathBuf, PathBuf)>,
+    absolute: BTreeMap<PathBuf, PathBuf>,
+}
+
+/// Read a graph with the same package resolution as a running program.
+fn graph(entry: &Path, includes: &[PathBuf]) -> Result<Graph, CompileError> {
+    let canonical = |path: &Path| {
+        std::fs::canonicalize(path).map_err(|error| CompileError(format!("cannot read {}: {error}", path.display())))
+    };
+    let entry = canonical(entry)?;
+    let mut queue = vec![(entry.clone(), Kind::Import)];
+    for include in includes {
+        queue.push((canonical(include)?, Kind::Require));
+    }
+    let resolvers = Resolvers::new();
+    let mut sources: BTreeMap<PathBuf, Input> = BTreeMap::new();
+    let mut texts = BTreeMap::new();
+    let mut absolute = BTreeMap::new();
+    while let Some((path, kind)) = queue.pop() {
+        if sources.get(&path).is_some_and(|input| input.format != Format::Other) {
+            continue;
+        }
+        let format = resolvers.file_format(&path);
+        if format == Format::Json {
+            texts.insert(path.clone(), read(&path)?);
+            continue;
+        }
+        if format == Format::Other && path.extension().is_some_and(|extension| extension == "node") {
+            sources.insert(
+                path,
+                Input {
+                    javascript: String::new(),
+                    format,
+                    attributes: false,
+                },
+            );
+            continue;
+        }
+        if format == Format::Other && kind == Kind::Import {
+            return Err(CompileError(format!(
+                "cannot compile {}: unsupported module format",
+                path.display()
+            )));
+        }
+        let javascript = javascript_of(&path)?;
+        let commonjs = matches!(format, Format::CommonJs | Format::Other)
+            || (format == Format::Detect && kvik_build::commonjs(&javascript).is_some());
+        let format = if commonjs { Format::CommonJs } else { Format::Module };
+        resolvers.set_format(&path, format);
+        let imports = kvik_build::imports(&javascript, commonjs)
+            .map_err(|error| CompileError(format!("{}: {error}", path.display())))?;
+        let attributes = imports.iter().any(|import| !import.attributes.is_empty());
+        for import in imports {
+            if import.name.starts_with("kvik:") {
+                continue;
+            }
+            let require = matches!(
+                import.kind,
+                kvik_build::ImportKind::Require | kvik_build::ImportKind::Resolve
+            );
+            let kind = if require { Kind::Require } else { Kind::Import };
+            let Some((imported, format)) = dependency(&resolvers, kind, &path, &import)? else {
+                continue;
+            };
+            if Path::new(&import.name).is_absolute() {
+                absolute.insert(normal(Path::new(&import.name)), imported.clone());
+            } else if let Ok(url) = url::Url::parse(&import.name)
+                && let Ok(path) = url.to_file_path()
+            {
+                absolute.insert(normal(&path), imported.clone());
+            }
+            if !import.attributes.is_empty() || format == Format::Json {
+                texts.insert(imported.clone(), read(&imported)?);
+            } else if import.kind == kvik_build::ImportKind::Resolve {
+                sources.entry(imported).or_insert_with(|| Input {
+                    javascript: String::new(),
+                    format: Format::Other,
+                    attributes: false,
+                });
+            } else {
+                queue.push((imported, kind));
+            }
+        }
+        sources.insert(
+            path,
+            Input {
+                javascript,
+                format,
+                attributes,
+            },
+        );
+    }
+    for path in resolvers.package_paths() {
+        texts.insert(path.clone(), read(&path)?);
+    }
+    Ok(Graph {
+        entry,
+        sources,
+        texts,
+        links: resolvers.aliases(),
+        absolute,
+    })
+}
+
+/// Resolve a dependency while retaining optional runtime failures and validating JSON attributes.
+fn dependency(
+    resolvers: &Resolvers,
+    kind: Kind,
+    path: &Path,
+    import: &kvik_build::Import,
+) -> Result<Option<(PathBuf, Format)>, CompileError> {
+    let (imported, format) = match resolvers.resolve(kind, path, &import.name) {
+        Ok(Resolved::Builtin(_)) => return Ok(None),
+        Ok(Resolved::File(imported, format)) => (imported, format),
+        Err(_) if import.kind != kvik_build::ImportKind::Import => return Ok(None),
+        Err(error) => {
+            return Err(CompileError(format!(
+                "{} imports {}: {error}",
+                path.display(),
+                import.name
+            )));
+        }
+    };
+    if import.kind == kvik_build::ImportKind::Import && format == Format::Json && import.attributes.is_empty() {
+        return Err(CompileError(format!(
+            "cannot compile {}: a .json module needs the import attribute type: \"json\"",
+            imported.display()
+        )));
+    }
+    Ok(Some((imported, format)))
+}
+
 /// The name of the module of the path `below` the folder of a program.
 fn virtual_name(below: &str) -> String {
     format!("{VIRTUAL_ROOT}/{below}")
@@ -369,38 +538,16 @@ fn read(path: &Path) -> Result<String, CompileError> {
     std::fs::read_to_string(path).map_err(|error| CompileError(format!("cannot read {}: {error}", path.display())))
 }
 
-/// The JavaScript of the module file `path`, and its imports.
-fn javascript_of(path: &Path) -> Result<(String, Vec<kvik_build::Import>), CompileError> {
+/// The JavaScript of a supported source file.
+fn javascript_of(path: &Path) -> Result<String, CompileError> {
     let source = read(path)?;
-    let javascript = match path.extension().and_then(|extension| extension.to_str()) {
-        Some("ts") => kvik_build::strip(path, &source).map_err(CompileError)?,
-        Some("js") => source,
-        Some("json") => {
-            return Err(CompileError(format!(
-                "cannot compile {}: a .json module needs the import attribute type: \"json\"",
-                path.display()
-            )));
-        }
-        _ => {
-            return Err(CompileError(format!(
-                "cannot compile {}: a module is a .ts or .js file",
-                path.display()
-            )));
-        }
-    };
-    let imports =
-        kvik_build::imports(&javascript).map_err(|error| CompileError(format!("{}: {error}", path.display())))?;
-    Ok((javascript, imports))
-}
-
-/// The file that `importer` imports as `name`, as the resolver of a runtime finds it, or `None` for a built-in name.
-fn imported_path(importer: &Path, name: &str) -> Option<PathBuf> {
-    if Path::new(name).is_absolute() {
-        Some(normal(Path::new(name)))
-    } else if name.starts_with("./") || name.starts_with("../") {
-        importer.parent().map(|folder| normal(&folder.join(name)))
+    if path
+        .extension()
+        .is_some_and(|extension| extension == "ts" || extension == "mts")
+    {
+        kvik_build::strip(path, &source).map_err(CompileError)
     } else {
-        None
+        Ok(source)
     }
 }
 
@@ -465,6 +612,8 @@ fn decode(payload: &[u8], folder: PathBuf) -> Option<Program> {
         let body = match tag {
             0 => Body::Bytecode(bytes),
             1 => Body::JavaScript(String::from_utf8(bytes).ok()?),
+            2 => Body::CommonJs(String::from_utf8(bytes).ok()?),
+            3 => Body::File,
             _ => return None,
         };
         modules.push(CompiledModule { path, body });

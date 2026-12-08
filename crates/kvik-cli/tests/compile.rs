@@ -237,3 +237,295 @@ fn a_compiled_program_has_a_valid_ad_hoc_signature() {
         String::from_utf8_lossy(&verified.stderr)
     );
 }
+
+#[test]
+fn package_conditions_imports_self_references_and_commonjs_reexports_survive_relocation() {
+    let folder = project(
+        "packages",
+        &[
+            (
+                "app/package.json",
+                r##"{"name":"app","type":"module","exports":{"./self":"./self.mjs"},"imports":{"#value":"./value.mjs"}}"##,
+            ),
+            (
+                "app/main.mjs",
+                r##"
+            import assert from "node:assert/strict";
+            import { createRequire } from "node:module";
+            import { branch } from "dual";
+            import { answer } from "legacy";
+            import value from "#value";
+            import { self } from "app/self";
+            const require = createRequire(import.meta.url);
+            assert.equal(require("dual").branch, "require");
+            assert.equal(require("legacy").answer, answer);
+            console.log(branch, answer, value, self, require("./data.json").version,
+                require.resolve("dual").endsWith("/dual/cjs.cjs"));
+        "##,
+            ),
+            ("app/value.mjs", "export default 'internal';"),
+            ("app/self.mjs", "export const self = 'self';"),
+            ("app/data.json", r#"{"version":"1.2.3"}"#),
+            (
+                "app/node_modules/dual/package.json",
+                r#"{"exports":{"import":"./esm.mjs","require":"./cjs.cjs"}}"#,
+            ),
+            ("app/node_modules/dual/esm.mjs", "export const branch = 'import';"),
+            ("app/node_modules/dual/cjs.cjs", "exports.branch = 'require';"),
+            ("app/node_modules/legacy/package.json", r#"{"main":"index.cjs"}"#),
+            (
+                "app/node_modules/legacy/index.cjs",
+                "module.exports = require('./inner.cjs');",
+            ),
+            ("app/node_modules/legacy/inner.cjs", "exports.answer = 42;"),
+        ],
+    );
+    let compiled = run(kvik(), &folder, &["compile", "-o", "bin/app", "app/main.mjs"]);
+    assert_eq!(compiled.code, Some(0), "{}", compiled.stderr);
+    std::fs::remove_dir_all(folder.join("app")).unwrap();
+    let ran = run(&folder.join("bin/app"), &folder, &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout, "import 42 internal self 1.2.3 true\n");
+}
+
+#[test]
+fn a_commonjs_main_keeps_its_cache_cycles_main_identity_and_callback_order() {
+    let folder = project(
+        "commonjs",
+        &[
+            ("app/package.json", r#"{"type":"commonjs"}"#),
+            (
+                "app/main.cjs",
+                r#"
+            const assert = require("node:assert/strict");
+            const a = require("./a");
+            assert.equal(require.main, module);
+            assert.equal(__filename, process.argv[1]);
+            assert.equal(require("./a"), a);
+            assert.equal(a.sawPartial, true);
+            assert.equal(require("./esm.mjs").default, "esm");
+            const name = "late.cjs";
+            console.log(a.done, require("./" + name), require("./data.json").answer);
+            process.nextTick(() => console.log("tick"));
+            Promise.resolve().then(() => console.log("promise"));
+        "#,
+            ),
+            (
+                "app/a.js",
+                "exports.done = false; exports.sawPartial = require('./b').sawPartial; exports.done = true;",
+            ),
+            ("app/b.js", "exports.sawPartial = require('./a').done === false;"),
+            ("app/esm.mjs", "export default 'esm';"),
+            ("app/late.cjs", "module.exports = require('./included.cjs');"),
+            ("app/included.cjs", "module.exports = 'included';"),
+            ("app/data.json", r#"{"answer":42}"#),
+        ],
+    );
+    let compiled = run(
+        kvik(),
+        &folder,
+        &["compile", "--include", "app/late.cjs", "-o", "bin/app", "app/main.cjs"],
+    );
+    assert_eq!(compiled.code, Some(0), "{}", compiled.stderr);
+    std::fs::remove_dir_all(folder.join("app")).unwrap();
+    let ran = run(&folder.join("bin/app"), &folder, &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout, "true included 42\ntick\npromise\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn linked_packages_keep_realpath_identity_and_their_nested_dependency_versions() {
+    let folder = project(
+        "linked",
+        &[
+            ("app/package.json", r#"{"type":"module"}"#),
+            (
+                "app/main.mjs",
+                r#"
+            import linked from "linked";
+            import real from "./store/linked/index.cjs";
+            import { createRequire } from "node:module";
+            const require = createRequire(import.meta.url);
+            console.log(linked === real, linked.version, linked.real, require("dep").version);
+        "#,
+            ),
+            ("app/store/linked/package.json", r#"{"main":"index.cjs"}"#),
+            (
+                "app/store/linked/index.cjs",
+                "module.exports = { version: require('dep').version, real: __filename.includes('/store/linked/') };",
+            ),
+            (
+                "app/store/linked/node_modules/dep/package.json",
+                r#"{"main":"index.js"}"#,
+            ),
+            (
+                "app/store/linked/node_modules/dep/index.js",
+                "exports.version = 'nested';",
+            ),
+            ("app/node_modules/dep/package.json", r#"{"main":"index.js"}"#),
+            ("app/node_modules/dep/index.js", "exports.version = 'hoisted';"),
+        ],
+    );
+    std::os::unix::fs::symlink("../store/linked", folder.join("app/node_modules/linked")).unwrap();
+    let compiled = run(kvik(), &folder, &["compile", "-o", "bin/app", "app/main.mjs"]);
+    assert_eq!(compiled.code, Some(0), "{}", compiled.stderr);
+    std::fs::remove_dir_all(folder.join("app")).unwrap();
+    let ran = run(&folder.join("bin/app"), &folder, &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout, "true nested true hoisted\n");
+}
+
+#[test]
+fn a_module_can_be_bundled_as_both_code_and_text() {
+    let folder = project(
+        "code-and-text",
+        &[
+            (
+                "app/main.mts",
+                r#"
+            import { value } from "./value.mjs";
+            import source from "./value.mjs" with { type: "text" };
+            const answer: number = value;
+            console.log(answer, source.includes("export const value"));
+        "#,
+            ),
+            ("app/value.mjs", "export const value = 42;"),
+        ],
+    );
+    let compiled = run(kvik(), &folder, &["compile", "-o", "bin/app", "app/main.mts"]);
+    assert_eq!(compiled.code, Some(0), "{}", compiled.stderr);
+    std::fs::remove_dir_all(folder.join("app")).unwrap();
+    let ran = run(&folder.join("bin/app"), &folder, &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout, "42 true\n");
+}
+
+#[test]
+fn optional_requires_keep_their_runtime_error_and_do_not_block_compilation() {
+    let folder = project(
+        "optional-require",
+        &[(
+            "app/main.cjs",
+            r#"
+        try { require("missing-optional-package"); } catch (error) { console.log(error.code); }
+        try { require("./missing-file.cjs"); } catch (error) { console.log(error.code); }
+    "#,
+        )],
+    );
+    let compiled = run(kvik(), &folder, &["compile", "-o", "bin/app", "app/main.cjs"]);
+    assert_eq!(compiled.code, Some(0), "{}", compiled.stderr);
+    std::fs::remove_dir_all(folder.join("app")).unwrap();
+    let ran = run(&folder.join("bin/app"), &folder, &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout, "MODULE_NOT_FOUND\nMODULE_NOT_FOUND\n");
+}
+
+#[test]
+fn sloppy_commonjs_and_hashbangs_keep_their_script_semantics() {
+    let folder = project(
+        "sloppy",
+        &[(
+            "app/main.cjs",
+            r#"#!/usr/bin/env node
+        console.log("\033[1m" === "\u001b[1m");
+        const value = { answer: 42 };
+        with (value) { console.log(answer); }
+        return;
+    "#,
+        )],
+    );
+    let compiled = run(kvik(), &folder, &["compile", "-o", "bin/app", "app/main.cjs"]);
+    assert_eq!(compiled.code, Some(0), "{}", compiled.stderr);
+    std::fs::remove_dir_all(folder.join("app")).unwrap();
+    let ran = run(&folder.join("bin/app"), &folder, &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout, "true\n42\n");
+}
+
+#[test]
+fn caught_dynamic_imports_and_native_addons_preserve_their_runtime_errors() {
+    let folder = project(
+        "caught-loads",
+        &[
+            (
+                "app/main.mjs",
+                r#"
+            import { createRequire } from "node:module";
+            const require = createRequire(import.meta.url);
+            try { await import("not-installed"); } catch (error) { console.log(error.code); }
+            try { await import("./data.json"); } catch (error) { console.log(error.code); }
+            try { require("./addon.node"); } catch (error) { console.log(error.code); }
+            console.log(require.resolve("./page.html").endsWith("/page.html"));
+            try { await import("pkg/private"); } catch (error) { console.log(error.code); }
+            console.log(require("pkg"));
+        "#,
+            ),
+            ("app/page.html", "not javascript"),
+            ("app/data.json", "{}"),
+            ("app/addon.node", "not a native addon"),
+            ("app/node_modules/pkg/package.json", r#"{"exports":"./main.cjs"}"#),
+            ("app/node_modules/pkg/main.cjs", "module.exports = 'public';"),
+        ],
+    );
+    let compiled = run(kvik(), &folder, &["compile", "-o", "bin/app", "app/main.mjs"]);
+    assert_eq!(compiled.code, Some(0), "{}", compiled.stderr);
+    std::fs::remove_dir_all(folder.join("app")).unwrap();
+    let ran = run(&folder.join("bin/app"), &folder, &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(
+        ran.stdout,
+        "ERR_MODULE_NOT_FOUND\nERR_IMPORT_ATTRIBUTE_MISSING\nERR_DLOPEN_FAILED\ntrue\nERR_PACKAGE_PATH_NOT_EXPORTED\npublic\n"
+    );
+}
+
+#[test]
+fn a_json_import_without_an_attribute_is_rejected_before_writing_an_executable() {
+    let folder = project(
+        "json-attribute",
+        &[
+            ("main.mjs", "import data from './data.json'; console.log(data);"),
+            ("data.json", "{}"),
+        ],
+    );
+    let compiled = run(kvik(), &folder, &["compile", "-o", "app", "main.mjs"]);
+    assert_eq!(compiled.code, Some(1));
+    assert!(
+        compiled
+            .stderr
+            .contains("a .json module needs the import attribute type: \"json\""),
+        "{}",
+        compiled.stderr
+    );
+    assert!(!folder.join("app").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hoisted_linked_package_keeps_its_exports_and_subpaths_without_a_direct_realpath_import() {
+    let folder = project(
+        "linked-exports",
+        &[
+            ("app/package.json", r#"{"type":"module"}"#),
+            (
+                "app/main.mjs",
+                "import { x } from 'linked'; import { y } from 'linked/sub'; console.log(x, y);",
+            ),
+            (
+                "app/store/linked/package.json",
+                r#"{"name":"linked","exports":{".":"./main.mjs","./sub":"./sub.mjs"}}"#,
+            ),
+            ("app/store/linked/main.mjs", "export const x = 'main';"),
+            ("app/store/linked/sub.mjs", "export const y = 'sub';"),
+        ],
+    );
+    std::fs::create_dir(folder.join("node_modules")).unwrap();
+    std::os::unix::fs::symlink("../app/store/linked", folder.join("node_modules/linked")).unwrap();
+    let compiled = run(kvik(), &folder, &["compile", "-o", "bin/app", "app/main.mjs"]);
+    assert_eq!(compiled.code, Some(0), "{}", compiled.stderr);
+    std::fs::remove_dir_all(folder.join("app")).unwrap();
+    std::fs::remove_dir_all(folder.join("node_modules")).unwrap();
+    let ran = run(&folder.join("bin/app"), &folder, &[]);
+    assert_eq!(ran.code, Some(0), "{}", ran.stderr);
+    assert_eq!(ran.stdout, "main sub\n");
+}

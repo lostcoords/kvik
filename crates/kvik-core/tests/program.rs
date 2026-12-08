@@ -67,9 +67,8 @@ fn a_compile_names_an_import_that_is_no_file() {
     assert_eq!(
         error.to_string(),
         format!(
-            "{} imports ./gone.ts, and {} is no file",
-            source.join("main.ts").display(),
-            source.join("gone.ts").display()
+            "{} imports ./gone.ts: module not found",
+            source.join("main.ts").display()
         )
     );
 }

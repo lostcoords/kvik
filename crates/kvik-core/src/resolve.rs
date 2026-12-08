@@ -4,7 +4,7 @@
 //! that pnpm links is one module. Each `package.json` and each real path is read once, as Node caches them.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -150,6 +150,27 @@ pub(crate) enum Failure {
     InvalidConfig(PathBuf),
 }
 
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotFound => f.write_str("module not found"),
+            Self::Folder(path) => write!(f, "directory imports are not supported: {}", path.display()),
+            Self::NotExported { subpath, package_json } => write!(
+                f,
+                "package subpath '{subpath}' is not exported by {}",
+                package_json.display()
+            ),
+            Self::ImportNotDefined(_) => f.write_str("package import is not defined"),
+            Self::InvalidTarget {
+                field,
+                target,
+                package_json,
+            } => write!(f, "invalid {field} target '{target}' in {}", package_json.display()),
+            Self::InvalidConfig(path) => write!(f, "invalid package config {}", path.display()),
+        }
+    }
+}
+
 /// The fields of a `package.json` that the resolution reads.
 #[derive(Debug)]
 struct Package {
@@ -172,10 +193,20 @@ impl Package {
 /// each file that it resolved.
 #[derive(Debug, Default)]
 pub(crate) struct Resolvers {
+    embedded: Option<Embedded>,
     /// The `package.json` of each folder, or `None` for a folder with none.
     packages: RefCell<HashMap<PathBuf, Option<Rc<Package>>>>,
     real_paths: RefCell<HashMap<PathBuf, PathBuf>>,
     formats: RefCell<HashMap<PathBuf, Format>>,
+}
+
+/// The files of an executable, with its relocated root and its path aliases.
+#[derive(Debug)]
+struct Embedded {
+    folder: PathBuf,
+    files: HashMap<PathBuf, Option<String>>,
+    directories: HashSet<PathBuf>,
+    aliases: HashMap<PathBuf, PathBuf>,
 }
 
 /// What a path is, after its links.
@@ -191,6 +222,100 @@ impl Resolvers {
         Self::default()
     }
 
+    /// Resolve and read modules only from the executable's files.
+    pub(crate) fn embedded(
+        folder: PathBuf,
+        files: HashMap<PathBuf, Option<String>>,
+        aliases: HashMap<PathBuf, PathBuf>,
+        formats: HashMap<PathBuf, Format>,
+    ) -> Self {
+        let directories = files
+            .keys()
+            .flat_map(|path| path.ancestors().skip(1).map(Path::to_path_buf))
+            .collect();
+        Self {
+            embedded: Some(Embedded {
+                folder,
+                files,
+                directories,
+                aliases,
+            }),
+            formats: RefCell::new(formats),
+            ..Self::default()
+        }
+    }
+
+    /// Read a module or package manifest from the same filesystem used for resolution.
+    pub(crate) fn read(&self, path: &Path) -> std::io::Result<String> {
+        match &self.embedded {
+            Some(embedded) => embedded.files.get(&self.path(path)).cloned().flatten().ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::NotFound, "file is not in the compiled program")
+            }),
+            None => std::fs::read_to_string(path),
+        }
+    }
+
+    /// The filename shown to JavaScript for an embedded module.
+    pub(crate) fn display_path(&self, path: &Path) -> PathBuf {
+        match &self.embedded {
+            Some(embedded) => embedded.folder.join(
+                self.path(path)
+                    .strip_prefix(crate::program::VIRTUAL_ROOT)
+                    .unwrap_or(path),
+            ),
+            None => path.to_path_buf(),
+        }
+    }
+
+    /// The package manifests read while resolving the graph.
+    pub(crate) fn package_paths(&self) -> Vec<PathBuf> {
+        self.packages
+            .borrow()
+            .values()
+            .filter_map(|package| package.as_ref().map(|package| self.real_path(&package.json_path())))
+            .collect()
+    }
+
+    /// The symlinked paths read while resolving the graph, with their final targets.
+    pub(crate) fn aliases(&self) -> Vec<(PathBuf, PathBuf)> {
+        let paths = self.real_paths.borrow();
+        paths
+            .iter()
+            .filter(|(path, target)| {
+                path != target
+                    && path
+                        .parent()
+                        .and_then(|parent| paths.get(parent))
+                        .zip(path.file_name())
+                        .is_none_or(|(parent, name)| parent.join(name) != **target)
+            })
+            .map(|(path, target)| (path.clone(), target.clone()))
+            .collect()
+    }
+
+    /// A relocated or aliased path in an embedded graph.
+    fn path(&self, path: &Path) -> PathBuf {
+        let Some(embedded) = &self.embedded else {
+            return path.to_path_buf();
+        };
+        let path = normal(path);
+        let relocated = if path.starts_with(crate::program::VIRTUAL_ROOT) {
+            path.clone()
+        } else if let Ok(below) = path.strip_prefix(&embedded.folder) {
+            Path::new(crate::program::VIRTUAL_ROOT).join(below)
+        } else {
+            path.clone()
+        };
+        for candidate in [&path, &relocated] {
+            for parent in candidate.ancestors() {
+                if let Some(target) = embedded.aliases.get(parent) {
+                    return normal(&target.join(candidate.strip_prefix(parent).unwrap_or(Path::new(""))));
+                }
+            }
+        }
+        relocated
+    }
+
     /// The module that `base`, a file, names `name` for `kind`.
     pub(crate) fn resolve(&self, kind: Kind, base: &Path, name: &str) -> Result<Resolved, Failure> {
         if name.starts_with("node:") {
@@ -199,6 +324,7 @@ impl Resolvers {
         if NODE_MODULES.contains(&name) {
             return Ok(Resolved::Builtin(format!("node:{name}")));
         }
+        let base = self.path(base);
         let folder = base.parent().unwrap_or(Path::new("/"));
         let path = match kind {
             Kind::Import => self.import(folder, name)?,
@@ -225,21 +351,21 @@ impl Resolvers {
 
     /// The format of the file `path`, which they resolved.
     pub(crate) fn format(&self, path: &Path) -> Option<Format> {
-        self.formats.borrow().get(path).copied()
+        self.formats.borrow().get(&self.path(path)).copied()
     }
 
     /// Give the file `path` the format that the load of its source found.
     pub(crate) fn set_format(&self, path: &Path, format: Format) {
-        self.formats.borrow_mut().insert(path.to_path_buf(), format);
+        self.formats.borrow_mut().insert(self.path(path), format);
     }
 
     /// The file of an `import` of `name` in `folder`, as `ESM_RESOLVE` of Node finds it.
     fn import(&self, folder: &Path, name: &str) -> Result<PathBuf, Failure> {
         if let Some(path) = file_url(name) {
-            return exact_file(&path);
+            return self.exact_file(&path);
         }
         if is_path(name) {
-            return exact_file(&normal(&folder.join(name)));
+            return self.exact_file(&normal(&folder.join(name)));
         }
         if name.starts_with('#') {
             return self.package_imports(Kind::Import, folder, name);
@@ -277,7 +403,7 @@ impl Resolvers {
                 continue;
             }
             let root = parent.join("node_modules").join(package_name);
-            if entry(&root) != Entry::Folder {
+            if self.entry(&root) != Entry::Folder {
                 continue;
             }
             let package = self.package_json(&root)?;
@@ -288,8 +414,8 @@ impl Resolvers {
             }
             let path = root.join(subpath.strip_prefix("./").unwrap_or_default());
             return match (kind, subpath.as_str()) {
-                (Kind::Import, ".") => legacy_main(&root, package.as_deref()),
-                (Kind::Import, _) => exact_file(&path),
+                (Kind::Import, ".") => self.legacy_main(&root, package.as_deref()),
+                (Kind::Import, _) => self.exact_file(&path),
                 (Kind::Require, _) => self.file_or_folder(&path),
             };
         }
@@ -329,7 +455,7 @@ impl Resolvers {
             package_json: package.json_path(),
         };
         let path = target.ok_or_else(not_exported)?;
-        if is_file(&path) {
+        if self.is_file(&path) {
             Ok(path)
         } else {
             Err(Failure::NotFound)
@@ -349,7 +475,7 @@ impl Resolvers {
         let path = self
             .match_key(kind, package, name, imports, true)?
             .ok_or_else(not_defined)?;
-        if !path.is_absolute() || is_file(&path) {
+        if !path.is_absolute() || self.is_file(&path) {
             Ok(path)
         } else {
             Err(Failure::NotFound)
@@ -474,19 +600,19 @@ impl Resolvers {
             ["", ".js", ".json", ".node"].into_iter().find_map(|suffix| {
                 let mut file = base.as_os_str().to_owned();
                 file.push(suffix);
-                Some(PathBuf::from(file)).filter(|file| is_file(file))
+                Some(PathBuf::from(file)).filter(|file| self.is_file(file))
             })
         };
         let index = |folder: &Path| {
             ["index.js", "index.json", "index.node"]
                 .into_iter()
                 .map(|index| folder.join(index))
-                .find(|file| is_file(file))
+                .find(|file| self.is_file(file))
         };
         if let Some(file) = as_file(path) {
             return Ok(file);
         }
-        if entry(path) != Entry::Folder {
+        if self.entry(path) != Entry::Folder {
             return Err(Failure::NotFound);
         }
         if let Some(main) = self.package_json(path)?.and_then(|package| package.main.clone()) {
@@ -517,7 +643,7 @@ impl Resolvers {
             return Ok(known.clone());
         }
         let file = folder.join("package.json");
-        let package = match std::fs::read_to_string(&file) {
+        let package = match self.read(&file) {
             Ok(text) => {
                 let json = json::parse(&text).ok_or_else(|| Failure::InvalidConfig(file.clone()))?;
                 let text_of = |key: &str| json.get(key).and_then(Json::as_str).map(str::to_owned);
@@ -539,6 +665,9 @@ impl Resolvers {
     /// The real path of `path`, without links: the real path of its folder, which is read once, and its name, or the
     /// target of its link.
     fn real_path(&self, path: &Path) -> PathBuf {
+        if self.embedded.is_some() {
+            return self.path(path);
+        }
         if let Some(real) = self.real_paths.borrow().get(path) {
             return real.clone();
         }
@@ -558,7 +687,7 @@ impl Resolvers {
     }
 
     /// The format of the file `path`, by its extension and the `type` of its package.
-    fn file_format(&self, path: &Path) -> Format {
+    pub(crate) fn file_format(&self, path: &Path) -> Format {
         match path.extension().and_then(|extension| extension.to_str()) {
             Some("mjs" | "ts" | "mts") => Format::Module,
             Some("cjs") => Format::CommonJs,
@@ -575,47 +704,57 @@ impl Resolvers {
             Some(_) => Format::Other,
         }
     }
-}
 
-/// What `path` is, after its links.
-fn entry(path: &Path) -> Entry {
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.is_dir() => Entry::Folder,
-        Ok(_) => Entry::File,
-        Err(_) => Entry::Missing,
-    }
-}
-
-fn is_file(path: &Path) -> bool {
-    entry(path) == Entry::File
-}
-
-/// `path` when it is a file; a folder is an error of its own, as an `import` names files only.
-fn exact_file(path: &Path) -> Result<PathBuf, Failure> {
-    match entry(path) {
-        Entry::File => Ok(path.to_path_buf()),
-        Entry::Folder => Err(Failure::Folder(path.to_path_buf())),
-        Entry::Missing => Err(Failure::NotFound),
-    }
-}
-
-/// The main file of the package of `root` with no `exports`, as `legacyMainResolve` of Node finds it.
-fn legacy_main(root: &Path, package: Option<&Package>) -> Result<PathBuf, Failure> {
-    if let Some(main) = package.and_then(|package| package.main.as_deref()) {
-        let main = normal(&root.join(main));
-        for suffix in ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"] {
-            let mut path = main.clone().into_os_string();
-            path.push(suffix);
-            if is_file(Path::new(&path)) {
-                return Ok(path.into());
-            }
+    /// What `path` is, after its links.
+    fn entry(&self, path: &Path) -> Entry {
+        if let Some(embedded) = &self.embedded {
+            let path = self.path(path);
+            return if embedded.files.contains_key(&path) {
+                Entry::File
+            } else if embedded.directories.contains(&path) {
+                Entry::Folder
+            } else {
+                Entry::Missing
+            };
+        }
+        match std::fs::metadata(path) {
+            Ok(metadata) if metadata.is_dir() => Entry::Folder,
+            Ok(_) => Entry::File,
+            Err(_) => Entry::Missing,
         }
     }
-    ["index.js", "index.json", "index.node"]
-        .into_iter()
-        .map(|index| root.join(index))
-        .find(|path| is_file(path))
-        .ok_or(Failure::NotFound)
+
+    fn is_file(&self, path: &Path) -> bool {
+        self.entry(path) == Entry::File
+    }
+
+    /// `path` when it is a file; a folder is an error of its own, as an `import` names files only.
+    fn exact_file(&self, path: &Path) -> Result<PathBuf, Failure> {
+        match self.entry(path) {
+            Entry::File => Ok(path.to_path_buf()),
+            Entry::Folder => Err(Failure::Folder(path.to_path_buf())),
+            Entry::Missing => Err(Failure::NotFound),
+        }
+    }
+
+    /// The main file of the package of `root` with no `exports`, as `legacyMainResolve` of Node finds it.
+    fn legacy_main(&self, root: &Path, package: Option<&Package>) -> Result<PathBuf, Failure> {
+        if let Some(main) = package.and_then(|package| package.main.as_deref()) {
+            let main = normal(&root.join(main));
+            for suffix in ["", ".js", ".json", ".node", "/index.js", "/index.json", "/index.node"] {
+                let mut path = main.clone().into_os_string();
+                path.push(suffix);
+                if self.is_file(Path::new(&path)) {
+                    return Ok(path.into());
+                }
+            }
+        }
+        ["index.js", "index.json", "index.node"]
+            .into_iter()
+            .map(|index| root.join(index))
+            .find(|path| self.is_file(path))
+            .ok_or(Failure::NotFound)
+    }
 }
 
 /// The path of a `file:` URL.

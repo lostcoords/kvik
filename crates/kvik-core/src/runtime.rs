@@ -145,12 +145,17 @@ impl Runtime {
     pub fn new(options: Options) -> Result<Self, Error> {
         let reporter = Reporter::new();
         let engine = Engine::new(STACK);
+        let resolvers = Rc::new(
+            options
+                .program
+                .as_ref()
+                .map_or_else(Resolvers::new, crate::Program::resolvers),
+        );
         let mut modules = Modules::new(crate::baked::MODULES);
         if let Some(program) = options.program {
             modules.insert_program(program);
         }
         let modules = Rc::new(RefCell::new(modules));
-        let resolvers = Rc::new(Resolvers::new());
         engine.set_loader(ModuleLoader {
             modules: Rc::clone(&modules),
             resolvers: Rc::clone(&resolvers),
