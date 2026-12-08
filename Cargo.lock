@@ -725,6 +725,8 @@ dependencies = [
  "kvik-build",
  "kvik-core",
  "kvik-web",
+ "libc",
+ "rustix",
  "tokio",
 ]
 

@@ -10,20 +10,45 @@ interface ImportMeta {
   readonly main: boolean;
 }
 
-/** Run `callback` once after `delay` milliseconds with `args`. A missing, negative, or not finite delay is 0. */
-declare function setTimeout<A extends unknown[]>(callback: (...args: A) => void, delay?: number, ...args: A): number;
+/** A timer of `setTimeout` or `setInterval`, as in Node. Its number is its id for `clearTimeout`. */
+interface Timeout extends Disposable {
+  /** Make the timer keep the program alive, which it does from its start. */
+  ref: () => this;
+  /** Let the program end while the timer waits. */
+  unref: () => this;
+  /** Whether the timer keeps the program alive. */
+  hasRef: () => boolean;
+  /** Start the delay again from now, also after the timer ran once. A cleared timer stays cleared. */
+  refresh: () => this;
+  /** Clear the timer. */
+  close: () => this;
+  [Symbol.toPrimitive]: () => number;
+}
+
+/** An immediate of `setImmediate`, as in Node. */
+interface Immediate extends Disposable {
+  ref: () => this;
+  unref: () => this;
+  hasRef: () => boolean;
+}
+
+/**
+ * Run `callback` once after `delay` milliseconds with `args`, with the timer as `this`. A delay below 1, past
+ * 2^31 - 1, or no number is 1 ms, as in Node.
+ */
+declare function setTimeout<A extends unknown[]>(callback: (...args: A) => void, delay?: number, ...args: A): Timeout;
 // biome-ignore lint/suspicious/noConfusingVoidType: a callback with one ignored parameter, such as the `resolve` of a promise, runs with no arguments.
-declare function setTimeout(callback: (_: void) => void, delay?: number): number;
+declare function setTimeout(callback: (_: void) => void, delay?: number): Timeout;
 /** Run `callback` every `delay` milliseconds until `clearInterval`. `setTimeout` and `setInterval` share one id space. */
-declare function setInterval<A extends unknown[]>(callback: (...args: A) => void, delay?: number, ...args: A): number;
-/** Stop a timer. An unknown id does nothing. */
-declare function clearTimeout(id?: number): void;
-/** Stop a timer. An unknown id does nothing. */
-declare function clearInterval(id?: number): void;
+declare function setInterval<A extends unknown[]>(callback: (...args: A) => void, delay?: number, ...args: A): Timeout;
+/** Stop a timer, given as its handle or its id. Anything else does nothing. */
+declare function clearTimeout(timer?: Timeout | string | number | null): void;
+/** Stop a timer, given as its handle or its id. Anything else does nothing. */
+declare function clearInterval(timer?: Timeout | string | number | null): void;
 /** Run `callback` with `args` in the immediates phase of the next turn of the loop, after the I/O callbacks. */
-declare function setImmediate<A extends unknown[]>(callback: (...args: A) => void, ...args: A): number;
-/** Stop an immediate. An unknown id does nothing. */
-declare function clearImmediate(id?: number): void;
+declare function setImmediate<A extends unknown[]>(callback: (...args: A) => void, ...args: A): Immediate;
+/** Stop an immediate. Anything but an `Immediate` does nothing. */
+declare function clearImmediate(immediate?: Immediate | null): void;
 
 /** Report `error` as a fault of the runtime without a throw, as the web `reportError` does. */
 declare function reportError(error: unknown): void;
@@ -73,3 +98,11 @@ declare function queueMicrotask(callback: () => void): void;
 declare function atob(data: string): string;
 /** The base64 text of the binary string `data`. A character above U+00FF throws a `DOMException`. */
 declare function btoa(data: string): string;
+
+/** The stack trace API of V8, which QuickJS-NG has. */
+interface ErrorConstructor {
+  /** Set `target.stack` to the stack of now, without the frames from `hide` on. */
+  captureStackTrace: (target: object, hide?: (...args: never[]) => unknown) => void;
+  /** The most frames that a stack keeps. */
+  stackTraceLimit: number;
+}

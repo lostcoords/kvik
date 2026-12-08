@@ -749,10 +749,7 @@ export function wrappedError(code: string, text: string, failure: WrappedFailure
   error.errno = -failure.errno;
   error.syscall = failure.syscall;
   error.path = failure.path;
-  (Error as unknown as { captureStackTrace: (error: Error, hide: unknown) => void }).captureStackTrace(
-    error,
-    wrappedError,
-  );
+  Error.captureStackTrace(error, wrappedError);
   return error;
 }
 

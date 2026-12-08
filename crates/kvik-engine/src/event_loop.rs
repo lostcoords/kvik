@@ -15,15 +15,15 @@
 //!   ([`Ctx::run_main`]), so its promises run before its ticks.
 //! - A **turn** runs the phases of Node in order: the timers that are due, the completions, and the immediates that
 //!   were queued before the phase began.
-//! - A **handle** keeps the loop alive: a timer, or a [`Hold`] that the host owns for a socket, a child process, or a
-//!   terminal. A hold that was unreferenced does not. A completion holds one until it runs.
+//! - A **handle** keeps the loop alive: a timer, an immediate, or a [`Hold`] that the host owns for a socket, a child
+//!   process, or a terminal. One that was unreferenced does not. A completion holds one until it runs.
 //!
 //! An exception that no JavaScript catches goes to the hook of [`Engine::set_uncaught`], and the host decides: Node
 //! prints it and exits.
 
 use std::any::Any;
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -261,6 +261,8 @@ impl Default for Clock {
 struct Timers {
     entries: HashMap<u64, Timer>,
     queue: BTreeMap<(Instant, u64), u64>,
+    /// The timers that do not keep the loop alive, as `unref` makes them in Node.
+    unreferenced: HashSet<u64>,
     next_id: u64,
     next_seq: u64,
     clock: Clock,
@@ -303,6 +305,7 @@ impl Timers {
     fn remove(&mut self, id: u64) -> Option<Timer> {
         let timer = self.entries.remove(&id)?;
         self.queue.remove(&(timer.deadline, timer.seq));
+        self.unreferenced.remove(&id);
         Some(timer)
     }
 
@@ -336,6 +339,8 @@ struct Immediates {
     next: u64,
     /// Each callback with the async context of its set.
     queue: BTreeMap<u64, (Persistent, Option<Persistent>)>,
+    /// The immediates that do not keep the loop alive, as `unref` makes them in Node.
+    unreferenced: HashSet<u64>,
 }
 
 /// A promise that was rejected with no handler, and has none yet.
@@ -402,12 +407,19 @@ impl EventLoop {
 
     /// What the host does after a turn.
     fn status(&self) -> Turn {
-        if !self.queue.inbox.is_empty() || !self.immediates.borrow().queue.is_empty() {
+        if !self.queue.inbox.is_empty() {
             return Turn::Ready;
         }
         let timers = self.timers.borrow();
-        if timers.entries.is_empty() && self.queue.holds.get() == 0 {
+        let immediates = self.immediates.borrow();
+        if timers.entries.len() == timers.unreferenced.len()
+            && immediates.queue.len() == immediates.unreferenced.len()
+            && self.queue.holds.get() == 0
+        {
             return Turn::Done;
+        }
+        if !immediates.queue.is_empty() {
+            return Turn::Ready;
         }
         Turn::Wait(timers.queue.first_key_value().map(|(&(deadline, _), _)| deadline))
     }
@@ -553,13 +565,14 @@ fn run_immediates(ctx: Ctx<'_>) {
     let barrier = state.immediates.borrow().next;
     loop {
         let kept = {
-            let mut immediates = state.immediates.borrow_mut();
+            let immediates = &mut *state.immediates.borrow_mut();
             let Some(entry) = immediates.queue.first_entry() else {
                 return;
             };
             if *entry.key() >= barrier {
                 return;
             }
+            immediates.unreferenced.remove(entry.key());
             entry.remove()
         };
         let (kept, context) = kept;
@@ -573,12 +586,19 @@ impl Engine {
     /// Run one iteration of the loop without blocking, with the phases of Node: the timers that are due, the
     /// completions, and the immediates that were queued before the phase began. Each callback is a macrotask with a
     /// checkpoint after it. A timer or a completion that a callback adds waits for the next turn, and so does the
-    /// immediate that an immediate adds.
+    /// immediate that an immediate adds. A loop that nothing keeps alive runs nothing, as `uv_run` of libuv 1.45 and
+    /// later checks before and after the timers: an unreferenced timer or immediate does not run then.
     ///
     /// Call it from the host, outside JavaScript.
     pub fn turn(&self) -> Turn {
         let ctx = self.ctx();
+        if state(ctx).status() == Turn::Done {
+            return Turn::Done;
+        }
         run_timers(ctx);
+        if state(ctx).status() == Turn::Done {
+            return Turn::Done;
+        }
         run_completions(ctx);
         run_immediates(ctx);
         state(ctx).status()
@@ -766,7 +786,31 @@ impl<'js> Ctx<'js> {
 
     /// Cancel the immediate `id`. An immediate that ran or was cleared before does nothing.
     pub fn clear_immediate(self, id: ImmediateId) {
-        let removed = state(self).immediates.borrow_mut().queue.remove(&id.0);
+        let mut immediates = state(self).immediates.borrow_mut();
+        immediates.unreferenced.remove(&id.0);
+        let removed = immediates.queue.remove(&id.0);
+        drop(immediates);
         drop(removed);
+    }
+
+    /// Make the timer `id` keep the loop alive or not, as `ref` and `unref` of Node do. A timer that ran or was
+    /// cleared does nothing.
+    pub fn reference_timer(self, id: TimerId, referenced: bool) {
+        let mut timers = state(self).timers.borrow_mut();
+        if referenced {
+            timers.unreferenced.remove(&id.0);
+        } else if timers.entries.contains_key(&id.0) {
+            timers.unreferenced.insert(id.0);
+        }
+    }
+
+    /// Make the immediate `id` keep the loop alive or not, as [`Ctx::reference_timer`] does for a timer.
+    pub fn reference_immediate(self, id: ImmediateId, referenced: bool) {
+        let mut immediates = state(self).immediates.borrow_mut();
+        if referenced {
+            immediates.unreferenced.remove(&id.0);
+        } else if immediates.queue.contains_key(&id.0) {
+            immediates.unreferenced.insert(id.0);
+        }
     }
 }

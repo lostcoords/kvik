@@ -6,7 +6,7 @@
  * `removeListener`, which a stream overrides.
  */
 
-import { coded, invalidArgType, show } from "kvik:internal/node/errors";
+import { abortError, coded, invalidArgType, show } from "kvik:internal/node/errors";
 import { validateNumber, validateObject } from "kvik:internal/node/validators";
 import { emitWarning } from "kvik:internal/node/warnings";
 import { AbortSignal as Signal, targetListeners } from "kvik:internal/web/events";
@@ -263,14 +263,6 @@ Object.assign(EventEmitter.prototype, {
     return Reflect.ownKeys(this._events).filter((name) => this._events[name] !== undefined);
   },
 });
-
-/** The `AbortError` of Node for an aborted `signal`. */
-function abortError(signal: AbortSignal): Error {
-  return Object.assign(coded(Error, "ABORT_ERR", "The operation was aborted"), {
-    name: "AbortError",
-    cause: signal.reason,
-  });
-}
 
 /** Throw `ERR_INVALID_ARG_TYPE` when `signal` is no `AbortSignal`. */
 function checkSignal(signal: unknown): asserts signal is AbortSignal | undefined {

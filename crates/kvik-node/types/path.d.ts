@@ -1,8 +1,8 @@
 /**
- * POSIX paths, as `node:path` of Node gives them. Each function works on the text: it reads no file. `resolve` and
- * `relative` start in the working folder of the process. Each argument that is no string throws a `TypeError` with the
- * code `ERR_INVALID_ARG_TYPE`. There is no `win32`, and no `matchesGlob`. `node:path` is `node:path/posix`, and each
- * module has its bare name, `path` and `path/posix`.
+ * The paths of Node: POSIX paths, and Windows paths in `win32`. Each function works on the text: it reads no file.
+ * `resolve` and `relative` start in the working folder of the process. Each argument that is no string throws a
+ * `TypeError` with the code `ERR_INVALID_ARG_TYPE`. There is no `matchesGlob`. `node:path` is `node:path/posix`, and
+ * each module has its bare name: `path`, `path/posix`, and `path/win32`.
  */
 declare module "node:path/posix" {
   /** The parts of a path that `format` takes. */
@@ -52,12 +52,14 @@ declare module "node:path/posix" {
     format: (pathObject: FormatInputPathObject) => string;
     /** The parts of `path`. */
     parse: (path: string) => ParsedPath;
-    /** The separator of segments. */
-    readonly sep: "/";
-    /** The separator of the paths in a list, such as `PATH`. */
-    readonly delimiter: ":";
-    /** This object. */
+    /** The separator of segments: `/`, or `\\` in `win32`. */
+    readonly sep: "/" | "\\";
+    /** The separator of the paths in a list, such as `PATH`: `:`, or `;` in `win32`. */
+    readonly delimiter: ":" | ";";
+    /** The POSIX paths. */
     readonly posix: PlatformPath;
+    /** The Windows paths: drive letters, UNC roots, and both slashes as separators. */
+    readonly win32: PlatformPath;
   }
 
   export const resolve: PlatformPath["resolve"];
@@ -74,6 +76,30 @@ declare module "node:path/posix" {
   export const sep: "/";
   export const delimiter: ":";
   export const posix: PlatformPath;
+  export const win32: PlatformPath;
+
+  const path: PlatformPath;
+  export default path;
+}
+
+declare module "node:path/win32" {
+  import type { PlatformPath } from "node:path/posix";
+
+  export const resolve: PlatformPath["resolve"];
+  export const normalize: PlatformPath["normalize"];
+  export const isAbsolute: PlatformPath["isAbsolute"];
+  export const join: PlatformPath["join"];
+  export const relative: PlatformPath["relative"];
+  export const toNamespacedPath: PlatformPath["toNamespacedPath"];
+  export const dirname: PlatformPath["dirname"];
+  export const basename: PlatformPath["basename"];
+  export const extname: PlatformPath["extname"];
+  export const format: PlatformPath["format"];
+  export const parse: PlatformPath["parse"];
+  export const sep: "\\";
+  export const delimiter: ";";
+  export const posix: PlatformPath;
+  export const win32: PlatformPath;
 
   const path: PlatformPath;
   export default path;

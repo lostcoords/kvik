@@ -2,6 +2,7 @@
  * The web classes `Event`, `CustomEvent`, `EventTarget`, `AbortSignal`, and `AbortController` for targets without a
  * tree. `kvik:internal/web` installs them as globals.
  */
+import { referenceTimer } from "kvik:internal/native";
 import { dictionary, domString, stateOf, webClass } from "kvik:internal/web/webidl";
 
 interface EventState {
@@ -316,17 +317,18 @@ export class AbortSignal extends EventTarget {
     return signal;
   }
 
-  /** A signal that aborts with a `TimeoutError` after `milliseconds`. */
+  /** A signal that aborts with a `TimeoutError` after `milliseconds`. Its timer keeps no program alive, as in Node. */
   static timeout(millisecondsValue: number): AbortSignal {
     const milliseconds = Math.trunc(+millisecondsValue);
     if (!Number.isFinite(milliseconds) || milliseconds < 0 || milliseconds > Number.MAX_SAFE_INTEGER) {
       throw new TypeError("the timeout is not a whole number in 0..2^53-1");
     }
     const signal = newSignal();
-    setTimeout(
+    const timer = setTimeout(
       () => signalAbort(signal, domException("The operation was aborted due to timeout", "TimeoutError")),
       milliseconds,
     );
+    referenceTimer(Number(timer), false);
     return signal;
   }
 

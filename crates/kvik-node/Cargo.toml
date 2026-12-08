@@ -1,7 +1,7 @@
 [package]
 name = "kvik-node"
 version.workspace = true
-description = "The modules of Node that need no file, network, or process: node:buffer, node:path, node:url, and the Buffer and global globals."
+description = "The modules of Node that need no file, network, or child process, such as node:buffer, node:path, node:os, node:assert, and node:timers, and the Buffer and global globals."
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -14,6 +14,8 @@ test = false
 
 [dependencies]
 kvik-core.workspace = true
+libc = "0.2"
+rustix = { workspace = true, features = ["process", "system"] }
 
 [dev-dependencies]
 kvik-core = { workspace = true, features = ["testing"] }

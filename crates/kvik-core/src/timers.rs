@@ -97,7 +97,9 @@ pub(crate) fn install(ctx: Ctx<'_>) -> Result<(), Thrown> {
 }
 
 /// Add the natives of the event loop to `object`, the export object of the general native module: `nextTick(callback,
-/// ...args)` for `process.nextTick`, and `asyncContext()` and `setAsyncContext(context)` for `node:async_hooks`.
+/// ...args)` for `process.nextTick`, `asyncContext()` and `setAsyncContext(context)` for `node:async_hooks`, and
+/// `referenceTimer(id, referenced)` and `referenceImmediate(id, referenced)` for `ref` and `unref` of the timers of
+/// Node.
 pub(crate) fn add_loop<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
     let next_tick = Function::new(ctx, "nextTick", 1, |ctx, args| {
         ctx.next_tick(&callback_of(ctx, args, 1)?);
@@ -113,7 +115,17 @@ pub(crate) fn add_loop<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), T
         ctx.set_async_context((!context.is_undefined()).then_some(&context));
         Ok(ctx.undefined())
     })?;
-    object.set("setAsyncContext", set_async_context)
+    object.set("setAsyncContext", set_async_context)?;
+    let reference_timer = Function::new(ctx, "referenceTimer", 2, |ctx, args| {
+        ctx.reference_timer(TimerId::from_js(&args.value(0))?, args.get::<bool>(1)?);
+        Ok(ctx.undefined())
+    })?;
+    object.set("referenceTimer", reference_timer)?;
+    let reference_immediate = Function::new(ctx, "referenceImmediate", 2, |ctx, args| {
+        ctx.reference_immediate(ImmediateId::from_js(&args.value(0))?, args.get::<bool>(1)?);
+        Ok(ctx.undefined())
+    })?;
+    object.set("referenceImmediate", reference_immediate)
 }
 
 /// `queueMicrotask(callback)`: a job that runs `callback` in the async context of now.

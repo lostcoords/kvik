@@ -280,14 +280,14 @@ export class Socket extends Duplex {
     this.destroy(error);
   }
 
-  /** Start the idle timer again, after an activity. */
+  /** Start the idle timer again, after an activity. It keeps no program alive, as in Node. */
   #touch(): void {
     if (this.#timeout === 0) return;
     if (this.#timer !== undefined) clearTimeout(this.#timer);
     this.#timer = setTimeout(() => {
       this.#timer = undefined;
       this.emit("timeout");
-    }, this.#timeout);
+    }, this.#timeout).unref();
   }
 
   /** Emit `timeout` after `timeout` milliseconds without a read or a write; 0 turns it off. */

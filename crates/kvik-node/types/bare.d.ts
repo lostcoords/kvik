@@ -49,3 +49,38 @@ declare module "util/types" {
   export * from "node:util/types";
   export { default } from "node:util/types";
 }
+
+declare module "path/win32" {
+  export * from "node:path/win32";
+  export { default } from "node:path/win32";
+}
+
+declare module "os" {
+  export * from "node:os";
+  export { default } from "node:os";
+}
+
+declare module "assert" {
+  export * from "node:assert";
+  export { default } from "node:assert";
+}
+
+declare module "assert/strict" {
+  export * from "node:assert/strict";
+  export { default } from "node:assert/strict";
+}
+
+declare module "string_decoder" {
+  export * from "node:string_decoder";
+  export { default } from "node:string_decoder";
+}
+
+declare module "timers" {
+  export * from "node:timers";
+  export { default } from "node:timers";
+}
+
+declare module "timers/promises" {
+  export * from "node:timers/promises";
+  export { default } from "node:timers/promises";
+}

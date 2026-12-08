@@ -7,8 +7,8 @@
 
 import { nextTick } from "kvik:internal/native";
 import { encodingOf } from "kvik:internal/node/encoding";
-import { coded, invalidArgType, invalidArgValue, unknownEncoding } from "kvik:internal/node/errors";
-import { validateInteger } from "kvik:internal/node/validators";
+import { abortError, coded, invalidArgType, invalidArgValue, unknownEncoding } from "kvik:internal/node/errors";
+import { validateFunction, validateInteger } from "kvik:internal/node/validators";
 import { AbortSignal as Signal } from "kvik:internal/web/events";
 import { Buffer } from "node:buffer";
 import EventEmitter from "node:events";
@@ -293,14 +293,6 @@ const notImplemented = (method: string): Error =>
 const multipleCallback = (): Error => coded(Error, "ERR_MULTIPLE_CALLBACK", "Callback called multiple times");
 const invalidChunk = (chunk: unknown): Error =>
   invalidArgType("chunk", "of type string or an instance of Buffer, TypedArray, or DataView", chunk);
-
-/** The `AbortError` of Node, with the reason of `signal` as its cause. */
-function abortError(signal?: AbortSignal): Error {
-  const error = coded(Error, "ABORT_ERR", "The operation was aborted");
-  error.name = "AbortError";
-  if (signal !== undefined) error.cause = signal.reason;
-  return error;
-}
 
 /** Destroy `this`: set the error, call `_destroy`, and emit `error` and `close` in a later tick. */
 function destroy(this: Streaming, error?: Error | null, callback?: Callback): Streaming {
@@ -1386,10 +1378,6 @@ function operate(run: (signal: AbortSignal) => AsyncIterable<unknown>, options?:
 /** Throw the `AbortError` of `signal` when it aborted. */
 function checkAborted(signal?: AbortSignal): void {
   if (signal?.aborted) throw abortError(signal);
-}
-
-function validateFunction(value: unknown, name: string): asserts value is (...args: unknown[]) => unknown {
-  if (typeof value !== "function") throw invalidArgType(name, "of type function", value);
 }
 
 readableProto.map = function map(this: Reading, fn: unknown, options?: { signal?: AbortSignal }) {

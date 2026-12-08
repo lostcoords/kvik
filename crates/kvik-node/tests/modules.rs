@@ -40,19 +40,28 @@ async fn each_module_has_a_default_export_and_named_exports() {
         import promises, { pipeline } from "node:stream/promises";
         import util, { format, types } from "node:util";
         import utilTypes, { isDate } from "node:util/types";
-        globalThis.result = JSON.stringify([
+        import win32, { posix as win32Posix } from "node:path/win32";
+        import os, { homedir } from "node:os";
+        import assert, { strictEqual } from "node:assert";
+        import strict, { equal } from "node:assert/strict";
+        import decoders, { StringDecoder } from "node:string_decoder";
+        import timers, { setTimeout as timeout } from "node:timers";
+        import timerPromises, { setTimeout as sleep } from "node:timers/promises";
+        const checks = [
           buffer.Buffer === Buffer, path.join === join, path.posix === path, posix === path, posixPath === path,
           url.fileURLToPath === fileURLToPath, url.URL === URL, url.URLSearchParams === URLSearchParams,
           stream === Stream, stream.Readable === Readable, stream.promises === promises, promises.pipeline === pipeline,
           util.format === format, util.types === types, utilTypes === types, utilTypes.isDate === isDate,
-        ]);
+          path.win32 === win32, win32Posix === path, win32.win32 === win32, os.homedir === homedir,
+          assert.strictEqual === strictEqual, assert.strict === strict, strict.equal === strictEqual, equal === strictEqual,
+          decoders.StringDecoder === StringDecoder, timers.setTimeout === timeout, timeout === globalThis.setTimeout,
+          timers.promises === timerPromises, timerPromises.setTimeout === sleep,
+        ];
+        globalThis.result = JSON.stringify(checks.flatMap((same, index) => (same ? [] : [index])));
         "#,
     )
     .await;
-    assert_eq!(
-        result,
-        "[true,true,true,true,true,true,true,true,true,true,true,true,true,true,true,true]"
-    );
+    assert_eq!(result, "[]", "the indexes of the checks that failed");
 }
 
 #[tokio::test(flavor = "local")]
@@ -69,11 +78,23 @@ async fn a_bare_name_is_the_module_of_node() {
         import { finished } from "stream/promises";
         import { format } from "util";
         import { isDate } from "util/types";
-        globalThis.result = [Buffer.from("a").toString("hex"), path.join("a", "b"), fileURLToPath("file:///x"), join("c", "d"), basename("/e/f"), typeof Readable.from, typeof finished, format("%d", 3), isDate(new Date())].join(" ");
+        import { join as winJoin } from "path/win32";
+        import { EOL } from "os";
+        import { ok } from "assert";
+        import { deepEqual } from "assert/strict";
+        import { StringDecoder } from "string_decoder";
+        import { setImmediate } from "timers";
+        import { scheduler } from "timers/promises";
+        ok(true);
+        deepEqual([1], [1]);
+        globalThis.result = [Buffer.from("a").toString("hex"), path.join("a", "b"), fileURLToPath("file:///x"), join("c", "d"), basename("/e/f"), typeof Readable.from, typeof finished, format("%d", 3), isDate(new Date()), winJoin("a", "b"), JSON.stringify(EOL), new StringDecoder().write(Buffer.from("é")), typeof setImmediate, typeof scheduler.wait].join(" ");
         "#,
     )
     .await;
-    assert_eq!(result, "61 a/b /x c/d f function function 3 true");
+    assert_eq!(
+        result,
+        r#"61 a/b /x c/d f function function 3 true a\b "\n" é function function"#
+    );
 }
 
 #[tokio::test(flavor = "local")]

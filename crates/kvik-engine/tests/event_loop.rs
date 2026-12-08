@@ -525,6 +525,61 @@ fn a_native_that_calls_back_into_javascript_does_not_run_a_checkpoint_under_the_
 }
 
 #[test]
+fn an_unreferenced_timer_or_immediate_keeps_no_loop_alive_but_runs_while_another_handle_does() {
+    let rig = Rig::new();
+    let ctx = rig.engine.ctx();
+    let emit = |text: &'static str| {
+        let events = Rc::clone(&rig.events);
+        Function::new(ctx, text, 0, move |ctx, _args| {
+            events.borrow_mut().push(text.to_owned());
+            Ok(ctx.undefined())
+        })
+        .unwrap()
+    };
+    let timer = ctx.start_timer(&emit("timer"), Duration::from_millis(1));
+    let immediate = ctx.set_immediate(&emit("immediate"));
+    ctx.reference_timer(timer, false);
+    ctx.reference_immediate(immediate, false);
+    thread::sleep(Duration::from_millis(5));
+    assert_eq!(rig.engine.turn(), Turn::Done, "nothing referenced keeps the loop alive");
+    assert!(
+        rig.events().is_empty(),
+        "a loop that ends runs no unreferenced handle, as Node"
+    );
+
+    let other = ctx.start_timer(&emit("other"), Duration::from_millis(5));
+    rig.drive();
+    assert_eq!(
+        rig.events(),
+        ["timer", "immediate", "other"],
+        "another timer keeps the loop alive for them"
+    );
+
+    ctx.reference_timer(other, false);
+    ctx.reference_timer(timer, true);
+    assert_eq!(
+        rig.engine.turn(),
+        Turn::Done,
+        "a timer that ran is gone, and its reference does nothing"
+    );
+
+    let late = Persistent::save(&emit("late immediate"));
+    let last = Function::new(ctx, "last", 0, move |ctx, _args| {
+        let immediate = ctx.set_immediate(&Function::from_value(late.restore(ctx)).unwrap());
+        ctx.reference_immediate(immediate, false);
+        Ok(ctx.undefined())
+    })
+    .unwrap();
+    ctx.start_timer(&last, Duration::from_millis(1));
+    rig.drive();
+    assert_eq!(
+        rig.events(),
+        ["timer", "immediate", "other"],
+        "the loop ends after the last referenced timer, before the unreferenced immediate that it set"
+    );
+}
+
+#[test]
 fn a_hold_keeps_the_loop_alive_until_it_drops_or_unreferences_and_a_release_wakes_the_host() {
     let rig = Rig::new();
     let mut hold = rig.engine.ctx().hold();

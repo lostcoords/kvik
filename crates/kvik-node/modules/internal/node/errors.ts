@@ -19,6 +19,11 @@ export function coded<T extends Error>(
 ): T & { code: string } {
   const error = new Class(message) as T & { code: string };
   error.code = code;
+  return withoutInternalFrames(error);
+}
+
+/** `error`, its stack without the frames of the built-in modules at its top, as Node shows only the frames of the user. */
+function withoutInternalFrames<T extends Error>(error: T): T {
   const stack = error.stack ?? "";
   const start = stack.indexOf("\n    at ") + 1;
   const lines = stack.slice(start).split("\n");
@@ -168,4 +173,23 @@ export function unknownEncoding(encoding: unknown): TypeError {
  */
 export function invalidBufferSize(unit: string): RangeError {
   return coded(RangeError, "ERR_INVALID_BUFFER_SIZE", `Buffer size must be a multiple of ${unit}`);
+}
+
+/** The `AbortError` of Node: an aborted operation, with the reason of the signal as its `cause`. */
+class AbortError extends Error {
+  code = "ABORT_ERR";
+
+  constructor(signal?: AbortSignal) {
+    super("The operation was aborted", signal === undefined ? undefined : { cause: signal.reason });
+    this.name = "AbortError";
+  }
+}
+
+/**
+ * The `AbortError` of an operation that `signal` aborted.
+ *
+ * @param signal The signal, whose reason becomes the `cause`.
+ */
+export function abortError(signal?: AbortSignal): Error {
+  return withoutInternalFrames(new AbortError(signal));
 }

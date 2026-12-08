@@ -1,6 +1,10 @@
-/** The code of `node:path/posix`, which `node:path` re-exports. Its declaration is `types/path.d.ts`. */
+/**
+ * The code of `node:path/posix`, which `node:path` re-exports, linked with `win32`. Its declaration is
+ * `types/path.d.ts`.
+ */
 
 import { cwd } from "kvik:internal/node/native";
+import * as windows from "kvik:internal/node/path_win32";
 import { validateObject, validateString } from "kvik:internal/node/validators";
 import type { FormatInputPathObject, ParsedPath, PlatformPath } from "node:path/posix";
 
@@ -288,7 +292,7 @@ export function parse(path: string): ParsedPath {
 export const sep = "/" as const;
 export const delimiter = ":" as const;
 
-export const posix = {
+export const posix: PlatformPath = {
   resolve,
   normalize,
   isAbsolute,
@@ -302,8 +306,25 @@ export const posix = {
   parse,
   sep,
   delimiter,
-  posix: undefined as unknown as PlatformPath,
-};
-posix.posix = posix;
+} as PlatformPath;
+
+/** The Windows paths, linked with these: `posix.win32 === win32` and `win32.posix === posix`. */
+export const win32 = {
+  resolve: windows.resolve,
+  normalize: windows.normalize,
+  isAbsolute: windows.isAbsolute,
+  join: windows.join,
+  relative: windows.relative,
+  toNamespacedPath: windows.toNamespacedPath,
+  dirname: windows.dirname,
+  basename: windows.basename,
+  extname: windows.extname,
+  format: windows.format,
+  parse: windows.parse,
+  sep: "\\",
+  delimiter: ";",
+} as PlatformPath;
+Object.assign(posix, { win32, posix });
+Object.assign(win32, { win32, posix });
 
 export default posix;

@@ -44,6 +44,7 @@ function directiveText(directive: string, value: unknown, options: InspectOption
       return typeof value === "symbol" ? "NaN" : numberText(Number(value));
     case "i":
       if (typeof value === "bigint") return `${value}n`;
+      // biome-ignore lint/correctness/useParseIntRadix: `%i` parses as `parseInt` does with no radix, so `0x10` is 16.
       return typeof value === "symbol" ? "NaN" : numberText(Number.parseInt(value as string));
     case "f":
       return typeof value === "symbol" ? "NaN" : numberText(Number.parseFloat(value as string));

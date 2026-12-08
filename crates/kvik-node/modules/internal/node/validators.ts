@@ -12,6 +12,16 @@ export function validateString(value: unknown, name: string): asserts value is s
 }
 
 /**
+ * Check that `value` is a function.
+ *
+ * @param value The argument.
+ * @param name Its name in the message.
+ */
+export function validateFunction(value: unknown, name: string): asserts value is (...args: unknown[]) => unknown {
+  if (typeof value !== "function") throw invalidArgType(name, "of type function", value);
+}
+
+/**
  * Check that `value` is a number in the range, when the range is given.
  *
  * @param value The argument.
