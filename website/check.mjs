@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { benchmark, runtimes } from "./benchmarks.mjs";
+import { benchmark, metrics, runtimes } from "./benchmarks.mjs";
 
 const website = fileURLToPath(new URL(".", import.meta.url));
 const root = resolve(website, "..");
@@ -75,8 +75,21 @@ for (const path of ["cli", "tui", "benchmarks"]) {
 assert.match(readFileSync(join(output, "404.html"), "utf8"), /name="robots" content="noindex"/);
 assert.ok(readFileSync(join(output, "robots.txt"), "utf8").includes(`${site}/sitemap.xml`));
 
+const transcript = readFileSync(join(output, "benchmarks.txt"), "utf8");
+assert.ok(
+  transcript.startsWith(
+    `Recorded ${benchmark.date} at ${benchmark.commit} (release), ${benchmark.machine.replace(" · ", ", ")}.\n`,
+  ),
+  "the downloadable record matches the published date, commit, and machine",
+);
+assert.ok(
+  transcript.includes(
+    `kvik ${benchmark.versions.kvik}, node v${benchmark.versions["Node.js"]}, bun ${benchmark.versions.Bun}, deno ${benchmark.versions.Deno}. Median of ${benchmark.runs} runs`,
+  ),
+  "the downloadable record matches the published runtime versions and run count",
+);
 const recorded = new Map(
-  readFileSync(join(website, "benchmarks.txt"), "utf8")
+  transcript
     .split("\n")
     .filter((line) => line.startsWith("| "))
     .map((line) => {
@@ -108,26 +121,38 @@ for (const result of benchmark.sizes) {
 }
 
 const home = readFileSync(join(output, "index.html"), "utf8");
-assert.equal((home.match(/class="benchmark-chart"/g) ?? []).length, 3, "charts render without client JavaScript");
-const results = [
-  ...benchmark.cases.map((result) => ({
-    title: result.title,
-    values: result.values.map((value) => value[0]),
-    unit: "ms",
-  })),
-  ...benchmark.sizes.map((result) => ({ ...result, unit: "MiB" })),
-];
-for (const [, figure] of home.matchAll(/<figure class="benchmark-chart">([\s\S]*?)<\/figure>/g)) {
+const detailed = readFileSync(join(output, "docs/benchmarks.html"), "utf8");
+const pattern = /<figure class="benchmark-chart" data-metric="([^"]+)">([\s\S]*?)<\/figure>/g;
+const homeCharts = [...home.matchAll(pattern)];
+const detailCharts = [...detailed.matchAll(pattern)];
+assert.equal(homeCharts.length, 3, "homepage charts render without client JavaScript");
+assert.deepEqual(
+  detailCharts.map((match) => match[2].match(/<strong>([^<]+)<\/strong>/)[1]).sort(),
+  [...benchmark.cases, ...benchmark.sizes].map((result) => result.title).sort(),
+  "the detailed graphs include every recorded workload and binary, including slower and unmeasured results",
+);
+for (const [, metric, figure] of [...homeCharts, ...detailCharts]) {
   const title = figure.match(/<strong>([^<]+)<\/strong>/)[1];
-  const result = results.find((result) => result.title === title);
+  const measurement = metrics[metric];
+  const result = (metric === "size" ? benchmark.sizes : benchmark.cases).find((result) => result.title === title);
   assert.ok(result, `${title}: chart describes a recorded workload`);
+  const measured = metric === "size" ? result.values : result.values.map((value) => value[measurement.column]);
   const values = [...figure.matchAll(/class="benchmark-value">([^<]+)</g)].map((match) => match[1]);
   assert.deepEqual(
     values,
-    result.values.map((value) => `${value.toFixed(1)} ${result.unit}`),
-    `${title}: chart values match its title`,
+    measured.map((value) => (value === null ? "Not measured" : `${value.toFixed(1)} ${measurement.unit}`)),
+    `${title}: chart values match its workload and metric; missing data is not zero`,
+  );
+  assert.ok(
+    figure.includes(`${measurement.label} · ${measurement.unit}`),
+    `${title}: measurement and unit are explicit`,
+  );
+  assert.equal(
+    (figure.match(/class="benchmark-bar"/g) ?? []).length,
+    measured.filter((value) => value !== null).length,
+    `${title}: unmeasured results have no bar`,
   );
 }
 console.log(
-  `Site check passed: ${pages.length} pages, ${links} internal links and assets, recorded benchmark values, and downloadable examples.`,
+  `Site check passed: ${pages.length} pages, ${links} internal links and assets, recorded benchmark values, and ${homeCharts.length + detailCharts.length} server-rendered charts.`,
 );

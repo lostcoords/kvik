@@ -9,9 +9,9 @@ const binary = benchmark.sizes.find((result) => result.name === "Runtime binary"
 
 <template>
   <div class="benchmark-grid">
-    <BenchmarkChart :title="startup.title" unit="ms" :values="startup.values.map((value) => value[0])" />
-    <BenchmarkChart :title="files.title" unit="ms" :values="files.values.map((value) => value[0])" />
-    <BenchmarkChart :title="binary.title" unit="MiB" :values="binary.values" />
+    <BenchmarkChart :title="startup.title" metric="elapsed" :values="startup.values.map((value) => value[0])" />
+    <BenchmarkChart :title="files.title" metric="elapsed" :values="files.values.map((value) => value[0])" />
+    <BenchmarkChart :title="binary.title" metric="size" :values="binary.values" />
   </div>
   <p class="benchmark-caption">
     {{ benchmark.machine }} · {{ benchmark.date }} · median of {{ benchmark.runs }} runs, {{ benchmark.warmups }} warmups.

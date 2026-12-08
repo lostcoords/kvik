@@ -28,12 +28,12 @@ When the copy is ready, change the workflow's push branch and both deployment co
 
 ## Benchmarks
 
-`benchmarks.mjs` is the dataset for both the homepage charts and the full results table. `benchmarks.txt` retains the measured output; the site check compares the published numbers with it. CI builds the site but does not rerun benchmarks.
+`benchmarks.mjs` is the dataset for both the homepage charts and the detailed benchmark page. `../docs/public/benchmarks.txt` retains the measured output; the site check compares the published numbers with it. CI builds the site but does not rerun benchmarks.
 
 To refresh the data:
 
 1. Run `mise run bench-runtimes` on an otherwise quiet machine.
-2. Keep the output in `website/benchmarks.txt`, with the commit, date, machine, and load.
+2. Keep the output in `docs/public/benchmarks.txt`, with the commit, date, machine, and load.
 3. Update `website/benchmarks.mjs` from that output.
 4. Run `mise run site-check`.
 
