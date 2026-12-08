@@ -2,6 +2,7 @@
 //! QuickJS bytecode. The runtime strips a user file with the same [`strip`], so a built-in module and a user file
 //! lose their types the same way.
 
+mod commonjs;
 mod imports;
 mod typescript;
 
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 
 use kvik_engine::{Code, Ctx, Engine, Loader, Source};
 
+pub use commonjs::{CommonJs, commonjs};
 pub use imports::imports;
 pub use typescript::strip;
 
@@ -181,7 +183,7 @@ impl Loader for KeepNames {
         Ok(name.to_owned())
     }
 
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> kvik_engine::Result<Source<'js>> {
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, _json: bool) -> kvik_engine::Result<Source<'js>> {
         Code::text(ctx, "", name).map(Source::from)
     }
 }

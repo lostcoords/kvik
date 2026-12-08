@@ -42,7 +42,7 @@ pub use error::{Result, Thrown};
 pub use event_loop::{Completion, CompletionId, Hold, ImmediateId, TimerId, Turn};
 pub use function::Function;
 pub use hooks::JobResult;
-pub use module::{Code, Loader, Source};
+pub use module::{Code, Loader, Source, string_literal};
 pub use object::{Array, Object};
 pub use persistent::Persistent;
 pub use promise::{Promise, PromiseState};

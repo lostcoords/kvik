@@ -80,6 +80,48 @@ fn a_bare_name_of_a_module_of_node_is_that_module_and_another_bare_name_fails() 
     assert_eq!(missing.code, Some(1));
 }
 
+/// A CommonJS main file runs as a callback, so its ticks run before its promises; an ES module runs as a job, so its
+/// promises run first. The outputs are those of Node 26.
+#[test]
+fn a_commonjs_main_runs_its_ticks_before_its_promises_and_an_es_module_after() {
+    let order = r#"Promise.resolve().then(() => console.log("promise"));
+                   process.nextTick(() => console.log("tick"));"#;
+    let commonjs = kvik(
+        "commonjs-main",
+        &[("main.js", &format!("{order}\nconsole.log(require.main === module);"))],
+        &["run", "main.js"],
+    );
+    let module = kvik(
+        "module-main",
+        &[("main.js", &format!("{order}\nexport {{}};"))],
+        &["run", "main.js"],
+    );
+
+    assert_eq!(
+        (commonjs.stdout.as_str(), commonjs.code),
+        ("true\ntick\npromise\n", Some(0))
+    );
+    assert_eq!((module.stdout.as_str(), module.code), ("promise\ntick\n", Some(0)));
+}
+
+/// Only the module of a CommonJS file may import the CommonJS loader of kvik.
+#[test]
+fn an_es_module_cannot_import_the_commonjs_loader() {
+    let run = kvik(
+        "commonjs-loader",
+        &[("main.mjs", r#"import { load } from "kvik:internal/commonjs";"#)],
+        &["run", "main.mjs"],
+    );
+
+    assert!(
+        run.stderr
+            .contains("only a built-in module imports a kvik:internal module"),
+        "{}",
+        run.stderr
+    );
+    assert_eq!(run.code, Some(1));
+}
+
 /// Node gives each name of the list below the outcome that the test expects (checked with `node` 26, with the
 /// importing file as `.`).
 #[test]

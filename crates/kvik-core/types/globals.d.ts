@@ -8,6 +8,8 @@ interface ImportMeta {
   readonly dirname?: string;
   /** `true` in the main module of the program, as in Deno: the file of `kvik run`. */
   readonly main: boolean;
+  /** The URL of the module that this module imports as `specifier`. A built-in module has none. */
+  readonly resolve?: (specifier: string) => string;
 }
 
 /** A timer of `setTimeout` or `setInterval`, as in Node. Its number is its id for `clearTimeout`. */

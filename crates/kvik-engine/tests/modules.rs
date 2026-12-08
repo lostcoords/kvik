@@ -85,7 +85,7 @@ impl Loader for KeepNames {
         Ok(name.to_owned())
     }
 
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, _json: bool) -> Result<Source<'js>> {
         Code::text(ctx, "", name).map(Source::from)
     }
 }
@@ -133,7 +133,7 @@ impl Loader for Host {
         }
     }
 
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, _json: bool) -> Result<Source<'js>> {
         self.log.loaded.borrow_mut().push(name.to_owned());
         if name == "native:math" {
             let exports = Object::new(ctx)?;
@@ -494,7 +494,7 @@ impl Loader for Failing {
         Ok(name.to_owned())
     }
 
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, _json: bool) -> Result<Source<'js>> {
         if name == "fails" {
             let exports = Object::from_value(ctx.eval("({ get broken() { throw new Error('getter') } })", "e.js")?);
             return Ok(Source::Native(exports.unwrap()));
@@ -513,17 +513,17 @@ fn a_native_module_that_fails_to_load_leaves_nothing_behind_and_fails_again() {
 }
 
 #[test]
-fn an_import_with_attributes_throws_in_place_of_a_second_load() {
+fn an_import_attribute_other_than_type_json_throws_the_type_error_of_node() {
     let engine = engine_with(Failing(HashMap::from([
         (
             "/main.js",
-            r#"import a from "/d.js"; import b from "/d.js" with { type: "json" };"#,
+            r#"import a from "/d.js" with { type: "json" }; import b from "/d.js" with { type: "css" };"#,
         ),
         ("/d.js", "export default 1;"),
     ])));
     let reason = import(&engine, "/main.js").unwrap_err();
-    assert_eq!(field(&reason, "name"), "SyntaxError");
-    assert_eq!(field(&reason, "message"), "import attributes are not supported");
+    assert_eq!(field(&reason, "name"), "TypeError");
+    assert_eq!(field(&reason, "code"), "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED");
 }
 
 /// A loader that keeps a persistent, as a loader that caches a module value does.
@@ -536,7 +536,7 @@ impl Loader for Keeping {
         Ok(name.to_owned())
     }
 
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>> {
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, _json: bool) -> Result<Source<'js>> {
         Code::text(ctx, "export {};", name).map(Source::from)
     }
 }
@@ -590,7 +590,7 @@ fn import_sync_caches_shares_identity_and_escapes_special_names() {
 }
 
 #[test]
-fn import_sync_marks_failed_and_async_promises_handled_and_rejects_reentrancy() {
+fn import_sync_refuses_an_async_graph_and_a_cycle_before_they_run() {
     let host = Host::new(&[
         ("/throws.js", "throw new Error('boom');"),
         ("/async.js", "await Promise.resolve(); throw new Error('late');"),
@@ -622,10 +622,10 @@ fn import_sync_marks_failed_and_async_promises_handled_and_rejects_reentrancy() 
         assert_eq!(field(&ctx.catch(), "message"), "boom");
 
         assert!(ctx.import_sync("/async.js").is_err());
-        assert!(field(&ctx.catch(), "message").contains("async module"));
+        assert_eq!(field(&ctx.catch(), "code"), "ERR_REQUIRE_ASYNC_MODULE");
 
         assert!(ctx.import_sync("/reentrant.js").is_err());
-        assert!(field(&ctx.catch(), "message").contains("re-entrantly"));
+        assert_eq!(field(&ctx.catch(), "code"), "ERR_REQUIRE_CYCLE_MODULE");
     });
     _ = engine.turn();
     assert!(

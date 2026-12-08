@@ -4,7 +4,7 @@
 //! that it has not loaded yet. A failure of either one rejects the import with the exception that the loader threw.
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ffi::{CStr, c_char, c_int, c_void};
 use std::fmt::Write as _;
 use std::ptr::{self, NonNull};
@@ -32,12 +32,13 @@ pub trait Loader: 'static {
     /// Returns [`Thrown`] after it throws.
     fn resolve(&self, ctx: Ctx<'_>, base: &str, name: &str) -> Result<String>;
 
-    /// The module `name`, a name that [`Loader::resolve`] gave. It runs once for each name.
+    /// The module `name`, a name that [`Loader::resolve`] gave. It runs once for each name and each `json`: `json` is
+    /// `true` for an import `with { type: "json" }`, the only import attribute of the engine.
     ///
     /// # Errors
     ///
     /// Returns [`Thrown`] after it throws.
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str) -> Result<Source<'js>>;
+    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, json: bool) -> Result<Source<'js>>;
 }
 
 /// A module that a [`Loader`] gives.
@@ -181,7 +182,7 @@ impl Engine {
                 self.runtime_ptr(),
                 Some(normalize),
                 Some(load),
-                Some(refuse_attributes),
+                Some(check_attributes),
                 ptr::null_mut(),
             );
         }
@@ -226,87 +227,80 @@ impl<'js> Ctx<'js> {
         self.import(&resolved)
     }
 
-    /// Synchronously load, link, and evaluate `name`, returning its module namespace object.
+    /// The name of the module that the module `base` imports as `name`, as the loader resolves it.
     ///
     /// # Errors
     ///
-    /// Returns [`Thrown`] when resolving, loading, linking, or evaluating fails, when `name` uses top-level `await`, or
-    /// when `name` is already being synchronously imported re-entrantly.
+    /// Returns [`Thrown`] with the throw of the loader.
+    pub fn resolve(self, base: &str, name: &str) -> Result<String> {
+        let loader = self.shared().loader.borrow().clone();
+        let loader = loader.ok_or_else(|| self.throw_error("the engine has no module loader"))?;
+        loader.resolve(self, base, name)
+    }
+
+    /// Load, link, and evaluate the module `name` at once, as Node's `require` of an ES module does, and give its
+    /// namespace. A second call gives the same namespace.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Thrown`] when the module does not resolve, load, or evaluate; with an error of the code
+    /// `ERR_REQUIRE_ASYNC_MODULE` when a module of its graph has a top-level `await`; and with one of the code
+    /// `ERR_REQUIRE_CYCLE_MODULE` when its graph reaches a module that evaluates now, such as the importer.
     pub fn import_sync(self, name: &str) -> Result<Value<'js>> {
-        let loader = self
-            .shared()
-            .loader
-            .borrow()
-            .clone()
-            .ok_or_else(|| self.throw_error("the engine has no module loader"))?;
-        let resolved = loader.resolve(self, "", name)?;
-        let state = self.userdata::<SyncImports>().unwrap_or_else(|| {
-            let state = SyncImports::default();
-            self.set_userdata(state);
+        let resolved = self.resolve("", name)?;
+        let cache = self.userdata::<SyncImports>().unwrap_or_else(|| {
+            self.set_userdata(SyncImports::default());
             self.userdata::<SyncImports>()
                 .unwrap_or_else(|| unreachable!("just inserted SyncImports"))
         });
-        if let Some(cached) = state.cached.borrow().get(&resolved) {
+        if let Some(cached) = cache.0.borrow().get(&resolved) {
             return Ok(cached.restore(self));
         }
-        if !state.loading.borrow_mut().insert(resolved.clone()) {
-            return Err(self.throw_error(&format!("cannot re-entrantly import '{resolved}'")));
-        }
-        let _guard = LoadingGuard {
-            state: Rc::clone(&state),
-            name: resolved.clone(),
-        };
-        let literal = js_string_literal(&resolved);
-        let source = format!("import * as ns from {literal}; export {{ ns }};");
+        let source = format!("import * as ns from {}; export {{ ns }};", string_literal(&resolved));
         let code = Code::text(self, source, "")?;
         let definition = code.definition();
+        // SAFETY: the compile resolved the graph of the module, which the context keeps.
+        let refused = match unsafe { qjs::kvik_module_sync_check(definition.as_ptr()) } {
+            qjs::KVIK_SYNC_CYCLE => Some((
+                "ERR_REQUIRE_CYCLE_MODULE",
+                format!("Cannot require() ES Module {resolved} in a cycle."),
+            )),
+            qjs::KVIK_SYNC_ASYNC => Some((
+                "ERR_REQUIRE_ASYNC_MODULE",
+                "require() cannot be used on an ESM graph with top-level await. Use import() instead.".to_owned(),
+            )),
+            _ => None,
+        };
+        if let Some((code_name, message)) = refused {
+            let error = self.new_error(&message)?;
+            error.set("code", code_name)?;
+            return Err(self.throw(error.into_value()));
+        }
         // SAFETY: `JS_EvalFunction` takes ownership of its argument, so we duplicate `code.module` first.
         let evaluated = unsafe {
             let dup = qjs::JS_DupValue(self.as_ptr(), code.module.as_raw());
             self.check(qjs::JS_EvalFunction(self.as_ptr(), dup))?
         };
-        if let Some(promise) = crate::Promise::from_value(evaluated) {
-            match promise.state() {
-                crate::PromiseState::Fulfilled => {}
-                crate::PromiseState::Rejected => {
-                    promise.mark_handled();
-                    return Err(self.throw(promise.result()));
-                }
-                crate::PromiseState::Pending => {
-                    promise.mark_handled();
-                    return Err(self.throw_error(&format!("cannot synchronously import async module '{resolved}'")));
-                }
-            }
+        if let Some(promise) = crate::Promise::from_value(evaluated)
+            && promise.state() == crate::PromiseState::Rejected
+        {
+            promise.mark_handled();
+            return Err(self.throw(promise.result()));
         }
         // SAFETY: `definition` is a resolved and evaluated module owned by this context.
         let wrapper_ns = unsafe { self.check(qjs::JS_GetModuleNamespace(self.as_ptr(), definition.as_ptr()))? };
         let namespace: Value<'js> = Object::from_value_unchecked(wrapper_ns).get("ns")?;
-        state.cached.borrow_mut().insert(resolved, Persistent::save(&namespace));
+        cache.0.borrow_mut().insert(resolved, Persistent::save(&namespace));
         Ok(namespace)
     }
 }
 
-/// Per-context cache and re-entrancy guard for [`Ctx::import_sync`].
+/// The namespace of each module that [`Ctx::import_sync`] evaluated, by its name.
 #[derive(Default)]
-struct SyncImports {
-    cached: RefCell<HashMap<String, Persistent>>,
-    loading: RefCell<HashSet<String>>,
-}
+struct SyncImports(RefCell<HashMap<String, Persistent>>);
 
-/// Removes an in-progress module name from [`SyncImports::loading`] when [`Ctx::import_sync`] exits.
-struct LoadingGuard {
-    state: Rc<SyncImports>,
-    name: String,
-}
-
-impl Drop for LoadingGuard {
-    fn drop(&mut self) {
-        self.state.loading.borrow_mut().remove(&self.name);
-    }
-}
-
-/// Encode `text` as a strict-mode JavaScript double-quoted string literal.
-fn js_string_literal(text: &str) -> String {
+/// `text` as a JavaScript string literal in double quotes.
+pub fn string_literal(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 2);
     out.push('"');
     for ch in text.chars() {
@@ -397,7 +391,7 @@ unsafe extern "C" fn load(
     ctx: *mut qjs::JSContext,
     name: *const c_char,
     _opaque: *mut c_void,
-    _attributes: qjs::JSValue,
+    attributes: qjs::JSValue,
 ) -> *mut qjs::JSModuleDef {
     // SAFETY: QuickJS gives a live context and a C string, and calls this only after `Engine::set_loader`.
     unsafe {
@@ -406,7 +400,9 @@ unsafe extern "C" fn load(
             return ptr::null_mut();
         };
         let name = CStr::from_ptr(name).to_string_lossy().into_owned();
-        let module = loader.load(ctx, &name).and_then(|source| define(ctx, &name, source));
+        let module = is_json(ctx, attributes)
+            .and_then(|json| loader.load(ctx, &name, json))
+            .and_then(|source| define(ctx, &name, source));
         module.map_or(ptr::null_mut(), NonNull::as_ptr)
     }
 }
@@ -484,15 +480,44 @@ unsafe extern "C" fn initialize_native(ctx: *mut qjs::JSContext, module: *mut qj
     }
 }
 
-/// The check of import attributes: kvik supports none yet, so `with { .. }` throws in place of a second load of the
-/// same name.
-unsafe extern "C" fn refuse_attributes(
+/// The check of import attributes: only `with { type: "json" }` passes, as in Node.
+unsafe extern "C" fn check_attributes(
     ctx: *mut qjs::JSContext,
     _opaque: *mut c_void,
-    _attributes: qjs::JSValue,
+    attributes: qjs::JSValue,
 ) -> c_int {
-    // SAFETY: QuickJS gives a live context.
+    // SAFETY: QuickJS gives a live context and the attributes for the call.
     let ctx = unsafe { Ctx::from_callback(ctx) };
-    ctx.throw_syntax_error("import attributes are not supported");
-    -1
+    // SAFETY: as above.
+    if unsafe { is_json(ctx, attributes) }.is_ok() {
+        0
+    } else {
+        -1
+    }
+}
+
+/// Whether `attributes`, the import attributes of a load, are `{ type: "json" }`; none, or `{}`, give `false`. Another
+/// attribute throws the `TypeError` of Node.
+///
+/// # Safety
+///
+/// `attributes` is a value of `ctx` that lives for the call.
+unsafe fn is_json(ctx: Ctx<'_>, attributes: qjs::JSValue) -> Result<bool> {
+    // SAFETY: the caller vouches for the value, which this duplicates.
+    let attributes = unsafe { ctx.value(qjs::JS_DupValue(ctx.as_ptr(), attributes)) };
+    let Some(object) = Object::from_value(attributes) else {
+        return Ok(false);
+    };
+    let mut json = false;
+    for key in own_names(ctx, &object)? {
+        let text: String = object.get(&key)?;
+        json = key == "type" && text == "json";
+        if !json {
+            let message = format!("Import attribute \"{key}\" with value \"{text}\" is not supported");
+            let error = Object::from_value_unchecked(ctx.construct_error("TypeError", &message)?);
+            error.set("code", "ERR_IMPORT_ATTRIBUTE_UNSUPPORTED")?;
+            return Err(ctx.throw(error.into_value()));
+        }
+    }
+    Ok(json)
 }

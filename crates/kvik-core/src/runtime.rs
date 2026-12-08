@@ -21,6 +21,7 @@ use crate::error::{Error, Level, Origin, Reporter, ScriptError, caught, error_of
 use crate::extension::Extension;
 use crate::loader::{ModuleLoader, Modules};
 use crate::native::{Stopping, Workers};
+use crate::resolve::Resolvers;
 use crate::strip::Cache;
 use crate::timers;
 
@@ -149,8 +150,10 @@ impl Runtime {
             modules.insert_program(program);
         }
         let modules = Rc::new(RefCell::new(modules));
+        let resolvers = Rc::new(Resolvers::new());
         engine.set_loader(ModuleLoader {
             modules: Rc::clone(&modules),
+            resolvers: Rc::clone(&resolvers),
             cache: Cache::new(options.cache.unwrap_or_else(default_cache)),
             internal_imports: options.internal_imports,
         });
@@ -176,6 +179,8 @@ impl Runtime {
         ctx.set_userdata(reporter.clone());
         ctx.set_userdata(Stopping(stop.clone()));
         ctx.set_userdata(Workers::default());
+        ctx.set_userdata(resolvers);
+        ctx.set_userdata(Rc::clone(&modules));
         let started = timers::install(ctx)
             .and_then(|()| crate::error::install_report_error(ctx))
             .and_then(|()| crate::error::install_stack_header(ctx));
@@ -264,7 +269,8 @@ impl Runtime {
     }
 
     /// Import the module `name` as [`Runtime::import`] does, as the main module of the program: its `import.meta.main`
-    /// is `true`, as in Deno. Its top level runs in a job, as in Node, so its promises run before its ticks. Give one
+    /// is `true`, as in Deno. The top level of an ES module runs in a job, as in Node, so its promises run before its
+    /// ticks; a CommonJS file runs in the call, so its ticks run first. Give one
     /// main module to a runtime. Its failure goes to the [`FaultHook`](crate::error::FaultHook) first, as the
     /// rejection of the main module of Node goes to `uncaughtException`; a failure that the hook handles is no error.
     ///
@@ -298,6 +304,7 @@ impl Runtime {
     /// the fault function when `faults`, else to the future.
     fn main(&self, name: &str, faults: bool) -> Result<impl Future<Output = Result<(), Error>> + 'static, Error> {
         let name = name.to_owned();
+        let main_name = name.clone();
         self.start(
             move |ctx| {
                 let (promise, resolve, reject) = Promise::new(ctx)?;
@@ -326,7 +333,11 @@ impl Runtime {
                     };
                     Function::from_js(&settle)?.call(&[value])
                 })?;
-                ctx.enqueue_job(&start)?;
+                if crate::loader::is_commonjs_main(ctx, &main_name) {
+                    start.call(&[])?;
+                } else {
+                    ctx.enqueue_job(&start)?;
+                }
                 Ok(promise.into_value())
             },
             |_ctx, _namespace| Ok(()),
