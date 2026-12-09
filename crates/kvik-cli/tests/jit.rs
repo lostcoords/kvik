@@ -97,15 +97,14 @@ fn guarded(name: &str, functions: &[&str]) {
 }
 
 /// The bits of each result of the inline operations, on the edge values that they treat apart: `ToInt32` below 2^31, from
-/// 2^31 to 2^63, from 2^63, and for NaN and the infinities; min and max with -0 and NaN; the comparisons; the
-/// indexes that are not an element (NaN, -0, 1.5, Infinity, negative, past the end); the stores that wrap or round.
-/// Node gives the same lines, so compiled code is no more wrong than the interpreter is.
+/// 2^31 to 2^63, from 2^63 with either sign, and for NaN and the infinities; min and max with -0 and NaN; the
+/// comparisons. Node gives the same lines, so compiled code is no more wrong than the interpreter is.
 #[test]
 fn compiled_code_gives_the_bits_of_the_interpreter_and_of_node_on_the_edge_values() {
     let on = on_and_off("edge", &[("KVIK_JIT_MIN_OPS", "0")]);
     for function in [
         "toInt32", "and", "or", "xor", "shl", "sar", "shr", "imul", "min", "max", "min3", "max3", "mod", "div", "pow",
-        "round", "floor", "compare", "readF32", "readI32", "readF64", "write",
+        "round", "floor", "compare",
     ] {
         assert!(
             logged(&on, "compiled", function),
@@ -223,7 +222,8 @@ fn a_helper_call_keeps_the_values_that_live_across_it() {
 }
 
 /// A loop with calls and many constants that runs long enough to reach the interrupt poll many times: the poll saves
-/// the scratch registers without writing over a constant that the next call reads.
+/// the scratch registers in its own area, not over the slot of a constant that the next call reads. (Whether it
+/// restores them is not seen here: the C poll leaves those registers alone.)
 #[test]
 fn the_interrupt_poll_keeps_the_values_of_the_compiled_code() {
     let on = on_and_off("poll", &[]);
@@ -345,7 +345,7 @@ fn compiled_code_that_writes_an_array_does_not_take_an_immutable_one() {
 #[test]
 fn every_typed_array_class_converts_as_the_interpreter_does() {
     let on = on_and_off("classes", &[("KVIK_JIT_MIN_OPS", "0")]);
-    for function in ["put", "get", "fill"] {
+    for function in ["put", "get", "fill", "putAt"] {
         let compiled = on
             .stderr
             .lines()

@@ -11,10 +11,13 @@ const source = `[
   function put(a, v, n) { for (let i = 0; i < n; i++) a[i] = v; return a[0] ?? -1 },
   function get(a, i) { let s = 0; for (let k = 0; k < 1; k++) s = a[i] ?? -7; return s },
   function fill(a, v) { for (let k = 0; k < 1; k++) a.fill(v); return a[1] ?? -1 },
+  function putAt(a, i, v) { for (let k = 0; k < 1; k++) a[i] = v; return 0 },
 ]`
+// The indexes that are not an element: a read gives undefined, a store does nothing.
+const indexes = [-1, -0, 0, 3, 4, 0.5, 1.5, 2 ** 31, 2 ** 32, 2 ** 32 + 1, 2 ** 53 + 2, 1e300, NaN, Infinity, -Infinity]
 
 for (const C of classes) {
-  const [put, get, fill] = (0, eval)(source)
+  const [put, get, fill, putAt] = (0, eval)(source)
   const a = new C(4)
   const stored = []
   const filled = []
@@ -22,6 +25,12 @@ for (const C of classes) {
   for (const v of values) stored.push(put(a, v, 4))
   for (const v of values) filled.push(fill(a, v))
   a.set([1, 2, 3, 4])
-  for (const i of [-1, -0, 0, 3, 4, 1.5, NaN, Infinity]) read.push(get(a, i))
-  console.log(C.name, stored.join(), "|", filled.join(), "|", read.join())
+  for (const i of indexes) read.push(get(a, i))
+  const at = []
+  for (const i of indexes) {
+    a.fill(9)
+    putAt(a, i, 7)
+    at.push(a.join(" "))
+  }
+  console.log(C.name, stored.join(), "|", filled.join(), "|", read.join(), "|", at.join())
 }

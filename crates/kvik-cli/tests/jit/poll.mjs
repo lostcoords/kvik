@@ -1,5 +1,5 @@
 // A loop with calls and many constants that runs long enough for the interrupt counter to run out about every
-// 10000 loop heads: the poll saves and restores the scratch registers without touching a constant of the next call.
+// 10000 loop heads: the poll saves the scratch registers in its own area, not over a constant of the next call.
 const sinA = Math.sin(0.7)
 const cosA = Math.cos(0.7)
 const sinB = Math.sin(0.3)

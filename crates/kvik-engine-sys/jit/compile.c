@@ -87,7 +87,7 @@ typedef struct kjfunc {
     size_t code_size;
     JSContext *ctx; /* the realm of the function: its interrupt counter and handler */
     int ret_undef;
-    uint32_t hits, misses;
+    uint64_t hits, misses;
     int nparams;
     uint8_t param_kind[KJ_MAX_PARAMS];
     uint16_t param_r[KJ_MAX_PARAMS]; /* register or array slot */
@@ -387,29 +387,33 @@ static int kj_prop(T *t, JSObject *obj, JSAtom atom, JSObject **out)
     return kj_guard(t, obj, atom, (uint32_t)(pr - obj->prop), *out);
 }
 
+/* The property atom of a, from its own properties up its prototype chain, with no lookup that could run JS: NULL when
+   it is missing or an object on the way has exotic lookups (a proxy; fast arrays are exotic only for elements). */
+static JSShapeProperty *kj_lookup(JSObject *a, JSAtom atom, JSProperty **pr)
+{
+    for (JSObject *o = a; o; o = o->shape->proto) {
+        if (o->is_exotic && !o->fast_array)
+            return NULL;
+        JSShapeProperty *prs = find_own_property(pr, o, atom);
+        if (prs)
+            return prs;
+    }
+    return NULL;
+}
+
 /* a.fill is the fill of typed arrays, and calling it does not throw. Runs no JS. */
 static int kj_fill_ok(JSObject *a, JSAtom fill)
 {
-    if (typed_array_is_oob(a))
-        return 0;
-    for (JSObject *o = a; o; o = o->shape->proto) {
-        /* a proxy or another object with exotic lookups; fast arrays are exotic only for their elements */
-        if (o->is_exotic && !o->fast_array)
-            return 0;
-        JSProperty *pr;
-        JSShapeProperty *prs = find_own_property(&pr, o, fill);
-        if (!prs)
-            continue;
-        JSValue v = pr->u.value;
-        return (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT &&
-               JS_VALUE_GET_OBJ(v)->class_id == JS_CLASS_C_FUNCTION &&
-               JS_VALUE_GET_OBJ(v)->u.cfunc.c_function.generic == js_typed_array_fill;
-    }
-    return 0;
+    JSProperty *pr;
+    JSShapeProperty *prs = typed_array_is_oob(a) ? NULL : kj_lookup(a, fill, &pr);
+    JSObject *f = prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_OBJECT
+                      ? JS_VALUE_GET_OBJ(pr->u.value)
+                      : NULL;
+    return f && f->class_id == JS_CLASS_C_FUNCTION && f->u.cfunc.c_function.generic == js_typed_array_fill;
 }
 
-/* a.length is the count of its elements: the own length of a plain array, or the native getter of typed arrays. Runs
-   no JS. */
+/* a.length is the count of its elements: the own length of a plain array, or the native getter of typed arrays (which
+   gives the count, out of bounds too). Runs no JS. */
 static int kj_length_ok(JSObject *a)
 {
     if (a->class_id == JS_CLASS_ARRAY) {
@@ -417,19 +421,10 @@ static int kj_length_ok(JSObject *a)
         JSValue len = a->prop[0].u.value;
         return JS_VALUE_GET_TAG(len) == JS_TAG_INT && (uint32_t)JS_VALUE_GET_INT(len) == a->u.array.count;
     }
-    if (typed_array_is_oob(a))
-        return 0;
-    for (JSObject *o = a; o; o = o->shape->proto) {
-        if (o->is_exotic && !o->fast_array)
-            return 0;
-        JSProperty *pr;
-        JSShapeProperty *prs = find_own_property(&pr, o, JS_ATOM_length);
-        if (!prs)
-            continue;
-        JSObject *g = (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET ? pr->u.getset.getter : NULL;
-        return g && g->class_id == JS_CLASS_C_FUNCTION && g->u.cfunc.c_function.getter == js_typed_array_get_length;
-    }
-    return 0;
+    JSProperty *pr;
+    JSShapeProperty *prs = kj_lookup(a, JS_ATOM_length, &pr);
+    JSObject *g = prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET ? pr->u.getset.getter : NULL;
+    return g && g->class_id == JS_CLASS_C_FUNCTION && g->u.cfunc.c_function.getter == js_typed_array_get_length;
 }
 
 /* d = a <cond> b, as 0 or 1. */
@@ -839,7 +834,7 @@ static int kj_body(T *t, F *f)
             if (v.k == V_ARR) {
                 /* a local that holds one array: every write holds the same slot (QuickJS copies the parameters of
                    a function with a default parameter into locals) */
-                if (f->kind[idx] ? f->kind[idx] != 3 || f->loc[idx] != v.r : f->def[idx])
+                if (f->kind[idx] && (f->kind[idx] != 3 || f->loc[idx] != v.r))
                     return kj_fail(t, "a local that holds two arrays or an array and a number, at %d", pos);
                 f->kind[idx] = 3;
                 f->loc[idx] = v.r;
@@ -1208,8 +1203,6 @@ static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
         return kj_fail(t, "a generator or async function");
     if (b->var_count > KJ_MAX_LOCALS || argc > KJ_MAX_PARAMS || b->arg_count > KJ_MAX_PARAMS)
         return kj_fail(t, "too many locals or parameters");
-    if (t->nregs + b->var_count > KJ_MAX_REGS)
-        return kj_fail(t, "a function too large to compile");
     int len = b->byte_code_len;
     F f;
     memset(&f, 0, sizeof f);
@@ -1560,13 +1553,14 @@ static int kvik_jit_call(JSObject *p, JSFunctionBytecode *b, int argc, JSValueCo
     if (b->kvik_jit_state == KS_READY) {
         kjfunc *k = b->kvik_jit;
         if (kj_enter(k, p, argc, argv, ret)) {
-            k->hits += k->hits < UINT32_MAX;
+            k->hits++;
             return 1;
         }
         /* Compiled code whose guards keep failing costs each call a check: drop it. */
         if (++k->misses > KJ_DROP_MISSES && k->misses > k->hits) {
             if (kj_log)
-                kj_say(ctx, b, "dropped", "its guards failed %u times, held %u times", k->misses, k->hits);
+                kj_say(ctx, b, "dropped", "its guards failed %llu times, held %llu times",
+                       (unsigned long long)k->misses, (unsigned long long)k->hits);
             kvik_jit_free(ctx->rt, b);
             kj_free_unused();
             kj_retry(b);
