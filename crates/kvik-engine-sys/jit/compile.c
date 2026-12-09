@@ -103,6 +103,8 @@ typedef struct kjfunc {
     int nparams;
     uint8_t param_kind[KJ_MAX_PARAMS];
     uint16_t param_r[KJ_MAX_PARAMS]; /* register or array slot */
+    uint32_t defaults;               /* the number parameters that take param_default[i] for undefined */
+    double param_default[KJ_MAX_PARAMS];
     JSObject *arrobj[KJ_MAX_ARRAYS]; /* the arrays of this entry */
     uint16_t arr_cls[KJ_MAX_ARRAYS];
     uint32_t fills;   /* the slots whose fill the code calls */
@@ -849,27 +851,58 @@ static int kj_var(F *f, int op, const uint8_t *arg)
     return f->nargs + kj_loc(op, arg);
 }
 
-/* The push of a number constant at p: 1 with *out set, or 0 when the opcode is not one. */
-static int kj_push_num(T *t, JSFunctionBytecode *b, const uint8_t *p, sv *out)
+/* The number that the push at p gives: 1 with *v set, or 0 when the opcode is not the push of a number. */
+static int kj_push_value(JSFunctionBytecode *b, const uint8_t *p, double *v)
 {
     const uint8_t *a = p + 1;
-    double v;
     switch (*p) {
     case OP_push_minus1: case OP_push_0: case OP_push_1: case OP_push_2: case OP_push_3:
     case OP_push_4: case OP_push_5: case OP_push_6: case OP_push_7:
-        v = *p - OP_push_0;
-        break;
-    case OP_push_i8: v = (int8_t)a[0]; break;
-    case OP_push_i16: v = (int16_t)get_u16(a); break;
-    case OP_push_i32: v = (int32_t)get_u32(a); break;
+        *v = *p - OP_push_0;
+        return 1;
+    case OP_push_i8: *v = (int8_t)a[0]; return 1;
+    case OP_push_i16: *v = (int16_t)get_u16(a); return 1;
+    case OP_push_i32: *v = (int32_t)get_u32(a); return 1;
     case OP_push_const8: case OP_push_const:
-        if (!kj_number(b->cpool[*p == OP_push_const8 ? a[0] : get_u32(a)], &v))
-            return 0;
-        break;
+        return kj_number(b->cpool[*p == OP_push_const8 ? a[0] : get_u32(a)], v);
     default: return 0;
     }
+}
+
+/* The push of a number constant at p: 1 with *out set, or 0 when the opcode is not one. */
+static int kj_push_num(T *t, JSFunctionBytecode *b, const uint8_t *p, sv *out)
+{
+    double v;
+    if (!kj_push_value(b, p, &v))
+        return 0;
     *out = kj_num(kj_const(t, v));
     return 1;
+}
+
+/* Parameter i with a number default, `p = c`: 1 with *c set when its default, `get_arg i; dup; is_undefined; if_false L;
+   drop; push c; set_arg i; L:`, is the first code that reads or writes it, and no jump before skips past it. After the
+   default, the parameter holds what the entry gives when it takes c for undefined. */
+static int kj_default(JSFunctionBytecode *b, int i, double *c)
+{
+    const uint8_t *code = b->byte_code_buf;
+    int at = 0;
+    for (; at < b->byte_code_len && kj_arg(code[at], code + at + 1) != i; at += short_opcode_info(code[at]).size)
+        if (kj_target(code, at) > at)
+            return 0;
+    if (at == b->byte_code_len || !(code[at] == OP_get_arg || (code[at] >= OP_get_arg0 && code[at] <= OP_get_arg3)))
+        return 0;
+    int p = at + short_opcode_info(code[at]).size;
+    if (code[p] != OP_dup || code[p + 1] != OP_is_undefined)
+        return 0;
+    int jump = p + 2, end = kj_target(code, jump);
+    if (code[jump] != OP_if_false && code[jump] != OP_if_false8)
+        return 0;
+    p = jump + short_opcode_info(code[jump]).size;
+    if (code[p] != OP_drop || !kj_push_value(b, code + p + 1, c))
+        return 0;
+    p += 1 + short_opcode_info(code[p + 1]).size;
+    int set = code[p] == OP_set_arg || (code[p] >= OP_set_arg0 && code[p] <= OP_set_arg3);
+    return set && kj_arg(code[p], code + p + 1) == i && p + short_opcode_info(code[p]).size == end;
 }
 
 static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int depth, uint16_t *ret, int *ret_void);
@@ -1541,14 +1574,18 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         JSValueConst v = i < argc ? argv[i] : JS_UNDEFINED;
         double d;
         JSObject *a = kj_array(v);
-        if (JS_IsUndefined(v)) {
+        /* a number default: calls with and without the argument share the code */
+        int num = kj_number(v, &d);
+        int dflt = (JS_IsUndefined(v) || num) && kj_default(b, i, &t.k.param_default[i]);
+        t.k.defaults |= (uint32_t)dflt << i;
+        if (JS_IsUndefined(v) && !dflt) {
             args[i] = (sv){.k = V_UNDEF};
         } else if (JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(v)->class_id == JS_CLASS_OBJECT) {
             int o = kj_object(&t, JS_VALUE_GET_OBJ(v));
             if (o < 0)
                 goto out;
             args[i] = (sv){.k = V_OBJ, .r = (uint16_t)o};
-        } else if (kj_number(v, &d)) {
+        } else if (dflt || num) {
             args[i] = kj_num(kj_reg(&t));
             t.livein[args[i].r] = 1;
         } else if (a) {
@@ -1721,6 +1758,10 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
     JSObject *objs[KJ_MAX_OBJS] = {0};
     for (int i = 0; i < k->nparams; i++) {
         JSValueConst v = i < argc ? argv[i] : JS_UNDEFINED;
+        if (JS_IsUndefined(v) && (k->defaults >> i & 1)) {
+            regs[k->param_r[i]] = k->param_default[i];
+            continue;
+        }
         int ok = k->param_kind[i] == V_NUM   ? kj_number(v, &regs[k->param_r[i]])
                  : k->param_kind[i] == V_ARR ? kj_take_array(k, k->param_r[i], v)
                  : k->param_kind[i] == V_OBJ ? kj_take_object(k, objs, k->param_r[i], v)

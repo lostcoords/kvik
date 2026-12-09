@@ -13,3 +13,13 @@ function late(a, b) { let s = 0; if (a > 0) b = 5; for (let i = 0; i < 1; i++) s
 for (let k = 0; k < 3; k++)
   console.log(plot(1, 2, 3), plot(1, 2, 3, 0.5), plot(1, 2, 3, undefined), orOne(), orOne(4), box(3), box(3, 2),
     sum(f64, 3), sum(f64, 3, 10), late(1), late(-1))
+
+// Calls with and without the argument of a number default share one code: undefined takes the default at the entry.
+// null and NaN are not undefined, and a string default is not a number: those calls run as the interpreter runs them.
+function mixed(x, cover = 0.25) { let s = 0; for (let i = 0; i < 2; i++) s += x * cover; return s }
+function wide(a, b, c, d, e = -3) { let s = 0; for (let i = 0; i < 2; i++) s += a * e; return s }
+function glue(x, gap = "-") { let s = 0; for (let i = 0; i < 2; i++) s += x + gap; return s }
+let all = 0
+for (let k = 0; k < 600; k++) all += k % 2 ? mixed(k) : mixed(k, 2)
+for (let k = 0; k < 600; k++) all += k % 2 ? wide(k, 0, 0, 0, 2) : wide(k, 0, 0, 0)
+console.log(all, mixed(4, undefined), mixed(4, null), mixed(4, NaN), glue(1, 2), glue(1, 2), glue(1))

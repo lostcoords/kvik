@@ -313,13 +313,21 @@ fn a_function_past_a_limit_is_refused_for_its_own_reason() {
 }
 
 /// A default parameter or a missing argument is undefined until its default: compiled code takes the branch that runs.
-/// A missing parameter written inside a branch and read after it stays in the interpreter: the paths into the read
-/// disagree on its value.
+/// Calls with and without the argument of a number default share one code, which is never dropped: `mixed` compiles on a
+/// call without the argument, `wide` (a default past the fourth parameter) on one with it. Null, NaN, and a
+/// string default keep the results of the interpreter. A missing parameter written inside a branch and read after it
+/// stays in the interpreter: the paths into the read disagree on its value.
 #[test]
 fn default_parameters_compile_and_a_parameter_written_after_a_branch_does_not() {
     let on = on_and_off("defaults", &[]);
-    for function in ["plot", "orOne", "box", "sum"] {
+    for function in ["plot", "orOne", "box", "sum", "mixed", "glue"] {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    for function in ["mixed", "wide"] {
+        let prefix = format!("kvik jit: compiled {function} (");
+        let compiled = on.stderr.lines().filter(|line| line.starts_with(&prefix)).count();
+        assert_eq!(compiled, 1, "{function}:\n{}", on.stderr);
+        assert!(!logged(&on, "dropped", function), "{function}:\n{}", on.stderr);
     }
     assert!(
         on.stderr
