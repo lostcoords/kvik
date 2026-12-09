@@ -1228,10 +1228,15 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         goto out;
     }
     size_t size = 0;
-    irfn fn = kj_codegen(t.ops, t.nops, t.nregs, t.livein, t.arr_type, &size);
-    if (!fn) {
+    irfn fn = NULL;
+    int made = kj_codegen(t.ops, t.nops, t.nregs, t.livein, t.arr_type, &fn, &size);
+    if (made == IR_NO_EXEC) {
         atomic_store(&kj_no_memory, 1);
         kj_fail(&t, "no executable memory: the JIT stops");
+        goto out;
+    }
+    if (made != IR_OK) {
+        kj_fail(&t, "out of memory");
         goto out;
     }
     if (atomic_fetch_add(&kj_code_bytes, size) + size > KJ_CODE_BUDGET) {
@@ -1272,7 +1277,7 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         if (t.livein[i] == 2)
             k->env.regs[i] = t.constv[i];
     if (kj_log)
-        kj_say(ctx, b, "compiled", "%d ops, %d registers, %d captures", t.nops, t.nregs, t.ncaps);
+        kj_say(ctx, b, "compiled", "%d ops, %d registers, %d captures, %zu bytes", t.nops, t.nregs, t.ncaps, size);
 out:
     if (!k)
         snprintf(err, errn, "%s", t.err);

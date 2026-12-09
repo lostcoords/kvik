@@ -46,14 +46,18 @@ typedef struct irenv {
     double ret;
     int *counter;
     int (*poll)(struct irenv *);
+    void *link; /* the return address of the shared slow path of ToInt32 */
     irarr arrays[IR_MAX_ARRAYS];
 } irenv;
 
 /* Run the code: one of IR_OK, IR_STOP. */
 typedef int (*irfn)(irenv *env);
 
-/* Compile ops into machine code; NULL when SLJIT failed (no executable memory). `*size` is the size of the code. */
-irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type, size_t *size);
+/* How a compile ends: IR_OK with the code in *fn and its size in *size, or a failed allocation of memory or of
+   executable memory (a W^X policy, which no later compile escapes). */
+enum { IR_NO_MEMORY = 1, IR_NO_EXEC };
+int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type, irfn *fn,
+               size_t *size);
 void kj_free_code(irfn code);
 /* Give back the executable memory that freed code left. */
 void kj_free_unused(void);
