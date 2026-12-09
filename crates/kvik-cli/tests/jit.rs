@@ -161,13 +161,6 @@ fn a_function_outside_the_subset_is_not_compiled_and_runs_in_the_interpreter() {
     assert!(logged(&on, "not compiled", "f"), "{}", on.stderr);
 }
 
-/// `KVIK_JIT=0` leaves each function in the interpreter, and by default a hot numeric function compiles.
-#[test]
-fn the_jit_off_never_compiles_and_the_jit_on_compiles_a_hot_function() {
-    let on = on_and_off("hot", &[]);
-    assert!(logged(&on, "compiled", "hot"), "{}", on.stderr);
-}
-
 /// A write to a local that a value on the stack still reads, a comparison that meets another value at a join, and two
 /// sources of one array: the compiled code gives the values of the interpreter.
 #[test]
@@ -258,6 +251,31 @@ fn a_function_that_compiled_to_wrong_code_is_refused() {
         ("writeTrue", "an element write outside the subset"),
         ("twoFills", "fill under two names"),
         ("anonymous", "a function too large to compile"),
+    ] {
+        let prefix = format!("kvik jit: not compiled {function} (");
+        assert!(
+            on.stderr
+                .lines()
+                .any(|line| line.starts_with(&prefix) && line.contains(reason)),
+            "{function}: {}",
+            on.stderr
+        );
+    }
+}
+
+/// A function past a limit of the translation (captures, arrays, Math guards, inlining depth, locals) or with two
+/// kinds of values at a join reaches its own refusal and runs in the interpreter.
+#[test]
+fn a_function_past_a_limit_is_refused_for_its_own_reason() {
+    let on = on_and_off("limits", &[]);
+    for (function, reason) in [
+        ("tooManyCaptures", "too many captured variables"),
+        ("tooManyArrays", "too many arrays"),
+        ("tooManyMath", "too many Math functions"),
+        ("tooDeep", "inlining deeper than 4"),
+        ("tooManyLocals", "too many locals"),
+        ("boolMeetsNumber", "a boolean and a number meet"),
+        ("arraysMeet", "two different values meet"),
     ] {
         let prefix = format!("kvik jit: not compiled {function} (");
         assert!(

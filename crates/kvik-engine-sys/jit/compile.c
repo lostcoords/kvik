@@ -14,6 +14,7 @@
    KVIK_JIT=0 turns the JIT off. KVIK_JIT_LOG=1 prints each decision to stderr. */
 
 #include <pthread.h>
+#include <stdarg.h>
 #include <stdatomic.h>
 
 #include "ir.h"
@@ -177,10 +178,15 @@ static int kj_poll(irenv *env)
     return __js_poll_interrupts(k->ctx) != 0;
 }
 
-static int kj_fail(T *t, const char *msg, int arg)
+/* The first reason that the translation stops. Returns -1. */
+__attribute__((format(printf, 2, 3))) static int kj_fail(T *t, const char *fmt, ...)
 {
-    if (!t->err[0])
-        snprintf(t->err, sizeof t->err, msg, arg);
+    if (!t->err[0]) {
+        va_list ap;
+        va_start(ap, fmt);
+        vsnprintf(t->err, sizeof t->err, fmt, ap);
+        va_end(ap);
+    }
     return -1;
 }
 
@@ -281,7 +287,7 @@ static int kj_capture(T *t, F *f, int idx, sv *out)
         i++;
     if (i == t->ncaps) {
         if (t->ncaps == KJ_MAX_CAPS)
-            return kj_fail(t, "too many captured variables", 0);
+            return kj_fail(t, "too many captured variables");
         kcap c = {.src = f->src, .idx = (uint16_t)idx};
         JSObject *p = JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(v) : NULL;
         double d;
@@ -292,7 +298,7 @@ static int kj_capture(T *t, F *f, int idx, sv *out)
         } else if (kj_array(v)) {
             int s = kj_slot(t, p);
             if (s < 0)
-                return kj_fail(t, "too many arrays", 0);
+                return kj_fail(t, "too many arrays");
             c.kind = V_ARR;
             c.r = (uint16_t)s;
         } else if (p && p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
@@ -329,18 +335,24 @@ static JSShapeProperty *kj_own(T *t, JSObject *obj, JSAtom atom, JSProperty **pr
     return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ? prs : NULL;
 }
 
-/* A guard that obj has no own property atom: a global let or const Math would hide the Math of the global object. */
-static int kj_absent(T *t, JSObject *obj, JSAtom atom)
+/* A guard on obj[atom]: it holds `expect` at slot idx, or with expect NULL, obj has no such own property. */
+static int kj_guard(T *t, JSObject *obj, JSAtom atom, uint32_t idx, JSObject *expect)
 {
-    if (find_own_property1(obj, atom))
-        return kj_fail(t, "a global let or const that hides Math", 0);
     for (int i = 0; i < t->nprops; i++)
         if (t->props[i].obj == obj && t->props[i].atom == atom)
             return 0;
     if (t->nprops == KJ_MAX_PROPS)
-        return kj_fail(t, "too many Math functions", 0);
-    t->props[t->nprops++] = (kprop){obj, atom, obj->shape, obj->shape->prop_count, 0, NULL};
+        return kj_fail(t, "too many Math functions");
+    t->props[t->nprops++] = (kprop){obj, atom, obj->shape, obj->shape->prop_count, idx, expect};
     return 0;
+}
+
+/* A guard that obj has no own property atom: a global let or const Math would hide the Math of the global object. */
+static int kj_absent(T *t, JSObject *obj, JSAtom atom)
+{
+    if (find_own_property1(obj, atom))
+        return kj_fail(t, "a global let or const that hides Math");
+    return kj_guard(t, obj, atom, 0, NULL);
 }
 
 /* A guard on obj[atom] holding the object that it holds now. */
@@ -348,15 +360,9 @@ static int kj_prop(T *t, JSObject *obj, JSAtom atom, JSObject **out)
 {
     JSProperty *pr;
     if (!kj_own(t, obj, atom, &pr) || JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_OBJECT)
-        return kj_fail(t, "a Math binding that is not a plain property holding an object", 0);
+        return kj_fail(t, "a Math binding that is not a plain property holding an object");
     *out = JS_VALUE_GET_OBJ(pr->u.value);
-    for (int i = 0; i < t->nprops; i++)
-        if (t->props[i].obj == obj && t->props[i].atom == atom)
-            return 0;
-    if (t->nprops == KJ_MAX_PROPS)
-        return kj_fail(t, "too many Math functions", 0);
-    t->props[t->nprops++] = (kprop){obj, atom, obj->shape, obj->shape->prop_count, (uint32_t)(pr - obj->prop), *out};
-    return 0;
+    return kj_guard(t, obj, atom, (uint32_t)(pr - obj->prop), *out);
 }
 
 /* a.fill is the fill of typed arrays, and calling it does not throw. Runs no JS. */
@@ -423,6 +429,16 @@ static void kj_unalias(T *t, sv *st, int n, uint16_t r)
         if (cmp && v->cb == r)
             v->cb = (uint16_t)copy;
     }
+}
+
+/* v written to register r of a local or a parameter: the stack values that read r keep the old value. */
+static sv kj_assign(T *t, sv *st, int n, uint16_t r, sv v)
+{
+    kj_unalias(t, st, n, r);
+    if (v.r != r)
+        kj_emit(t, kj_op(IR_MOV, r, v.r, 0));
+    v.r = r;
+    return v;
 }
 
 /* Control flows to pos with the stack st[0..n). The first path in fixes the registers of the stack there, and a later
@@ -540,10 +556,10 @@ static void kj_fill_f64(const irarr *a, double v)
 static int kj_math(T *t, JSObject *fobj, sv *a, int n, sv *out)
 {
     if (fobj->class_id != JS_CLASS_C_FUNCTION)
-        return kj_fail(t, "a Math method that is not a C function", 0);
+        return kj_fail(t, "a Math method that is not a C function");
     for (int i = 0; i < n; i++)
         if (a[i].k != V_NUM)
-            return kj_fail(t, "a Math argument that is not a number", 0);
+            return kj_fail(t, "a Math argument that is not a number");
     JSCFunctionType cf = fobj->u.cfunc.c_function;
     int proto = fobj->u.cfunc.cproto;
     uint16_t d;
@@ -653,7 +669,7 @@ static int kj_body(T *t, F *f)
     sv st[KJ_MAX_STACK];
     int sp = 0;
     int dead = 0;
-#define PUSH(v) do { if (sp == KJ_MAX_STACK) return kj_fail(t, "stack overflow", 0); st[sp++] = (v); } while (0)
+#define PUSH(v) do { if (sp == KJ_MAX_STACK) return kj_fail(t, "stack overflow"); st[sp++] = (v); } while (0)
 #define POP() (sp > 0 ? st[--sp] : (sv){.k = V_UNDEF})
 
     for (int pos = 0; pos < len;) {
@@ -720,10 +736,7 @@ static int kj_body(T *t, F *f)
                 return kj_fail(t, "a local that holds booleans and numbers, at %d", pos);
             f->kind[idx] = (uint8_t)kind;
             f->def[idx] = 1;
-            kj_unalias(t, st, sp, f->loc[idx]);
-            if (v.r != f->loc[idx])
-                kj_emit(t, kj_op(IR_MOV, f->loc[idx], v.r, 0));
-            v.r = f->loc[idx];
+            v = kj_assign(t, st, sp, f->loc[idx], v);
             if (op == OP_set_loc || op == OP_set_loc8 || (op >= OP_set_loc0 && op <= OP_set_loc3))
                 PUSH(v);
             break;
@@ -743,10 +756,7 @@ static int kj_body(T *t, F *f)
             sv *p = &f->args[idx];
             if (idx >= f->argc || p->k != V_NUM || v.k != V_NUM || v.isbool != p->isbool)
                 return kj_fail(t, "a parameter written with another kind, at %d", pos);
-            kj_unalias(t, st, sp, p->r);
-            if (v.r != p->r)
-                kj_emit(t, kj_op(IR_MOV, p->r, v.r, 0));
-            v.r = p->r;
+            v = kj_assign(t, st, sp, p->r, v);
             if (op == OP_set_arg || (op >= OP_set_arg0 && op <= OP_set_arg3))
                 PUSH(v);
             break;
@@ -849,7 +859,7 @@ static int kj_body(T *t, F *f)
         case OP_neg: {
             sv x = kj_value(t, POP());
             if (x.k != V_NUM)
-                return kj_fail(t, "neg of a value that is not a number", 0);
+                return kj_fail(t, "neg of a value that is not a number");
             uint16_t d = kj_reg(t);
             kj_emit(t, kj_op(IR_NEG, d, x.r, 0));
             PUSH(kj_num(d));
@@ -859,7 +869,7 @@ static int kj_body(T *t, F *f)
             sv x = POP();
             /* x++ gives ToNumber(x): a boolean stays in the interpreter */
             if (x.k != V_NUM || x.isbool)
-                return kj_fail(t, "++ or -- of a value that is not a number", 0);
+                return kj_fail(t, "++ or -- of a value that is not a number");
             uint16_t d = kj_reg(t);
             int up = op == OP_post_inc || op == OP_inc;
             kj_emit(t, kj_op(up ? IR_ADD : IR_SUB, d, x.r, kj_const(t, 1)));
@@ -872,7 +882,7 @@ static int kj_body(T *t, F *f)
         case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq: {
             sv y = kj_value(t, POP()), x = kj_value(t, POP());
             if (x.k != V_NUM || y.k != V_NUM)
-                return kj_fail(t, "a comparison of a value that is not a number", 0);
+                return kj_fail(t, "a comparison of a value that is not a number");
             /* true === 1 is false: a strict comparison of a boolean and a number stays in the interpreter */
             if ((op == OP_strict_eq || op == OP_strict_neq) && x.isbool != y.isbool)
                 return kj_fail(t, "a strict comparison of a boolean and a number, at %d", pos);
@@ -934,7 +944,7 @@ static int kj_body(T *t, F *f)
         case OP_call_method: case OP_tail_call_method: {
             int n = get_u16(arg);
             if (sp < n + 2)
-                return kj_fail(t, "a call with a short stack", 0);
+                return kj_fail(t, "a call with a short stack");
             sv *a = &st[sp - n];
             sv fnv = st[sp - n - 1];
             sv res;
@@ -960,7 +970,7 @@ static int kj_body(T *t, F *f)
         case OP_call: case OP_tail_call: case OP_call0: case OP_call1: case OP_call2: case OP_call3: {
             int n = (op == OP_call || op == OP_tail_call) ? get_u16(arg) : op - OP_call0;
             if (sp < n + 1)
-                return kj_fail(t, "a call with a short stack", 0);
+                return kj_fail(t, "a call with a short stack");
             sv fnv = st[sp - n - 1];
             if (fnv.k != V_FUNC)
                 return kj_fail(t, "a call of a value that is not a captured JS function, at %d", pos);
@@ -979,7 +989,7 @@ static int kj_body(T *t, F *f)
         do_return: {
             sv v = POP();
             if (v.k != V_NUM || v.isbool)
-                return kj_fail(t, "a return of a value that is not a number", 0);
+                return kj_fail(t, "a return of a value that is not a number");
             f->value_ret = 1;
             if (f->inl) {
                 kj_emit(t, kj_op(IR_MOV, f->ret, v.r, 0));
@@ -1009,7 +1019,7 @@ static int kj_body(T *t, F *f)
         pos = next;
     }
     if (!dead)
-        return kj_fail(t, "the end of the code without a return", 0);
+        return kj_fail(t, "the end of the code without a return");
 #undef PUSH
 #undef POP
     return 0;
@@ -1022,13 +1032,13 @@ static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
         return kj_fail(t, "inlining deeper than %d", KJ_MAX_DEPTH);
     JSFunctionBytecode *b = fn->u.func.function_bytecode;
     if (b->func_kind != JS_FUNC_NORMAL)
-        return kj_fail(t, "a generator or async function", 0);
+        return kj_fail(t, "a generator or async function");
     if (b->var_count > KJ_MAX_LOCALS || argc > KJ_MAX_PARAMS)
-        return kj_fail(t, "too many locals or parameters", 0);
+        return kj_fail(t, "too many locals or parameters");
     if (t->nregs + b->var_count > KJ_MAX_REGS)
-        return kj_fail(t, "a function too large to compile", 0);
+        return kj_fail(t, "a function too large to compile");
     if (b->arg_count > argc)
-        return kj_fail(t, "a call with fewer arguments than parameters", 0);
+        return kj_fail(t, "a call with fewer arguments than parameters");
     int len = b->byte_code_len;
     F f;
     memset(&f, 0, sizeof f);
@@ -1078,7 +1088,7 @@ static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
         for (int i = 0; i < f.nrets; i++)
             t->ops[f.rets[i]].t = (uint32_t)t->nops;
         if (f.void_ret && f.value_ret)
-            r = kj_fail(t, "a function that returns both undefined and a value", 0);
+            r = kj_fail(t, "a function that returns both undefined and a value");
         if (ret)
             *ret = f.ret;
         *ret_void = f.void_ret;
@@ -1093,16 +1103,23 @@ static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
     return r;
 }
 
-/* The name and place of a function, for the log. */
-static void kj_where(JSContext *ctx, JSFunctionBytecode *b, char *out, size_t n)
+/* A line of the log: `kvik jit: <what> <name> (<file>:<line>): <details>`. */
+__attribute__((format(printf, 4, 5))) static void kj_say(JSContext *ctx, JSFunctionBytecode *b, const char *what,
+                                                         const char *fmt, ...)
 {
-    char name[64], file[128];
-    JS_AtomGetStr(ctx, name, sizeof name, b->func_name);
+    char name[64] = "", file[128];
+    if (b->func_name != JS_ATOM_NULL)
+        JS_AtomGetStr(ctx, name, sizeof name, b->func_name);
     if (b->filename != JS_ATOM_NULL)
         JS_AtomGetStr(ctx, file, sizeof file, b->filename);
     else
         strcpy(file, "?");
-    snprintf(out, n, "%s (%s:%d)", name[0] ? name : "<anonymous>", file, b->line_num);
+    fprintf(stderr, "kvik jit: %s %s (%s:%d): ", what, name[0] ? name : "<anonymous>", file, b->line_num);
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
 }
 
 /* Compile `p` for the arguments of this call. On failure, *err says why. */
@@ -1117,7 +1134,7 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     t.ctx = ctx;
     t.k.nparams = nparams;
     if (nparams > KJ_MAX_PARAMS || argc < nparams) {
-        kj_fail(&t, argc < nparams ? "a call with fewer arguments than parameters" : "too many parameters", 0);
+        kj_fail(&t, argc < nparams ? "a call with fewer arguments than parameters" : "too many parameters");
         goto out;
     }
     for (int i = 0; i < nparams; i++) {
@@ -1151,13 +1168,13 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     irfn fn = kj_codegen(t.ops, t.nops, t.nregs, t.livein, t.arr_type, &size);
     if (!fn) {
         atomic_store(&kj_no_memory, 1);
-        kj_fail(&t, "no executable memory: the JIT stops", 0);
+        kj_fail(&t, "no executable memory: the JIT stops");
         goto out;
     }
     if (atomic_fetch_add(&kj_code_bytes, size) + size > KJ_CODE_BUDGET) {
         atomic_fetch_sub(&kj_code_bytes, size);
         kj_free_code(fn);
-        kj_fail(&t, "the machine code of all functions reached its budget", 0);
+        kj_fail(&t, "the machine code of all functions reached its budget");
         goto out;
     }
 
@@ -1191,12 +1208,8 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     for (int i = 0; i < t.nregs; i++)
         if (t.livein[i] == 2)
             k->env.regs[i] = t.constv[i];
-    if (kj_log) {
-        char where[256];
-        kj_where(ctx, b, where, sizeof where);
-        fprintf(stderr, "kvik jit: compiled %s: %d ops, %d registers, %d captures\n", where, t.nops, t.nregs,
-                t.ncaps);
-    }
+    if (kj_log)
+        kj_say(ctx, b, "compiled", "%d ops, %d registers, %d captures", t.nops, t.nregs, t.ncaps);
 out:
     if (!k)
         snprintf(err, errn, "%s", t.err);
@@ -1334,12 +1347,8 @@ static int kvik_jit_call(JSObject *p, JSFunctionBytecode *b, int argc, JSValueCo
         }
         /* Compiled code whose guards keep failing costs each call a check: drop it. */
         if (++k->misses > KJ_DROP_MISSES && k->misses > k->hits) {
-            if (kj_log) {
-                char where[256];
-                kj_where(ctx, b, where, sizeof where);
-                fprintf(stderr, "kvik jit: dropped %s: its guards failed %u times, held %u times\n", where, k->misses,
-                        k->hits);
-            }
+            if (kj_log)
+                kj_say(ctx, b, "dropped", "its guards failed %u times, held %u times", k->misses, k->hits);
             kvik_jit_free(ctx->rt, b);
             kj_free_unused();
             b->kvik_jit_state = KS_NEVER;
@@ -1358,11 +1367,8 @@ static int kvik_jit_call(JSObject *p, JSFunctionBytecode *b, int argc, JSValueCo
     kjfunc *k = kj_compile(ctx, p, argc, argv, err, sizeof err);
     if (!k) {
         b->kvik_jit_state = KS_NEVER;
-        if (kj_log) {
-            char where[256];
-            kj_where(ctx, b, where, sizeof where);
-            fprintf(stderr, "kvik jit: not compiled %s: %s\n", where, err);
-        }
+        if (kj_log)
+            kj_say(ctx, b, "not compiled", "%s", err);
         return 0;
     }
     b->kvik_jit = k;
