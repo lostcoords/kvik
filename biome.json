@@ -32,6 +32,10 @@
   ],
   "overrides": [
     {
+      "includes": ["docs/public/examples/todocat*.ts", "docs/public/examples/counter.ts"],
+      "formatter": { "lineWidth": 49 }
+    },
+    {
       "includes": ["compat/**/*.js"],
       "linter": {
         "rules": {

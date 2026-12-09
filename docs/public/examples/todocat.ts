@@ -1,37 +1,29 @@
-import { readdir, readFile } from "node:fs/promises";
-import { join } from "node:path";
+import fs from "node:fs/promises";
 
-export function todos(text: string): string[] {
-  return text
-    .split("\n")
-    .map((line, index) => `${index + 1}: ${line.trim()}`)
-    .filter((line) => /\b(TODO|FIXME)\b/.test(line));
-}
-
-export function catsay(text: string, face: string): string {
-  const edge = "-".repeat(text.length + 2);
-
-  return String.raw` ${edge}
-< ${text} >
- ${edge}
-   \
-    \   /\_/\
-       ( ${face} )
-        > ♥ <`;
+export function cat(face: string, text: string) {
+  return String.raw` /\_/\
+( ${face} ) ${text}
+ > ^ <`;
 }
 
 if (import.meta.main) {
-  const folder = process.argv[2] ?? ".";
-  const names = await readdir(folder, { recursive: true });
+  process.chdir(process.argv[2] ?? ".");
+  const names = await fs.readdir(".", {
+    recursive: true,
+  });
   let count = 0;
 
-  for (const name of names.filter((name) => /\.[jt]s$/.test(name)).sort()) {
-    for (const todo of todos(await readFile(join(folder, name), "utf8"))) {
-      console.log(`${name}:${todo}`);
+  for (const name of names) {
+    if (!name.endsWith(".ts")) continue;
+    const text = await fs.readFile(name, "utf8");
+    for (const line of text.split("\n")) {
+      if (!line.includes("TODO")) continue;
+      console.log(`${name}: ${line.trim()}`);
       count += 1;
     }
   }
 
-  console.log(count ? catsay(`${count} TODO${count === 1 ? "" : "s"} left`, "o.o") : catsay("No TODOs. Nice!", "^.^"));
-  process.exitCode = count ? 1 : 0;
+  const face = count > 0 ? "o.o" : "^.^";
+  console.log(cat(face, `${count} TODOs left`));
+  if (count > 0) process.exitCode = 1;
 }

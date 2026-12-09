@@ -28,7 +28,7 @@ hero:
 
 ## Example
 
-`todocat` lists the TODO and FIXME comments in a folder, and a cat tells you how many are left. It exits with code 1 while any remain, so you can also run it in CI.
+`todocat` lists the TODO comments in a folder, and a cat tells you how many are left. It exits with code 1 while any remain, so you can also run it in CI.
 
 <div class="example-demo">
 
@@ -44,40 +44,31 @@ hero:
 
 <pre class="terminal-frame" aria-label="Running, testing, and compiling todocat">
 $ kvik run todocat.ts src
-cli.ts:3: // TODO: read the token from config
-lib/http.ts:2: // FIXME: retry on timeout
- --------------
-&lt; 2 TODOs left &gt;
- --------------
-   \
-    \   /\_/\
-       ( o.o )
-        &gt; ♥ &lt;
+cli.ts: // TODO: read token from config
+lib/http.ts: // TODO: retry on timeout
+ /\_/\
+( o.o ) 2 TODOs left
+ &gt; ^ &lt;
 
 $ kvik test
-✔ finds TODO and FIXME lines (0.615167ms)
-✔ the bubble fits the text (0.206708ms)
-ℹ tests 2
+✔ the cat says the text (0.117375ms)
+ℹ tests 1
 ℹ suites 0
-ℹ pass 2
+ℹ pass 1
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 31.078417
+ℹ duration_ms 15.967084
 
 $ kvik compile todocat.ts
 Compile todocat.ts to todocat
 
-# Fix both comments, then:
+# Fix both TODOs, then:
 $ ./todocat src
- -----------------
-&lt; No TODOs. Nice! &gt;
- -----------------
-   \
-    \   /\_/\
-       ( ^.^ )
-        &gt; ♥ &lt;
+ /\_/\
+( ^.^ ) 0 TODOs left
+ &gt; ^ &lt;
 </pre>
 
 </div>
@@ -96,7 +87,7 @@ $ ./todocat src
 
   Count: 3
 
-  ↑ / ↓ to change · q to quit
+  ↑↓ to change, q to quit
 </pre>
 
 </div>

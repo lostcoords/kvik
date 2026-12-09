@@ -467,6 +467,21 @@ p.tool-command span {
   background: var(--vp-button-brand-hover-bg);
 }
 
+@media (max-width: 639px) {
+  .VPHome .vp-doc div[class*="language-"] code,
+  .VPHome .terminal-frame {
+    font-size: 12px;
+  }
+
+  .VPHome .vp-doc div[class*="language-"] code {
+    padding: 0 16px;
+  }
+
+  .VPHome .terminal-frame {
+    padding: 16px;
+  }
+}
+
 @media (max-width: 959px) {
   .VPHome .vp-doc pre,
   .VPHome .vp-doc pre code {
