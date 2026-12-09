@@ -72,7 +72,7 @@ static int uses(const irop *o, uint16_t *out)
     case IR_MIN: case IR_MAX: case IR_AND: case IR_OR: case IR_SHL:
     case IR_XOR: case IR_SAR: case IR_SHR: case IR_IMUL:
         out[0] = o->d; out[1] = o->a; out[2] = o->b; return 3;
-    case IR_LOADI: out[0] = o->d; out[1] = o->a; out[2] = o->b; return 3;
+    case IR_LOADI: case IR_CHAR: out[0] = o->d; out[1] = o->a; out[2] = o->b; return 3;
     case IR_LOADJ: out[0] = o->d; out[1] = o->a; return 2;
     case IR_LEN: out[0] = o->d; return 1;
     case IR_STOREI: out[0] = o->a; out[1] = o->b; return 2;
@@ -488,6 +488,25 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
         case IR_LEAVE:
             sljit_set_label(sljit_emit_jump(c, SLJIT_JUMP), x.bail);
             break;
+        case IR_CHAR: {
+            /* ToIntegerOrInfinity of the index: the conversion truncates, and a NaN index reads element 0; an index
+               past the range of the conversion is out of the string */
+            sljit_emit_op1(c, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_S0), ARRAY(o->c));
+            array_len(&x, o->c);
+            sljit_emit_fop1(c, SLJIT_CONV_SW_FROM_F64, SLJIT_R0, 0, O(a));
+            struct sljit_jump *number = sljit_emit_fcmp(c, SLJIT_ORDERED, O(a), O(a));
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_IMM, 0);
+            sljit_set_label(number, sljit_emit_label(c));
+            struct sljit_jump *out = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_R2, 0);
+            int wide = arr_type[o->c] == IRA_U16;
+            sljit_emit_op1(c, wide ? SLJIT_MOV_U16 : SLJIT_MOV_U8, SLJIT_R3, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), wide);
+            sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_S32, O(d), SLJIT_R3, 0);
+            struct sljit_jump *done = sljit_emit_jump(c, SLJIT_JUMP);
+            sljit_set_label(out, sljit_emit_label(c));
+            sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), O(b));
+            sljit_set_label(done, sljit_emit_label(c));
+            break;
+        }
         case IR_LEN:
             array_len(&x, o->c);
             sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, O(d), SLJIT_R2, 0);

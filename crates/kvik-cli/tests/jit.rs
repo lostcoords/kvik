@@ -295,7 +295,7 @@ fn a_function_past_a_limit_is_refused_for_its_own_reason() {
     for (function, reason) in [
         ("tooManyCaptures", "too many captured variables"),
         ("tooManyArrays", "too many arrays"),
-        ("tooManyMath", "too many Math functions"),
+        ("tooManyMath", "too many guarded properties"),
         ("tooDeep", "inlining deeper than 4"),
         ("tooManyLocals", "too many locals"),
         ("boolMeetsNumber", "a boolean and a number meet"),
@@ -481,4 +481,27 @@ fn captured_variables_are_written_back_as_the_interpreter_writes_them() {
         "{}",
         on.stderr
     );
+}
+
+/// A flat string is read by compiled code: its length, `charCodeAt` with the index truncated, 0 for NaN, and NaN past
+/// either end, and its truth (not empty), for 8-bit and 16-bit code units and a slice of a long string. A string of the
+/// other width, a rope, a number, or a replaced `charCodeAt` fails a guard. The renderer's `writeAscii` compiles.
+#[test]
+fn strings_are_read_by_compiled_code_while_they_are_flat() {
+    let on = on_and_off("strings", &[]);
+    for function in [
+        "writeAscii",
+        "at",
+        "first",
+        "sum",
+        "wide",
+        "slices",
+        "codes",
+        "fieldCodes",
+        "plain",
+        "truthy",
+    ] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    assert!(logged(&on, "dropped", "sum"), "{}", on.stderr);
 }

@@ -60,7 +60,7 @@ function generateCase(k, r) {
   const pick = (list) => list[Math.floor(r() * list.length)]
 
   /** The names that an expression may read, the locals it may write, the arrays, and the loop variables. */
-  const scope = { reads: [], writes: [], bools: [], arrays: [], plain: [], loops: [], helper: null }
+  const scope = { reads: [], writes: [], bools: [], arrays: [], plain: [], strings: [], loops: [], helper: null }
 
   /**
    * A number constant, in parentheses when it is negative.
@@ -93,6 +93,10 @@ function generateCase(k, r) {
    */
   const expr = (depth) => {
     const roll = r()
+    if (scope.strings.length && r() < 0.04) {
+      const name = pick(scope.strings)
+      return r() < 0.3 ? `${name}.length` : `${name}.charCodeAt(${r() < 0.1 ? '' : expr(depth - 1)})`
+    }
     if (depth <= 0 || roll < 0.25) {
       if (scope.bools.length && r() < 0.1) return pick(scope.bools)
       return r() < 0.6 && scope.reads.length ? pick(scope.reads) : constant(CONSTANTS)
@@ -205,6 +209,9 @@ function generateCase(k, r) {
   source += `  let c0 = ${constant(SMALL)};\n  let c1 = ${constant(CONSTANTS)};\n  let cb = ${pick(['true', 'false'])};\n`
   /** The captured variables that the code writes: the helper may write c1, which the function reads. */
   const writesCaptured = r() < 0.4
+  /** A captured string that the code reads, which may become another width, a rope, or a number between calls. */
+  const strings = r() < 0.3
+  if (strings) source += `  let cs = ${pick(['"abc"', '"h€llo"', '""', '"é".repeat(9)'])};\n`
   source += `  let t0 = new ${captured}(8);\n  for (let n = 0; n < 8; n++) t0[n] = n * 0.75 - 2;\n`
 
   if (r() < 0.5) {
@@ -229,6 +236,7 @@ function generateCase(k, r) {
   scope.arrays = object ? ['a', 't0', 'o0.a'] : ['a', 't0']
   if (object) scope.reads.push('o0.x', 'o0.y', 'o0.p.q')
   scope.plain = plain ? ['pa'] : []
+  scope.strings = strings ? ['cs'] : []
   /** Code that reads a plain array compiles only when it writes no array: mostly none. */
   scope.pure = plain && r() < 0.8
   scope.writes = r() < 0.3 ? ['p1'] : []
@@ -271,6 +279,7 @@ function generateCase(k, r) {
     }
     if (n >= 2 && r() < 0.3) source += `  c0 = ${r() < 0.1 ? '"s"' : constant(CONSTANTS)};\n`
     if (n >= 2 && r() < 0.05) source += '  cb = 1;\n'
+    if (strings && n >= 2 && r() < 0.2) source += `  cs = ${pick(['"xyz"', '"€"', '"a".repeat(600) + "b".repeat(600)', '7'])};\n`
     if (n >= 2 && r() < 0.05) source += `  t0 = new ${pick(ARRAYS)}(${pick(['8', '2'])});\n`
   }
   return `${source}}\n// end ${k}\n`
