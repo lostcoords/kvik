@@ -103,7 +103,10 @@ function generateCase(k, r) {
       return `Math.${pick(['min', 'max'])}(${args.join(', ')})`
     }
     if (roll < 0.88 && scope.arrays.length) return `(${pick(scope.arrays)}[${index(depth - 1)}] ?? ${constant(SMALL)})`
-    if (roll < 0.94 && scope.helper) return `${scope.helper}(${expr(depth - 1)}, ${expr(depth - 1)})`
+    if (roll < 0.94 && scope.helper) {
+      if (scope.helperDefault && r() < 0.5) return `${scope.helper}(${expr(depth - 1)})`
+      return `${scope.helper}(${expr(depth - 1)}, ${expr(depth - 1)})`
+    }
     if (roll < 0.97 && scope.writes.length) {
       const name = pick(scope.writes)
       const form = r()
@@ -122,6 +125,7 @@ function generateCase(k, r) {
     const roll = r()
     if (depth > 0 && roll < 0.15) return `(${cond(depth - 1)} ${pick(['&&', '||'])} ${cond(depth - 1)})`
     if (scope.bools.length && roll < 0.25) return pick(scope.bools)
+    if (roll < 0.3) return `(${pick(scope.reads)} ${pick(['===', '!==', '==', '!='])} undefined)`
     return `(${expr(depth)} ${pick(COMPARE)} ${expr(depth)})`
   }
 
@@ -179,11 +183,14 @@ function generateCase(k, r) {
     scope.reads = ['x', 'y', 'c0', 'c1']
     scope.arrays = r() < 0.5 ? ['t0'] : []
     scope.writes = ['x']
-    source += `  function h${k}(x, y) {\n${r() < 0.3 ? block(1, '    ', 1) : ''}    return ${expr(3)};\n  }\n`
+    const dflt = r() < 0.4 ? ` = ${constant(SMALL)}` : ''
+    source += `  function h${k}(x, y${dflt}) {\n${r() < 0.3 ? block(1, '    ', 1) : ''}    return ${expr(3)};\n  }\n`
     scope.helper = `h${k}`
+    scope.helperDefault = dflt !== ''
   }
 
-  scope.reads = ['p0', 'p1', 'p2', 'c0', 'c1']
+  const withDefault = r() < 0.3
+  scope.reads = withDefault ? ['p0', 'p1', 'p2', 'c0', 'c1', 'd'] : ['p0', 'p1', 'p2', 'c0', 'c1']
   scope.arrays = ['a', 't0']
   scope.writes = r() < 0.3 ? ['p1'] : []
   let body = ''
@@ -196,7 +203,8 @@ function generateCase(k, r) {
   if (body.includes('let b0')) scope.bools.push('b0')
   body += block(3, '    ', 2 + Math.floor(r() * 4))
   const end = r() < 0.1 ? '' : `    return ${r() < 0.5 ? pick(scope.writes) : expr(3)};\n`
-  source += `  function f${k}(p0, p1, p2, a) {\n${body}${end}  }\n`
+  const params = withDefault ? `p0, p1, p2, a, d = ${constant(CONSTANTS)}` : 'p0, p1, p2, a'
+  source += `  function f${k}(${params}) {\n${body}${end}  }\n`
   source += `  const a = new ${kind}(8);\n  for (let n = 0; n < 8; n++) a[n] = 3 - n * 1.25;\n`
 
   /** The arguments of each call: the first two compile the function, the others reach its guards and edges. */
@@ -206,7 +214,9 @@ function generateCase(k, r) {
     let array = 'a'
     if (n >= 2 && r() < 0.1) args[Math.floor(r() * 3)] = pick(['"7"', 'undefined', 'true', 'null'])
     if (n >= 2 && r() < 0.08) array = pick(['new Float32Array(8)', 'new Float64Array(3)', '[1, 2]'])
-    source += `  call("${k} ${n}", () => f${k}(${args.join(', ')}, ${array}), a, t0);\n`
+    let extra = ''
+    if (withDefault && n >= 2 && r() < 0.4) extra = `, ${r() < 0.3 ? 'undefined' : constant(CONSTANTS)}`
+    source += `  call("${k} ${n}", () => f${k}(${args.join(', ')}, ${array}${extra}), a, t0);\n`
     if (n >= 2 && r() < 0.3) source += `  c0 = ${r() < 0.1 ? '"s"' : constant(CONSTANTS)};\n`
     if (n >= 2 && r() < 0.05) source += `  t0 = new ${pick(ARRAYS)}(${pick(['8', '2'])});\n`
   }

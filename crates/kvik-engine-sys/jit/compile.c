@@ -46,6 +46,8 @@ typedef struct {
     vkind k;
     uint16_t r;     /* V_NUM: register; V_ARR, V_FILL: array slot; V_FUNC: the capture that holds it */
     uint8_t isbool; /* V_NUM */
+    uint8_t known;  /* V_NUM: a boolean that the translation knows, `kval` */
+    uint8_t kval;
     uint8_t cond;   /* V_CMP: ca <cond> cb */
     uint16_t ca, cb;
     JSObject *obj;  /* V_MATHFN, V_FUNC */
@@ -134,7 +136,7 @@ typedef struct {
     int argc;
     uint16_t loc[KJ_MAX_LOCALS];
     uint8_t def[KJ_MAX_LOCALS];  /* the local holds a value on this path */
-    uint8_t kind[KJ_MAX_LOCALS]; /* 0: not written yet, 1: number, 2: boolean */
+    uint8_t kind[KJ_MAX_LOCALS]; /* 0: not written yet, 1: number, 2: boolean, 3: the array of slot loc[] */
     int *posmap;
     kstate **snap;
     uint8_t *head; /* the target of a backward jump */
@@ -146,6 +148,7 @@ typedef struct {
     int *rets;
     int nrets;
     int void_ret, value_ret; /* returns undefined, returns a value */
+    int branched;            /* a runtime branch or a loop head came before: paths may differ from here */
 } F;
 
 static pthread_once_t kj_once = PTHREAD_ONCE_INIT;
@@ -396,6 +399,16 @@ static void kj_bool(T *t, sv c, uint16_t d)
     o.t = (uint32_t)t->nops + 2;
     kj_emit(t, o);
     kj_emit(t, kj_op(IR_MOV, d, one, 0));
+}
+
+/* A boolean that the translation knows: its branches fold. */
+static sv kj_known(T *t, int value)
+{
+    sv v = kj_num(kj_const(t, value != 0));
+    v.isbool = 1;
+    v.known = 1;
+    v.kval = (uint8_t)(value != 0);
+    return v;
 }
 
 /* v as a value: a comparison becomes the boolean it gives. */
@@ -675,6 +688,8 @@ static int kj_body(T *t, F *f)
     for (int pos = 0; pos < len;) {
         if (!dead && (f->snap[pos] || f->head[pos]) && kj_flow(t, f, pos, st, sp))
             return -1;
+        if (f->head[pos])
+            f->branched = 1;
         if (f->snap[pos]) {
             sp = f->snap[pos]->n;
             memcpy(st, f->snap[pos]->st, sp * sizeof(sv));
@@ -702,13 +717,14 @@ static int kj_body(T *t, F *f)
             PUSH(v);
             break;
         }
-        case OP_push_true: case OP_push_false: {
-            sv v = kj_num(kj_const(t, op == OP_push_true));
-            v.isbool = 1;
-            PUSH(v);
+        case OP_push_true: case OP_push_false: PUSH(kj_known(t, op == OP_push_true)); break;
+        case OP_undefined: PUSH(((sv){.k = V_UNDEF})); break;
+        case OP_is_undefined: {
+            /* a missing argument, or a default parameter: the translation knows the kind of each value */
+            sv v = POP();
+            PUSH(kj_known(t, v.k == V_UNDEF));
             break;
         }
-        case OP_undefined: PUSH(((sv){.k = V_UNDEF})); break;
 
         case OP_set_loc_uninitialized: f->def[get_u16(arg)] = 0; break;
         case OP_get_loc: case OP_get_loc_check: case OP_get_loc8:
@@ -719,6 +735,8 @@ static int kj_body(T *t, F *f)
                 return kj_fail(t, "a local read before its assignment, at %d", pos);
             sv v = kj_num(f->loc[idx]);
             v.isbool = f->kind[idx] == 2;
+            if (f->kind[idx] == 3)
+                v = (sv){.k = V_ARR, .r = f->loc[idx]};
             PUSH(v);
             break;
         }
@@ -727,7 +745,19 @@ static int kj_body(T *t, F *f)
         case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3: {
             int idx = kj_loc(op, arg);
             sv v = kj_value(t, POP());
-            if (v.k != V_NUM)
+            if (v.k == V_ARR) {
+                /* a local that holds one array: every write holds the same slot (QuickJS copies the parameters of
+                   a function with a default parameter into locals) */
+                if (f->kind[idx] ? f->kind[idx] != 3 || f->loc[idx] != v.r : f->def[idx])
+                    return kj_fail(t, "a local that holds two arrays or an array and a number, at %d", pos);
+                f->kind[idx] = 3;
+                f->loc[idx] = v.r;
+                f->def[idx] = 1;
+                if (op == OP_set_loc || op == OP_set_loc8 || (op >= OP_set_loc0 && op <= OP_set_loc3))
+                    PUSH(v);
+                break;
+            }
+            if (v.k != V_NUM || f->kind[idx] == 3)
                 return kj_fail(t, "a local that is not a number, at %d", pos);
             if (op == OP_put_loc_check && !f->def[idx])
                 return kj_fail(t, "a write before the initialization, at %d", pos);
@@ -754,8 +784,13 @@ static int kj_body(T *t, F *f)
             sv v = kj_value(t, POP());
             /* kj_translate gave each written parameter a register of its own */
             sv *p = &f->args[idx];
+            if (idx < f->argc && p->k == V_UNDEF && v.k == V_NUM && !f->branched) {
+                /* a default parameter: before any branch, the translation follows the one path that runs */
+                *p = kj_num(kj_reg(t));
+                p->isbool = v.isbool;
+            }
             if (idx >= f->argc || p->k != V_NUM || v.k != V_NUM || v.isbool != p->isbool)
-                return kj_fail(t, "a parameter written with another kind, at %d", pos);
+                return kj_fail(t, "a parameter written with another kind or after a branch, at %d", pos);
             v = kj_assign(t, st, sp, p->r, v);
             if (op == OP_set_arg || (op >= OP_set_arg0 && op <= OP_set_arg3))
                 PUSH(v);
@@ -777,6 +812,9 @@ static int kj_body(T *t, F *f)
             JS_AtomGetStr(t->ctx, name, sizeof name, atom);
             if (atom == JS_ATOM_Math) {
                 PUSH(((sv){.k = V_MATH}));
+            } else if (atom == JS_ATOM_undefined) {
+                /* a read-only property of the global object */
+                PUSH(((sv){.k = V_UNDEF}));
             } else if (!strcmp(name, "Infinity") || !strcmp(name, "NaN")) {
                 /* read-only properties of the global object */
                 PUSH(kj_num(kj_const(t, name[0] == 'N' ? NAN : INFINITY)));
@@ -881,6 +919,13 @@ static int kj_body(T *t, F *f)
         case OP_lt: case OP_lte: case OP_gt: case OP_gte:
         case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq: {
             sv y = kj_value(t, POP()), x = kj_value(t, POP());
+            if ((x.k == V_UNDEF || y.k == V_UNDEF) &&
+                (op == OP_eq || op == OP_neq || op == OP_strict_eq || op == OP_strict_neq)) {
+                /* undefined equals only undefined: a number, or any other value of the subset, is not */
+                int equal = x.k == V_UNDEF && y.k == V_UNDEF;
+                PUSH(kj_known(t, (op == OP_eq || op == OP_strict_eq) ? equal : !equal));
+                break;
+            }
             if (x.k != V_NUM || y.k != V_NUM)
                 return kj_fail(t, "a comparison of a value that is not a number");
             /* true === 1 is false: a strict comparison of a boolean and a number stays in the interpreter */
@@ -894,6 +939,19 @@ static int kj_body(T *t, F *f)
 
         case OP_if_false: case OP_if_false8: case OP_if_true: case OP_if_true8: {
             sv c = POP();
+            if ((c.k == V_NUM && c.known) || c.k == V_UNDEF) {
+                /* a condition that the translation knows: only the path that runs */
+                int truthy = c.k == V_NUM && c.kval;
+                if (truthy == (op == OP_if_true || op == OP_if_true8)) {
+                    int target = kj_target(code, pos);
+                    if (kj_flow(t, f, target, st, sp))
+                        return -1;
+                    kj_jump(t, f, kj_op(IR_JMP, 0, 0, 0), target);
+                    dead = 1;
+                }
+                break;
+            }
+            f->branched = 1;
             if (kj_cond(t, f, op == OP_if_false || op == OP_if_false8, c, kj_target(code, pos), st, sp))
                 return -1;
             break;
@@ -1033,21 +1091,22 @@ static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
     JSFunctionBytecode *b = fn->u.func.function_bytecode;
     if (b->func_kind != JS_FUNC_NORMAL)
         return kj_fail(t, "a generator or async function");
-    if (b->var_count > KJ_MAX_LOCALS || argc > KJ_MAX_PARAMS)
+    if (b->var_count > KJ_MAX_LOCALS || argc > KJ_MAX_PARAMS || b->arg_count > KJ_MAX_PARAMS)
         return kj_fail(t, "too many locals or parameters");
     if (t->nregs + b->var_count > KJ_MAX_REGS)
         return kj_fail(t, "a function too large to compile");
-    if (b->arg_count > argc)
-        return kj_fail(t, "a call with fewer arguments than parameters");
     int len = b->byte_code_len;
     F f;
     memset(&f, 0, sizeof f);
     f.b = b;
     f.var_refs = fn->u.func.var_refs;
     f.src = src;
-    f.argc = argc;
     f.depth = depth;
     memcpy(f.args, args, argc * sizeof(sv));
+    /* a missing argument is undefined */
+    for (; argc < b->arg_count; argc++)
+        f.args[argc] = (sv){.k = V_UNDEF};
+    f.argc = argc;
     for (int i = 0; i < b->var_count; i++)
         f.loc[i] = kj_reg(t);
     /* A written parameter gets a register of its own: the caller may pass the register of one of its locals. */
@@ -1133,20 +1192,24 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     memset(&t, 0, sizeof t);
     t.ctx = ctx;
     t.k.nparams = nparams;
-    if (nparams > KJ_MAX_PARAMS || argc < nparams) {
-        kj_fail(&t, argc < nparams ? "a call with fewer arguments than parameters" : "too many parameters");
+    if (nparams > KJ_MAX_PARAMS) {
+        kj_fail(&t, "too many parameters");
         goto out;
     }
     for (int i = 0; i < nparams; i++) {
+        /* a missing argument is undefined, as an explicit one is */
+        JSValueConst v = i < argc ? argv[i] : JS_UNDEFINED;
         double d;
-        JSObject *a = kj_array(argv[i]);
-        if (kj_number(argv[i], &d)) {
+        JSObject *a = kj_array(v);
+        if (JS_IsUndefined(v)) {
+            args[i] = (sv){.k = V_UNDEF};
+        } else if (kj_number(v, &d)) {
             args[i] = kj_num(kj_reg(&t));
             t.livein[args[i].r] = 1;
         } else if (a) {
             args[i] = (sv){.k = V_ARR, .r = (uint16_t)kj_slot(&t, a)}; /* nparams < KJ_MAX_ARRAYS */
         } else {
-            kj_fail(&t, "argument %d is not a number or a typed array", i);
+            kj_fail(&t, "argument %d is not a number, a typed array, or undefined", i);
             goto out;
         }
         t.k.param_kind[i] = (uint8_t)args[i].k;
@@ -1264,12 +1327,13 @@ static int kj_take_array(kjfunc *k, int s, JSValueConst v)
 /* Run the compiled code of `b` when the guards hold. Returns 1 with `*ret` set when it ran. */
 static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValue *ret)
 {
-    if (argc < k->nparams)
-        return 0;
     double *regs = k->env.regs;
     for (int i = 0; i < k->nparams; i++) {
-        if (k->param_kind[i] == V_NUM ? !kj_number(argv[i], &regs[k->param_r[i]])
-                                      : !kj_take_array(k, k->param_r[i], argv[i]))
+        JSValueConst v = i < argc ? argv[i] : JS_UNDEFINED;
+        int ok = k->param_kind[i] == V_NUM   ? kj_number(v, &regs[k->param_r[i]])
+                 : k->param_kind[i] == V_ARR ? kj_take_array(k, k->param_r[i], v)
+                                             : JS_IsUndefined(v);
+        if (!ok)
             return 0;
     }
     /* The captures, in order: a function capture comes before the captures of its body. */
