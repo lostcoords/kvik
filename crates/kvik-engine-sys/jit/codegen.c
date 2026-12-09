@@ -315,6 +315,37 @@ static void element(ctx *x, uint16_t slot, opnd idx, struct sljit_jump **frac, s
     *out = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_R2, 0);
 }
 
+/* d = the element at R1 + (R0 << shift) of a typed array of type ty, which element() checked. */
+static void load_typed(ctx *x, int ty, opnd d)
+{
+    struct sljit_compiler *c = x->c;
+    sljit_s32 at = SLJIT_MEM2(SLJIT_R1, SLJIT_R0);
+    sljit_sw shift = elem_shift[ty];
+    switch (ty) {
+    case IRA_F32:
+        sljit_emit_fop1(c, SLJIT_MOV_F32, SLJIT_FR0, 0, at, shift);
+        sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_F32, O(d), SLJIT_FR0, 0);
+        break;
+    case IRA_F64:
+        sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), at, shift);
+        break;
+    case IRA_U32:
+        /* above 2^31 a Uint32 element is a positive double */
+        sljit_emit_op1(c, SLJIT_MOV_U32, SLJIT_R3, 0, at, shift);
+        sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, O(d), SLJIT_R3, 0);
+        break;
+    default: {
+        static const sljit_s32 load[] = {
+            [IRA_I32] = SLJIT_MOV_S32, [IRA_U8] = SLJIT_MOV_U8, [IRA_I8] = SLJIT_MOV_S8,
+            [IRA_U16] = SLJIT_MOV_U16, [IRA_I16] = SLJIT_MOV_S16, [IRA_U8C] = SLJIT_MOV_U8,
+        };
+        sljit_emit_op1(c, load[ty], SLJIT_R3, 0, at, shift);
+        sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_S32, O(d), SLJIT_R3, 0);
+        break;
+    }
+    }
+}
+
 /* The interrupt poll at a loop head: decrement the counter, and when it reaches 0, fast-call the shared poll. */
 static void poll(ctx *x)
 {
@@ -452,31 +483,7 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             /* d = arrays[c][a], or regs[b] when a is not an element: undefined, and the ?? default */
             struct sljit_jump *frac, *out;
             element(&x, o->c, a, &frac, &out);
-            sljit_s32 at = SLJIT_MEM2(SLJIT_R1, SLJIT_R0);
-            sljit_sw shift = elem_shift[arr_type[o->c]];
-            switch (arr_type[o->c]) {
-            case IRA_F32:
-                sljit_emit_fop1(c, SLJIT_MOV_F32, SLJIT_FR0, 0, at, shift);
-                sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_F32, O(d), SLJIT_FR0, 0);
-                break;
-            case IRA_F64:
-                sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), at, shift);
-                break;
-            case IRA_U32:
-                /* above 2^31 a Uint32 element is a positive double */
-                sljit_emit_op1(c, SLJIT_MOV_U32, SLJIT_R3, 0, at, shift);
-                sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, O(d), SLJIT_R3, 0);
-                break;
-            default: {
-                static const sljit_s32 load[] = {
-                    [IRA_I32] = SLJIT_MOV_S32, [IRA_U8] = SLJIT_MOV_U8, [IRA_I8] = SLJIT_MOV_S8,
-                    [IRA_U16] = SLJIT_MOV_U16, [IRA_I16] = SLJIT_MOV_S16, [IRA_U8C] = SLJIT_MOV_U8,
-                };
-                sljit_emit_op1(c, load[arr_type[o->c]], SLJIT_R3, 0, at, shift);
-                sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_S32, O(d), SLJIT_R3, 0);
-                break;
-            }
-            }
+            load_typed(&x, arr_type[o->c], d);
             struct sljit_jump *done = sljit_emit_jump(c, SLJIT_JUMP);
             struct sljit_label *dflt = sljit_emit_label(c);
             sljit_set_label(out, dflt);
@@ -512,12 +519,16 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, O(d), SLJIT_R2, 0);
             break;
         case IR_LOADJ: {
-            /* d = the number in element a of a plain array; another value or a place that is not an element bails: the
-               prototype chain, a getter, a string, or the ?? default would need the interpreter */
+            /* d = the number in element a; a place that is not an element bails, and so does another value of a plain
+               array: the prototype chain, a getter, a string, or undefined for a ?? default would need the interpreter */
             struct sljit_jump *frac, *out;
             element(&x, o->c, a, &frac, &out);
             sljit_set_label(frac, x.bail);
             sljit_set_label(out, x.bail);
+            if (arr_type[o->c] != IRA_JSV) {
+                load_typed(&x, arr_type[o->c], d);
+                break;
+            }
             sljit_emit_op2_shift(c, SLJIT_ADD | SLJIT_SHL_IMM, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R0, 0, IR_JSV_SHIFT);
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R1), IR_JSV_TAG);
             struct sljit_jump *is_float = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, IR_TAG_FLOAT64);

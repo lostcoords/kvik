@@ -194,12 +194,12 @@ fn compiled_code_keeps_the_values_that_the_stack_and_the_joins_hold() {
     }
 }
 
-/// A local that holds a boolean, and a local read before any write (undefined, or a `ReferenceError` for `let`), stay in
-/// the interpreter.
+/// A local that holds a boolean is returned as a boolean, and a local read before any write (undefined, or a
+/// `ReferenceError` for `let`) stays in the interpreter.
 #[test]
-fn a_local_that_compiled_code_cannot_hold_stays_in_the_interpreter() {
+fn a_boolean_local_is_returned_and_a_local_read_before_any_write_stays_in_the_interpreter() {
     let on = on_and_off("unassigned", &[]);
-    assert!(logged(&on, "not compiled", "flag"), "{}", on.stderr);
+    assert!(logged(&on, "compiled", "flag"), "{}", on.stderr);
     assert!(logged(&on, "not compiled", "last"), "{}", on.stderr);
 }
 
@@ -511,4 +511,63 @@ fn strings_are_read_by_compiled_code_while_they_are_flat() {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }
     assert!(logged(&on, "dropped", "sum"), "{}", on.stderr);
+}
+
+/// Whether the log says that `function` was not compiled, for a reason that contains `reason`.
+fn refused(run: &Run, function: &str, reason: &str) -> bool {
+    let prefix = format!("kvik jit: not compiled {function} (");
+    run.stderr
+        .lines()
+        .any(|line| line.starts_with(&prefix) && line.contains(reason))
+}
+
+/// A typed-array read without a ?? default reads the element, and leaves for the interpreter at a place that is not one
+/// (past either end, a fraction, NaN, the end of a shrunk or detached buffer): two reads past the end are equal there,
+/// as undefined. A read that could follow a write, also in an inlined function, keeps the function in the interpreter.
+/// The renderer's `same` and `unchanged` compile.
+#[test]
+fn a_typed_array_read_without_a_default_leaves_for_the_interpreter_past_the_end() {
+    let on = on_and_off("bounds", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in ["same", "unchanged", "missing", "swap"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    for function in ["copy", "poke"] {
+        assert!(
+            refused(&on, function, "a bail after a write to an array"),
+            "{function}: {}",
+            on.stderr
+        );
+    }
+}
+
+/// A function returns a boolean as one, alone or inlined (tui's `isControl`), and a boolean argument is guarded at
+/// each entry: a number, undefined, or a string fails the guard until the code is dropped. A boolean is negated to -0
+/// and indexes charCodeAt as 0 or 1. A function that returns a boolean and a number stays in the interpreter, and so
+/// does a boolean where a number is wanted: === with a number, ++, a write to a captured number.
+#[test]
+fn booleans_are_returned_and_passed_as_booleans() {
+    let on = on_and_off("booleans", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in [
+        "isControl",
+        "controls",
+        "below",
+        "never",
+        "isTrue",
+        "negated",
+        "code",
+        "packedColor",
+        "echo",
+        "flip",
+    ] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    assert!(logged(&on, "dropped", "packedColor"), "{}", on.stderr);
+    for (function, reason) in [
+        ("mixed", "two kinds"),
+        ("strictOne", "a strict comparison of a boolean and a number"),
+        ("bump", "++ or --"),
+        ("store", "a write to a captured variable of another kind"),
+    ] {
+        assert!(refused(&on, function, reason), "{function}: {}", on.stderr);
+    }
 }

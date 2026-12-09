@@ -38,6 +38,8 @@ _Static_assert(JS_TAG_INT == IR_TAG_INT && JS_TAG_FLOAT64 == IR_TAG_FLOAT64, "th
 
 /* kvik_jit_state of a function: 0 while its calls are counted, then compiled code, or never again. */
 enum { KS_READY = 1, KS_NEVER = 2 };
+/* What a function returns. */
+enum { KR_NUM, KR_BOOL, KR_UNDEF };
 /* The arr_cls of a string slot: no class has these ids. */
 enum { KJ_CLS_STR8 = 0xfffe, KJ_CLS_STR16 = 0xffff };
 /* A function compiles at its second call, with the kinds of the values of that call. When its code is dropped, or a
@@ -103,10 +105,11 @@ typedef struct kjfunc {
     irfn fn;
     size_t code_size;
     JSContext *ctx; /* the realm of the function: its interrupt counter and handler */
-    int ret_undef;
+    int ret; /* what the code returns: KR_NUM, KR_BOOL, or KR_UNDEF */
     uint64_t hits, misses, bails; /* bails: the misses whose code ran and left for the interpreter */
     int nparams;
-    uint8_t param_kind[KJ_MAX_PARAMS];
+    uint8_t param_kind[KJ_MAX_PARAMS]; /* V_NUM, V_ARR, V_STR, V_OBJ, or V_UNDEF */
+    uint32_t bools;                    /* the V_NUM parameters that take a boolean */
     uint16_t param_r[KJ_MAX_PARAMS]; /* register or array slot */
     uint32_t defaults;               /* the number parameters that take param_default[i] for undefined */
     double param_default[KJ_MAX_PARAMS];
@@ -189,7 +192,7 @@ typedef struct {
     uint16_t ret;
     int *rets;
     int nrets;
-    int void_ret, value_ret; /* returns undefined, returns a value */
+    int ret_kinds; /* a bit for each KR_ kind that a return gives */
 } F;
 
 static pthread_once_t kj_once = PTHREAD_ONCE_INIT;
@@ -950,7 +953,7 @@ static int kj_default(JSFunctionBytecode *b, int i, double *c)
     return set && kj_arg(code[p], code + p + 1) == i && p + short_opcode_info(code[p]).size == end;
 }
 
-static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int depth, uint16_t *ret, int *ret_void);
+static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int depth, uint16_t *ret, int *ret_kind);
 
 static int kj_body(T *t, F *f)
 {
@@ -1344,12 +1347,11 @@ static int kj_body(T *t, F *f)
             }
             int with_default = l >= 0 && code[p] == OP_drop && kj_push_num(t, b, code + p + 1, &dflt) &&
                                p + 1 + short_opcode_info(code[p + 1]).size == l;
-            /* a typed array gives undefined past its end; a plain array bails instead, so a read needs no default */
-            if (!with_default && !plain)
-                REFUSE(kj_fail(t, "an element read without a constant ?? default, at %d", pos));
+            /* Past its end a typed array gives undefined: the ?? default, or else a bail. A plain array bails on
+               undefined and null, so its ?? default never applies in compiled code. */
+            int bail = plain || !with_default;
             uint16_t d = kj_reg(t);
-            /* a plain array bails on undefined and null, so its ?? default never applies in compiled code */
-            irop o = kj_op(plain ? IR_LOADJ : IR_LOADI, d, i.r, plain ? 0 : dflt.r);
+            irop o = kj_op(bail ? IR_LOADJ : IR_LOADI, d, i.r, bail ? 0 : dflt.r);
             o.c = a.r;
             kj_emit(t, o);
             PUSH(kj_num(d));
@@ -1411,8 +1413,8 @@ static int kj_body(T *t, F *f)
                 }
                 kj_emit(t, o);
                 res = (sv){.k = V_ARR, .r = fnv.r};
-            } else if (fnv.k == V_CHARAT && (n == 0 || (a[0].k == V_NUM && !a[0].isbool))) {
-                /* s.charCodeAt(i): the index truncated, 0 for NaN or none, NaN out of range */
+            } else if (fnv.k == V_CHARAT && (n == 0 || a[0].k == V_NUM)) {
+                /* s.charCodeAt(i): the index truncated (a boolean is 0 or 1), 0 for NaN or none, NaN out of range */
                 res = kj_num(kj_reg(t));
                 irop o = kj_op(IR_CHAR, res.r, n ? a[0].r : kj_const(t, 0), kj_const(t, NAN));
                 o.c = fnv.r;
@@ -1434,22 +1436,24 @@ static int kj_body(T *t, F *f)
             if (fnv.k != V_FUNC)
                 LEAVE(kj_fail(t, "a call of a value that is not a captured JS function, at %d", pos));
             uint16_t r;
-            int rvoid;
-            if (kj_translate(t, fnv.obj, fnv.r, &st[sp - n], n, f->depth + 1, &r, &rvoid))
+            int rk;
+            if (kj_translate(t, fnv.obj, fnv.r, &st[sp - n], n, f->depth + 1, &r, &rk))
                 goto refused;
             sp -= n + 1;
             /* a call that returns undefined: only a statement may use it */
-            PUSH(rvoid ? (sv){.k = V_UNDEF} : kj_num(r));
+            sv res = rk == KR_UNDEF ? (sv){.k = V_UNDEF} : kj_num(r);
+            res.isbool = rk == KR_BOOL;
+            PUSH(res);
             if (op == OP_tail_call)
                 goto do_return;
             break;
         }
         case OP_return:
         do_return: {
-            sv v = POP();
-            if (v.k != V_NUM || v.isbool)
-                REFUSE(kj_fail(t, "a return of a value that is not a number"));
-            f->value_ret = 1;
+            sv v = kj_value(t, POP());
+            if (v.k != V_NUM)
+                REFUSE(kj_fail(t, "a return of a value that is not a number or a boolean, at %d", pos));
+            f->ret_kinds |= 1 << (v.isbool ? KR_BOOL : KR_NUM);
             if (f->inl) {
                 kj_emit(t, kj_op(IR_MOV, f->ret, v.r, 0));
                 int j = kj_emit(t, kj_op(IR_JMP, 0, 0, 0));
@@ -1462,7 +1466,7 @@ static int kj_body(T *t, F *f)
             break;
         }
         case OP_return_undef:
-            f->void_ret = 1;
+            f->ret_kinds |= 1 << KR_UNDEF;
             if (f->inl) {
                 int j = kj_emit(t, kj_op(IR_JMP, 0, 0, 0));
                 f->rets = ir_must(realloc(f->rets, (f->nrets + 1) * sizeof(int)));
@@ -1501,8 +1505,8 @@ static int kj_body(T *t, F *f)
     return 0;
 }
 
-/* Translate fn into t. An inlined function (ret set) leaves its result in *ret; *ret_void says it returns undefined. */
-static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int depth, uint16_t *ret, int *ret_void)
+/* Translate fn into t. An inlined function (ret set) leaves its result in *ret; *ret_kind says what it returns. */
+static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int depth, uint16_t *ret, int *ret_kind)
 {
     if (depth > KJ_MAX_DEPTH)
         return kj_fail(t, "inlining deeper than %d", KJ_MAX_DEPTH);
@@ -1564,11 +1568,11 @@ static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
         }
         for (int i = 0; i < f.nrets; i++)
             t->ops[f.rets[i]].t = (uint32_t)t->nops;
-        if (f.void_ret && f.value_ret)
-            r = kj_fail(t, "a function that returns both undefined and a value");
+        if (f.ret_kinds & (f.ret_kinds - 1))
+            r = kj_fail(t, "a function that returns values of two kinds: a number, a boolean, or undefined");
         if (ret)
             *ret = f.ret;
-        *ret_void = f.void_ret;
+        *ret_kind = __builtin_ctz(f.ret_kinds | 1 << KR_UNDEF);
     }
     for (int i = 0; i <= len; i++)
         free(f.snap[i]);
@@ -1601,7 +1605,7 @@ __attribute__((format(printf, 4, 5))) static void kj_say(JSContext *ctx, JSFunct
     fputc('\n', stderr);
 }
 
-/* Whether a bail (IR_LEAVE, or a plain-array read) can run after a store to an array or a fill, on some path: the
+/* Whether a bail (IR_LEAVE, or an element read that leaves past the end) can run after a store to an array or a fill, on some path: the
    ops that may follow a write, by a forward pass to a fixpoint over the jumps. */
 static int kj_bail_after_write(T *t)
 {
@@ -1686,22 +1690,24 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
             if (o < 0)
                 goto out;
             args[i] = (sv){.k = V_OBJ, .r = (uint16_t)o};
-        } else if (dflt || num) {
+        } else if (dflt || num || JS_VALUE_GET_TAG(v) == JS_TAG_BOOL) {
             args[i] = kj_num(kj_reg(&t));
             t.livein[args[i].r] = 1;
+            args[i].isbool = JS_VALUE_GET_TAG(v) == JS_TAG_BOOL;
+            t.k.bools |= (uint32_t)args[i].isbool << i;
         } else if (a) {
             args[i] = (sv){.k = V_ARR, .r = (uint16_t)kj_slot(&t, a)}; /* nparams < KJ_MAX_ARRAYS */
         } else if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING) {
             args[i] = (sv){.k = V_STR, .r = (uint16_t)kj_string_slot(&t, v)};
         } else {
             t.kinds = 1;
-            kj_fail(&t, "argument %d is not a number, an array, a string, an object, or undefined", i);
+            kj_fail(&t, "argument %d is not a number, a boolean, an array, a string, an object, or undefined", i);
             goto out;
         }
         t.k.param_kind[i] = (uint8_t)args[i].k;
         t.k.param_r[i] = args[i].r;
     }
-    if (kj_translate(&t, p, -1, args, nparams, 0, NULL, &t.k.ret_undef))
+    if (kj_translate(&t, p, -1, args, nparams, 0, NULL, &t.k.ret))
         goto out;
     /* A bail runs the call again in the interpreter: only exact where no array was written yet on any path. */
     if (kj_bail_after_write(&t)) {
@@ -1869,6 +1875,23 @@ static int kj_take_object(kjfunc *k, JSObject **objs, int id, JSValueConst v)
     return 1;
 }
 
+/* A number, or a boolean when isbool, into *d. */
+static int kj_take_num(JSValueConst v, int isbool, double *d)
+{
+    if (!isbool)
+        return kj_number(v, d);
+    if (JS_VALUE_GET_TAG(v) != JS_TAG_BOOL)
+        return 0;
+    *d = JS_VALUE_GET_BOOL(v);
+    return 1;
+}
+
+/* d as the interpreter stores it: a number, or a boolean when isbool. */
+static JSValue kj_box(JSContext *ctx, int isbool, double d)
+{
+    return isbool ? JS_NewBool(ctx, d != 0) : js_number(d);
+}
+
 /* Run the compiled code of `b` when the guards hold. Returns 1 with `*ret` set when it ran. */
 static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValue *ret)
 {
@@ -1880,7 +1903,7 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
             regs[k->param_r[i]] = k->param_default[i];
             continue;
         }
-        int ok = k->param_kind[i] == V_NUM   ? kj_number(v, &regs[k->param_r[i]])
+        int ok = k->param_kind[i] == V_NUM   ? kj_take_num(v, k->bools >> i & 1, &regs[k->param_r[i]])
                  : k->param_kind[i] == V_ARR ? kj_take_array(k, k->param_r[i], v)
                  : k->param_kind[i] == V_STR ? kj_take_string(k, k->param_r[i], v)
                  : k->param_kind[i] == V_OBJ ? kj_take_object(k, objs, k->param_r[i], v)
@@ -1899,12 +1922,8 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
         if (c->same >= 0) {
             if (cells[i] != cells[c->same])
                 return 0;
-        } else if (c->kind == V_NUM && c->isbool) {
-            if (JS_VALUE_GET_TAG(v) != JS_TAG_BOOL)
-                return 0;
-            regs[c->r] = JS_VALUE_GET_BOOL(v);
         } else if (c->kind == V_NUM) {
-            if (!kj_number(v, &regs[c->r]))
+            if (!kj_take_num(v, c->isbool, &regs[c->r]))
                 return 0;
         } else if (c->kind == V_ARR) {
             if (!kj_take_array(k, c->r, v))
@@ -1934,10 +1953,8 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
             ok = kj_take_string(k, f->r, v);
         else if (f->kind == V_OBJ)
             ok = kj_take_object(k, objs, f->r, v);
-        else if (f->isbool)
-            ok = JS_VALUE_GET_TAG(v) == JS_TAG_BOOL && (regs[f->r] = JS_VALUE_GET_BOOL(v), 1);
         else
-            ok = kj_number(v, &regs[f->r]);
+            ok = kj_take_num(v, f->isbool, &regs[f->r]);
         if (!ok)
             return 0;
     }
@@ -1971,19 +1988,19 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
         kfield *f = &k->fields[i];
         if (f->written)
             set_value(k->ctx, &objs[f->obj]->prop[f->slot].u.value,
-                      f->isbool ? JS_NewBool(k->ctx, regs[f->r] != 0) : js_number(regs[f->r]));
+                      kj_box(k->ctx, f->isbool, regs[f->r]));
     }
     for (int i = 0; k->cap_writes && i < k->ncaps; i++) {
         kcap *c = &k->caps[i];
         if (c->written)
-            set_value(k->ctx, cells[i], c->isbool ? JS_NewBool(k->ctx, regs[c->r] != 0) : js_number(regs[c->r]));
+            set_value(k->ctx, cells[i], kj_box(k->ctx, c->isbool, regs[c->r]));
     }
     if (status == IR_STOP) {
         /* The interrupt handler stopped the code: its error is pending. */
         *ret = JS_EXCEPTION;
         return 1;
     }
-    *ret = k->ret_undef ? JS_UNDEFINED : js_number(k->env.ret);
+    *ret = k->ret == KR_UNDEF ? JS_UNDEFINED : kj_box(k->ctx, k->ret == KR_BOOL, k->env.ret);
     return 1;
 }
 

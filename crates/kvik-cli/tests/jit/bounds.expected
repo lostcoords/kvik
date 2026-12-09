@@ -1,0 +1,18 @@
+true false true true true true
+true false true true
+true false true true true true
+true false true true
+true false true true true true
+true false true true
+true
+false false true true true
+false false true true true
+false false true true true
+true true true true
+false false
+false true
+false false
+true true
+3 4 NaN NaN 0,3,0
+2 2 4 3,6,NaN,NaN
+0 0 undefined 2,0
