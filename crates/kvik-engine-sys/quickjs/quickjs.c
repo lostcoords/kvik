@@ -911,10 +911,10 @@ typedef struct JSFunctionBytecode {
     int pc2line_len;
     uint8_t *pc2line_buf;
     char *source;
-    /* kvik: the machine code of this function, when it fits the kernel subset (kernel/kernel.c) */
-    struct kkernel *kvik_kernel;
-    uint32_t kvik_kernel_calls;
-    uint8_t kvik_kernel_state;
+    /* kvik: the machine code of this function, when it fits the subset of the JIT (jit/compile.c) */
+    struct kjfunc *kvik_jit;
+    uint32_t kvik_jit_calls;
+    uint8_t kvik_jit_state;
 } JSFunctionBytecode;
 
 typedef struct JSBoundFunction {
@@ -1300,11 +1300,11 @@ static JSAtom __JS_NewAtomInit(JSRuntime *rt, const char *str, int len,
                                int atom_type);
 static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p);
 static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b);
-/* kvik: kernel/kernel.c */
-static int kvik_kernel_call(JSContext *ctx, JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv,
-                            JSValue *ret);
-static void kvik_kernel_free(JSRuntime *rt, JSFunctionBytecode *b);
-static void kvik_kernel_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mark_func);
+/* kvik: the JIT, jit/compile.c */
+static int kvik_jit_call(JSContext *ctx, JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv,
+                         JSValue *ret);
+static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b);
+static void kvik_jit_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mark_func);
 static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
                                   JSValueConst this_obj,
                                   int argc, JSValueConst *argv, int flags);
@@ -7565,7 +7565,7 @@ static void mark_children(JSRuntime *rt, JSGCObjectHeader *gp,
             }
             if (b->realm)
                 mark_func(rt, &b->realm->header);
-            kvik_kernel_mark(rt, b, mark_func);
+            kvik_jit_mark(rt, b, mark_func);
         }
         break;
     case JS_GC_OBJ_TYPE_VAR_REF:
@@ -18392,11 +18392,11 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     }
     b = p->u.func.function_bytecode;
 
-    /* kvik: run the kernel of the function when it has one and its guards hold */
-    if (b->kvik_kernel_state != 2 && !(flags & JS_CALL_FLAG_CONSTRUCTOR)) {
-        JSValue kernel_ret;
-        if (kvik_kernel_call(caller_ctx, p, b, argc, argv, &kernel_ret))
-            return kernel_ret;
+    /* kvik: run the machine code of the function when it has some and its guards hold */
+    if (b->kvik_jit_state != 2 && !(flags & JS_CALL_FLAG_CONSTRUCTOR)) {
+        JSValue jit_ret;
+        if (kvik_jit_call(caller_ctx, p, b, argc, argv, &jit_ret))
+            return jit_ret;
     }
 
     if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
@@ -37648,7 +37648,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
 
 static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
 {
-    kvik_kernel_free(rt, b);
+    kvik_jit_free(rt, b);
     int i;
 
     if (b->byte_code_buf)

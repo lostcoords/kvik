@@ -1,17 +1,17 @@
-//! Compile QuickJS-NG from `quickjs/`, through `kvik.c`, which adds the kernel tier of `kernel/` and the helpers of
+//! Compile QuickJS-NG from `quickjs/`, through `kvik.c`, which adds the JIT of `jit/` and the helpers of
 //! kvik, into a static library, with SLJIT from `sljit/`. A release build turns off the `assert` checks of the engine
 //! (`NDEBUG`) and the argument checks of SLJIT (`SLJIT_DEBUG`); a debug build keeps them. SLJIT never prints the code
 //! it makes (`SLJIT_VERBOSE`).
 
 fn main() {
-    for path in ["quickjs", "kernel", "sljit", "kvik.c"] {
+    for path in ["quickjs", "jit", "sljit", "kvik.c"] {
         println!("cargo:rerun-if-changed={path}");
     }
 
     let mut build = cc::Build::new();
     build
         .include("quickjs")
-        .include("kernel")
+        .include("jit")
         .include("sljit")
         .define("_GNU_SOURCE", None)
         .flag("-funsigned-char")
@@ -28,7 +28,7 @@ fn main() {
     for source in ["libregexp.c", "libunicode.c", "dtoa.c"] {
         build.file(format!("quickjs/{source}"));
     }
-    build.file("kernel/jit.c");
+    build.file("jit/codegen.c");
     build.file("sljit/sljitLir.c");
     build.compile("quickjs");
 }

@@ -1,31 +1,31 @@
-//! The kernel tier (KVIK-61): a numeric function runs as machine code after its second call, and every result must be
-//! the one of the interpreter. Each script of `tests/kernels` has an `.expected` file with the text that Node 26 gives
-//! for it. A script runs with kernels on and off, and both outputs must be that text. `KVIK_KERNEL_LOG=1` makes the
+//! The JIT (KVIK-61): a numeric function runs as machine code after its second call, and every result must be
+//! the one of the interpreter. Each script of `tests/jit` has an `.expected` file with the text that Node 26 gives
+//! for it. A script runs with the JIT on and off, and both outputs must be that text. `KVIK_JIT_LOG=1` makes the
 //! binary say which function it compiled and which it dropped: a guard test checks the log, so the guard it names
 //! was reached, and was not skipped by a function that never compiled.
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 use std::process::Command;
 
-/// The end of one run of a script of `tests/kernels`.
+/// The end of one run of a script of `tests/jit`.
 struct Run {
     stdout: String,
     stderr: String,
 }
 
-/// Run the script `name` with the kernels on or off, the log on, and the extra environment `env`.
-fn run(name: &str, kernels: bool, env: &[(&str, &str)]) -> Run {
-    let root = format!("{}/tests/kernels/{name}", env!("CARGO_MANIFEST_DIR"));
-    let folder = kvik_core::testing::folder(&format!("kvik-cli-kernels-{name}"));
+/// Run the script `name` with the JIT on or off, the log on, and the extra environment `env`.
+fn run(name: &str, jit: bool, env: &[(&str, &str)]) -> Run {
+    let root = format!("{}/tests/jit/{name}", env!("CARGO_MANIFEST_DIR"));
+    let folder = kvik_core::testing::folder(&format!("kvik-cli-jit-{name}"));
     let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
     command
         .args(["run", &format!("{root}.mjs")])
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
-        .env("KVIK_KERNELS", if kernels { "1" } else { "0" })
-        .env("KVIK_KERNEL_LOG", "1")
-        .env_remove("KVIK_KERNEL_MIN_OPS")
-        .env_remove("KVIK_KERNEL_THRESHOLD");
+        .env("KVIK_JIT", if jit { "1" } else { "0" })
+        .env("KVIK_JIT_LOG", "1")
+        .env_remove("KVIK_JIT_MIN_OPS")
+        .env_remove("KVIK_JIT_THRESHOLD");
     for (key, value) in env {
         command.env(key, value);
     }
@@ -41,30 +41,29 @@ fn run(name: &str, kernels: bool, env: &[(&str, &str)]) -> Run {
     }
 }
 
-/// Run the script `name` with kernels on and off. Both outputs are the expected text, and kernels off do not even
-/// log. Returns the run with kernels on.
+/// Run the script `name` with the JIT on and off. Both outputs are the expected text, and the JIT off does not even/// log. Returns the run with the JIT on.
 fn on_and_off(name: &str, env: &[(&str, &str)]) -> Run {
     let expected =
-        std::fs::read_to_string(format!("{}/tests/kernels/{name}.expected", env!("CARGO_MANIFEST_DIR"))).unwrap();
+        std::fs::read_to_string(format!("{}/tests/jit/{name}.expected", env!("CARGO_MANIFEST_DIR"))).unwrap();
     let on = run(name, true, env);
     let off = run(name, false, env);
-    assert_eq!(off.stdout, expected, "{name}, kernels off");
-    assert_eq!(on.stdout, expected, "{name}, kernels on");
+    assert_eq!(off.stdout, expected, "{name}, JIT off");
+    assert_eq!(on.stdout, expected, "{name}, JIT on");
     assert!(
-        !off.stderr.contains("kvik kernel:"),
-        "{name}: KVIK_KERNELS=0 compiled a function:\n{}",
+        !off.stderr.contains("kvik jit:"),
+        "{name}: KVIK_JIT=0 compiled a function:\n{}",
         off.stderr
     );
     on
 }
 
-/// The log line of `what` for the function `function`: `kvik kernel: compiled f (`.
+/// The log line of `what` for the function `function`: `kvik jit: compiled f (`.
 fn logged(run: &Run, what: &str, function: &str) -> bool {
-    run.stderr.contains(&format!("kvik kernel: {what} {function} ("))
+    run.stderr.contains(&format!("kvik jit: {what} {function} ("))
 }
 
-/// Each function of `functions` has a kernel, and after the script changed what that kernel assumed, its guards failed
-/// until the kernel was dropped: the guards ran, and the interpreter gave the (expected) results.
+/// Each function of `functions` has compiled code, and after the script changed what that code assumed, its guards failed
+/// until the code was dropped: the guards ran, and the interpreter gave the (expected) results.
 fn guarded(name: &str, functions: &[&str]) {
     let on = on_and_off(name, &[]);
     for function in functions {
@@ -84,10 +83,10 @@ fn guarded(name: &str, functions: &[&str]) {
 /// The bits of each result of the inline operations, on the edge values that they treat apart: `ToInt32` below 2^31, from
 /// 2^31 to 2^63, from 2^63, and for NaN and the infinities; min and max with -0 and NaN; the comparisons; the
 /// indexes that are not an element (NaN, -0, 1.5, Infinity, negative, past the end); the stores that wrap or round.
-/// Node gives the same lines, so a kernel is no more wrong than the interpreter is.
+/// Node gives the same lines, so compiled code is no more wrong than the interpreter is.
 #[test]
-fn a_kernel_gives_the_bits_of_the_interpreter_and_of_node_on_the_edge_values() {
-    let on = on_and_off("edge", &[("KVIK_KERNEL_MIN_OPS", "0")]);
+fn compiled_code_gives_the_bits_of_the_interpreter_and_of_node_on_the_edge_values() {
+    let on = on_and_off("edge", &[("KVIK_JIT_MIN_OPS", "0")]);
     for function in [
         "toInt32", "and", "or", "xor", "shl", "sar", "shr", "imul", "min", "max", "min3", "max3", "mod", "div", "pow",
         "round", "floor", "compare", "readF32", "readI32", "readF64", "write",
@@ -108,7 +107,7 @@ fn an_argument_of_another_kind_than_the_compiled_one_runs_in_the_interpreter() {
 }
 
 /// A captured number is read again at each entry, and it is a guard when it is not a number. A fraction where the
-/// kernel saw an integer, and a captured function, which a kernel inlines, are read again too.
+/// compiled code saw an integer, and a captured function, which the JIT inlines, are read again too.
 #[test]
 fn a_captured_variable_that_changed_is_read_again_and_one_that_left_the_subset_fails_the_guard() {
     guarded("capture_number", &["f"]);
@@ -122,33 +121,33 @@ fn a_captured_typed_array_of_another_class_fails_the_guard() {
     guarded("capture_array", &["sumta"]);
 }
 
-/// A kernel calls the C function that Math held when it compiled, so a replaced `Math.sin`, and a replaced `Math`,
+/// Compiled code calls the C function that Math held when it compiled, so a replaced `Math.sin`, and a replaced `Math`,
 /// fail a guard.
 #[test]
 fn a_replaced_math_function_fails_the_guard() {
     guarded("math", &["f", "g"]);
 }
 
-/// `.fill` of a kernel is the built-in method: a `fill` that the prototype, or the array, replaced fails a guard.
+/// `.fill` in compiled code is the built-in method: a `fill` that the prototype, or the array, replaced fails a guard.
 #[test]
 fn a_replaced_fill_fails_the_guard() {
     guarded("fill", &["f", "g"]);
 }
 
-/// Two parameters, or two captured variables, that hold the same array when the kernel compiles may hold two arrays
+/// Two parameters, or two captured variables, that hold the same array when the function compiles may hold two arrays
 /// later: each one has its own slot.
 #[test]
-fn two_variables_that_held_one_array_when_the_kernel_compiled_are_two_arrays_later() {
+fn two_variables_that_held_one_array_when_the_function_compiled_are_two_arrays_later() {
     let on = on_and_off("aliases", &[]);
     assert!(logged(&on, "compiled", "copy"), "{}", on.stderr);
     assert!(logged(&on, "compiled", "copyCaptured"), "{}", on.stderr);
     assert!(!logged(&on, "dropped", "copy"), "{}", on.stderr);
 }
 
-/// A kernel is dropped when its guards failed more than 256 times and more often than they held: 300 failures after
+/// Compiled code is dropped when its guards failed more than 256 times and more often than they held: 300 failures after
 /// 1000 hits keep it.
 #[test]
-fn a_kernel_whose_guards_mostly_hold_is_kept() {
+fn compiled_code_whose_guards_mostly_hold_is_kept() {
     let on = on_and_off("kept", &[]);
     assert!(logged(&on, "compiled", "f"), "{}", on.stderr);
     assert!(!logged(&on, "dropped", "f"), "{}", on.stderr);
@@ -162,17 +161,17 @@ fn a_function_outside_the_subset_is_not_compiled_and_runs_in_the_interpreter() {
     assert!(logged(&on, "not compiled", "f"), "{}", on.stderr);
 }
 
-/// `KVIK_KERNELS=0` leaves each function in the interpreter, and by default a hot numeric function compiles.
+/// `KVIK_JIT=0` leaves each function in the interpreter, and by default a hot numeric function compiles.
 #[test]
-fn kernels_off_never_compile_and_kernels_on_compile_a_hot_function() {
+fn the_jit_off_never_compiles_and_the_jit_on_compiles_a_hot_function() {
     let on = on_and_off("hot", &[]);
     assert!(logged(&on, "compiled", "hot"), "{}", on.stderr);
 }
 
 /// A write to a local that a value on the stack still reads, a comparison that meets another value at a join, and two
-/// sources of one array: each kernel gives the values of the interpreter.
+/// sources of one array: the compiled code gives the values of the interpreter.
 #[test]
-fn a_kernel_keeps_the_values_that_the_stack_and_the_joins_hold() {
+fn compiled_code_keeps_the_values_that_the_stack_and_the_joins_hold() {
     let on = on_and_off("values", &[]);
     for function in ["postInc", "assignInside", "store", "or", "copy"] {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
@@ -182,7 +181,7 @@ fn a_kernel_keeps_the_values_that_the_stack_and_the_joins_hold() {
 /// A local that holds a boolean, and a local read before any write (undefined, or a `ReferenceError` for `let`), stay in
 /// the interpreter.
 #[test]
-fn a_local_that_a_kernel_cannot_hold_stays_in_the_interpreter() {
+fn a_local_that_compiled_code_cannot_hold_stays_in_the_interpreter() {
     let on = on_and_off("unassigned", &[]);
     assert!(logged(&on, "not compiled", "flag"), "{}", on.stderr);
     assert!(logged(&on, "not compiled", "last"), "{}", on.stderr);
@@ -200,7 +199,7 @@ fn a_replaced_captured_function_runs_its_own_body() {
 /// after a call; and min, which returns the first NaN with all its bits.
 #[test]
 fn a_helper_call_keeps_the_values_that_live_across_it() {
-    let on = on_and_off("calls", &[("KVIK_KERNEL_MIN_OPS", "0")]);
+    let on = on_and_off("calls", &[("KVIK_JIT_MIN_OPS", "0")]);
     for function in ["callKeep", "callLoop", "minNaN"] {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }

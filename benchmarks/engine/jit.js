@@ -1,7 +1,7 @@
 /**
- * The numeric kernels of tui's examples (fluid.ts, shader.ts, and rgb): the machine-code tier of KVIK-61 against the
- * interpreter (run with KVIK_KERNELS=0) and Node. Each case prints `<case> <median milliseconds>`, and throws when the
- * FNV-1a of its output, after one run from the seeded state, is not the one that Node gives: a kernel must be
+ * The numeric functions of tui's examples (fluid.ts, shader.ts, and rgb): the JIT of KVIK-61 against the
+ * interpreter (run with KVIK_JIT=0) and Node. Each case prints `<case> <median milliseconds>`, and throws when the
+ * FNV-1a of its output, after one run from the seeded state, is not the one that Node gives: compiled code must be
  * bit-identical.
  */
 
@@ -203,7 +203,7 @@ function bench(name, run, sum) {
   }
   times.sort((a, b) => a - b)
   if (check !== CHECKSUMS[name]) throw new Error(`${name}: checksum ${check}, expected ${CHECKSUMS[name]}`)
-  console.log(`kernels/${name} ${times[times.length >> 1].toFixed(1)}`)
+  console.log(`jit/${name} ${times[times.length >> 1].toFixed(1)}`)
 }
 
 bench("project", project, () => fnv(u) ^ fnv(v) ^ fnv(pressure) ^ fnv(divergence))
