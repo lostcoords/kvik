@@ -43,7 +43,7 @@ All bars start at zero. Each chart has its own scale. Size and memory are MiB, e
 
 ## Social preview
 
-`images/social.svg` is the editable source for `../docs/public/social.png`. It repeats the homepage headline and tagline; the site check fails when they differ. Rasterize it at 1200×630 after changing the artwork or text, for example with headless Chrome:
+`images/social.svg` is the editable source for `../docs/public/social.png`. It loads IBM Plex from `node_modules`, so run `npm ci` first. It repeats the homepage headline and tagline; the site check fails when they differ. Rasterize it at 1200×630 after changing the artwork or text, for example with headless Chrome:
 
 ```sh
 chrome-headless-shell --headless --default-background-color=10131aff --window-size=1200,630 \
