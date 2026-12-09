@@ -373,6 +373,7 @@ p.tool-command span {
   font-weight: 700;
 }
 
+.example-demo,
 .tui-demo {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
@@ -390,6 +391,7 @@ p.tool-command span {
   font-family: var(--vp-font-family-mono);
   font-size: 14px;
   line-height: 1.6;
+  overflow-x: auto;
 }
 
 @media (max-width: 959px) {
@@ -402,6 +404,7 @@ p.tool-command span {
   .benchmark-grid,
   .benchmark-results .benchmark-grid,
   .tool-cards,
+  .example-demo,
   .tui-demo {
     grid-template-columns: 1fr;
   }

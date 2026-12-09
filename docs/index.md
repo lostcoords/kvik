@@ -28,38 +28,57 @@ hero:
 
 ## Example
 
+`todocat` lists the TODO and FIXME comments in a folder, and a cat tells you how many are left. It exits with code 1 while any remain, so you can also run it in CI.
+
+<div class="example-demo">
+
 ::: code-group
 
-<<< @/public/examples/files.ts
+<<< @/public/examples/todocat.ts
 
-<<< @/public/examples/paths.test.ts
+<<< @/public/examples/todocat.test.ts
 
-```txt [terminal]
-$ kvik run files.ts .
-file  files.ts
-file  paths.test.ts
+:::
+
+<pre class="terminal-frame" aria-label="Running, testing, and compiling todocat">
+$ kvik run todocat.ts src
+cli.ts:3: // TODO: read the token from config
+lib/http.ts:2: // FIXME: retry on timeout
+ --------------
+&lt; 2 TODOs left &gt;
+ --------------
+   \
+    \   /\_/\
+       ( o.o )
+        &gt; ♥ &lt;
 
 $ kvik test
-✔ a relative path resolves back to its target (0.238459ms)
-ℹ tests 1
+✔ finds TODO and FIXME lines (0.615167ms)
+✔ the bubble fits the text (0.206708ms)
+ℹ tests 2
 ℹ suites 0
-ℹ pass 1
+ℹ pass 2
 ℹ fail 0
 ℹ cancelled 0
 ℹ skipped 0
 ℹ todo 0
-ℹ duration_ms 13.039292
+ℹ duration_ms 31.078417
 
-$ kvik compile -o files files.ts
-Compile files.ts to files
+$ kvik compile todocat.ts
+Compile todocat.ts to todocat
 
-$ ./files .
-file  files
-file  files.ts
-file  paths.test.ts
-```
+# Fix both comments, then:
+$ ./todocat src
+ -----------------
+&lt; No TODOs. Nice! &gt;
+ -----------------
+   \
+    \   /\_/\
+       ( ^.^ )
+        &gt; ♥ &lt;
+</pre>
 
-:::
+</div>
 
 ## Terminal apps
 
