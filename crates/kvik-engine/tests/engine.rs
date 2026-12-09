@@ -304,6 +304,40 @@ fn an_interrupt_stops_a_compiled_loop() {
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
 
+/// An interrupt stops a compiled loop after some of its writes: the fields it wrote are stored back with them, so the
+/// count in `o.n` matches the elements that the loop marked.
+#[test]
+fn an_interrupt_keeps_the_fields_that_a_compiled_loop_wrote() {
+    if let Some(log) = jit_log_of("engine::an_interrupt_keeps_the_fields_that_a_compiled_loop_wrote") {
+        assert!(log.contains("kvik jit: compiled mark ("), "{log}");
+        return;
+    }
+    let engine = Engine::new(STACK);
+    let armed = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&armed);
+    engine.set_interrupt(move || flag.get());
+    let ctx = engine.ctx();
+    ctx.eval(
+        "globalThis.o = { n: 0 }; globalThis.a = new Uint8Array(1 << 20); \
+         globalThis.mark = function mark(o, a, m) { for (let i = 0; i < m; i++) { a[o.n] = 1; o.n++; } return 0; }; \
+         mark({ n: 0 }, new Uint8Array(4), 2); mark({ n: 0 }, new Uint8Array(4), 2);",
+        "test.js",
+    )
+    .unwrap();
+
+    armed.set(true);
+    assert!(ctx.eval("mark(o, a, 1e12)", "test.js").is_err());
+    assert!(ctx.catch().is_uncatchable());
+    armed.set(false);
+    let same = ctx
+        .eval(
+            "let ones = 0; for (const v of a) ones += v; o.n > 0 && ones === Math.min(o.n, a.length)",
+            "test.js",
+        )
+        .unwrap();
+    assert_eq!(same.as_bool(), Some(true));
+}
+
 /// A global `let Math` of a later script hides the Math that a compiled function saw, and the function then sees the
 /// new binding, as it does in the interpreter.
 #[test]

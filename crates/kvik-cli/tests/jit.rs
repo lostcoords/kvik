@@ -168,8 +168,7 @@ fn compiled_code_whose_guards_mostly_hold_is_kept() {
     assert!(!logged(&on, "dropped", "f"), "{}", on.stderr);
 }
 
-/// A function that reads a property of an object is not in the subset: it stays in the interpreter and follows the
-/// object.
+/// A function that builds a string is outside the subset: it stays in the interpreter and follows the object it reads.
 #[test]
 fn a_function_outside_the_subset_is_not_compiled_and_runs_in_the_interpreter() {
     let on = on_and_off("outside_subset", &[]);
@@ -417,4 +416,15 @@ fn a_dropped_or_refused_function_compiles_again_for_later_calls() {
         "{}",
         on.stderr
     );
+}
+
+/// Objects as arguments, captured variables, and fields: number and boolean fields are read and written in registers
+/// and written back as the interpreter stores them (-0, NaN, 2^31, a float 1.0). An object of another shape, a frozen
+/// one, a field turned into a getter, a field of another kind, or one object passed as two writes in the interpreter.
+#[test]
+fn objects_are_read_and_written_by_compiled_code_while_their_shape_holds() {
+    let on = on_and_off("objects", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in ["writeNumber", "edges", "move", "bump", "viaCallee", "swapAdd", "inc"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
 }

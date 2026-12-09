@@ -75,6 +75,7 @@ typedef int (*irfn)(irenv *env);
 /* How a compile ends: IR_OK with the code in *fn and its size in *size, or IR_NO_EXEC when the system refused
    executable memory (a W^X policy, which no later compile escapes). */
 enum { IR_NO_EXEC = 1 };
+/* livein of each register: 1 read at entry, 2 a constant, 4 lives out (in memory when the code ends or stops). */
 int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type, irfn *fn,
                size_t *size);
 void kj_free_code(irfn code);

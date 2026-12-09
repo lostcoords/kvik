@@ -30,6 +30,8 @@ _Static_assert(JS_TAG_INT == IR_TAG_INT && JS_TAG_FLOAT64 == IR_TAG_FLOAT64, "th
 #define KJ_MAX_CAPS 64
 #define KJ_MAX_PROPS 16
 #define KJ_MAX_PARAMS 16
+#define KJ_MAX_OBJS 16
+#define KJ_MAX_FIELDS 64
 /* Register numbers are 16 bits; the caps keep a huge function (or N^depth inlining) out, and its compile short. */
 #define KJ_MAX_REGS 32768
 #define KJ_MAX_OPS 16384
@@ -46,12 +48,12 @@ static const uint32_t kj_waits[] = {2, 64, 1024};
 _Static_assert(KJ_MAX_ARRAYS <= 32, "fills is a mask of 32 array slots");
 _Static_assert(KJ_MAX_PARAMS <= KJ_MAX_ARRAYS, "each parameter can be an array");
 
-typedef enum { V_NUM, V_ARR, V_MATH, V_MATHFN, V_FILL, V_FUNC, V_CMP, V_UNDEF, V_NULL, V_NONE } vkind;
+typedef enum { V_NUM, V_ARR, V_MATH, V_MATHFN, V_FILL, V_FUNC, V_CMP, V_UNDEF, V_NULL, V_NONE, V_OBJ } vkind;
 
 /* A value on the stack of the translation. */
 typedef struct {
     vkind k;
-    uint16_t r;     /* V_NUM: register; V_ARR, V_FILL: array slot; V_FUNC: the capture that holds it */
+    uint16_t r;     /* V_NUM: register; V_ARR, V_FILL: array slot; V_FUNC: the capture that holds it; V_OBJ: object */
     uint8_t isbool; /* V_NUM */
     uint8_t known;  /* V_NUM: a boolean that the translation knows, `kval` */
     uint8_t kval;
@@ -66,10 +68,20 @@ typedef struct {
 typedef struct {
     int src;
     uint16_t idx;
-    uint8_t kind;          /* V_NUM, V_ARR, V_FUNC */
-    uint16_t r;            /* V_NUM: register; V_ARR: array slot */
+    uint8_t kind;          /* V_NUM, V_ARR, V_FUNC, V_OBJ */
+    uint16_t r;            /* V_NUM: register; V_ARR: array slot; V_OBJ: object */
     JSFunctionBytecode *b; /* V_FUNC: the code that was inlined; the compiled code holds it */
 } kcap;
+
+/* A field of an object that the code reads or writes: its slot in the shape that the code holds. */
+typedef struct {
+    uint16_t obj;    /* the object */
+    uint32_t slot;
+    uint8_t kind;    /* V_NUM (isbool for a boolean), V_ARR, V_OBJ */
+    uint8_t isbool;
+    uint8_t written; /* V_NUM: written back when the code ends or stops */
+    uint16_t r;      /* V_NUM: register; V_ARR: array slot; V_OBJ: object */
+} kfield;
 
 /* A property that a guard reads: object, shape, and slot, re-found when the shape changes. */
 typedef struct {
@@ -103,6 +115,11 @@ typedef struct kjfunc {
     int nprops;
     JSValue *refs; /* the inlined bytecode and the objects that the guards expect: the code holds them */
     int nrefs;
+    JSShape **shapes; /* the shape of each object: held, so QuickJS clones it before any change */
+    int nobjs;
+    kfield *fields;
+    int nfields;
+    uint32_t writes; /* the objects whose fields the code writes: no other object of the code may be one of them */
     irenv env;
 } kjfunc;
 
@@ -121,6 +138,10 @@ typedef struct {
     int narr;
     kcap caps[KJ_MAX_CAPS];
     int ncaps;
+    JSObject *objs[KJ_MAX_OBJS]; /* the objects of this call */
+    int nobjs;
+    kfield fields[KJ_MAX_FIELDS];
+    int nfields;
     kprop props[KJ_MAX_PROPS];
     int nprops;
     char err[200];
@@ -297,6 +318,91 @@ static int kj_slot(T *t, JSObject *p)
     return t->narr++;
 }
 
+static int kj_field(T *t, int obj, JSAtom atom, int *out);
+
+/* The value of the field atom of object obj: a number is a copy of its register, so a later write to the field leaves
+   it alone. */
+static int kj_read(T *t, int obj, JSAtom atom, sv *out)
+{
+    int i;
+    if (kj_field(t, obj, atom, &i))
+        return -1;
+    kfield *fd = &t->fields[i];
+    if (fd->kind != V_NUM) {
+        *out = (sv){.k = fd->kind, .r = fd->r};
+        return 0;
+    }
+    *out = kj_num(kj_reg(t));
+    out->isbool = fd->isbool;
+    kj_emit(t, kj_op(IR_MOV, out->r, fd->r, 0));
+    return 0;
+}
+
+/* The object of o: two sources of one object are one object, whose fields they share (the entry checks that they still
+   are). A plain object with a hashed shape: QuickJS clones such a shape before a change once the code holds it, so the
+   held shape fixes the slot and the flags of each field. Returns -1 when o is outside the subset. */
+static int kj_object(T *t, JSObject *o)
+{
+    for (int i = 0; i < t->nobjs; i++)
+        if (t->objs[i] == o)
+            return i;
+    if (o->class_id != JS_CLASS_OBJECT || !o->shape->is_hashed) {
+        t->kinds = 1;
+        return kj_fail(t, "an object that is not plain, or whose shape changes in place");
+    }
+    if (t->nobjs == KJ_MAX_OBJS)
+        return kj_fail(t, "too many objects");
+    t->objs[t->nobjs] = o;
+    return t->nobjs++;
+}
+
+/* The field atom of object obj, as *out: a number or boolean in a register, an array, or an object. Only an own plain
+   property: a read through the prototype chain or a getter stays in the interpreter. */
+static int kj_field(T *t, int obj, JSAtom atom, int *out)
+{
+    JSObject *o = t->objs[obj];
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, o, atom);
+    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
+        return kj_fail(t, "a field that is not an own plain property");
+    uint32_t slot = (uint32_t)(pr - o->prop);
+    for (int i = 0; i < t->nfields; i++)
+        if (t->fields[i].obj == obj && t->fields[i].slot == slot) {
+            *out = i;
+            return 0;
+        }
+    if (t->nfields == KJ_MAX_FIELDS)
+        return kj_fail(t, "too many fields");
+    kfield f = {.obj = (uint16_t)obj, .slot = slot};
+    JSValue v = pr->u.value;
+    JSObject *p = JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(v) : NULL;
+    double d;
+    if (JS_VALUE_GET_TAG(v) == JS_TAG_BOOL || kj_number(v, &d)) {
+        f.kind = V_NUM;
+        f.isbool = JS_VALUE_GET_TAG(v) == JS_TAG_BOOL;
+        f.r = kj_reg(t);
+        t->livein[f.r] = 1;
+    } else if (p && kj_array(v)) {
+        int s = kj_slot(t, p);
+        if (s < 0)
+            return kj_fail(t, "too many arrays");
+        f.kind = V_ARR;
+        f.r = (uint16_t)s;
+    } else if (p) {
+        int child = kj_object(t, p);
+        if (child < 0)
+            return -1;
+        f.kind = V_OBJ;
+        f.r = (uint16_t)child;
+    } else {
+        t->kinds = 1;
+        return kj_fail(t, "a field that holds a value outside the subset");
+    }
+    t->fields[t->nfields] = f;
+    *out = t->nfields++;
+    return 0;
+}
+
 /* A captured variable: read at each entry. Reading the same variable twice gives the same capture. */
 static int kj_capture(T *t, F *f, int idx, sv *out)
 {
@@ -323,6 +429,12 @@ static int kj_capture(T *t, F *f, int idx, sv *out)
         } else if (p && p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
             c.kind = V_FUNC;
             c.b = p->u.func.function_bytecode;
+        } else if (p && p->class_id == JS_CLASS_OBJECT) {
+            int o = kj_object(t, p);
+            if (o < 0)
+                return -1;
+            c.kind = V_OBJ;
+            c.r = (uint16_t)o;
         } else {
             t->kinds = 1;
             return kj_fail(t, "a captured variable outside the subset (tag %d)", JS_VALUE_GET_TAG(v));
@@ -332,8 +444,8 @@ static int kj_capture(T *t, F *f, int idx, sv *out)
     kcap *c = &t->caps[i];
     if (c->kind == V_NUM)
         *out = kj_num(c->r);
-    else if (c->kind == V_ARR)
-        *out = (sv){.k = V_ARR, .r = c->r};
+    else if (c->kind == V_ARR || c->kind == V_OBJ)
+        *out = (sv){.k = c->kind, .r = c->r};
     else
         *out = (sv){.k = V_FUNC, .r = (uint16_t)i, .obj = JS_VALUE_GET_OBJ(v)};
     return 0;
@@ -857,7 +969,7 @@ static int kj_body(T *t, F *f)
                 return kj_fail(t, "a write before the initialization, at %d", pos);
             if (v.k == V_NUM)
                 v = kj_assign(t, st, sp, f->home[i], v);
-            else if (v.k != V_ARR && v.k != V_UNDEF && v.k != V_NULL)
+            else if (v.k != V_ARR && v.k != V_OBJ && v.k != V_UNDEF && v.k != V_NULL)
                 return kj_fail(t, "a variable that takes a value outside the subset, at %d", pos);
             f->var[i] = v;
             if (op == OP_set_loc || op == OP_set_loc8 || (op >= OP_set_loc0 && op <= OP_set_loc3) || op == OP_set_arg ||
@@ -926,6 +1038,10 @@ static int kj_body(T *t, F *f)
                 t->k.fill = atom;
                 t->k.fills |= 1u << o.r;
                 s = (sv){.k = V_FILL, .r = o.r};
+            } else if (o.k == V_OBJ) {
+                /* get_field2 keeps the object for a write (o.n++, o.n += d) or a call, which wants a function */
+                if (kj_read(t, o.r, atom, &s))
+                    return -1;
             } else {
                 return kj_fail(t, "a property read outside the subset, at %d", pos);
             }
@@ -934,9 +1050,55 @@ static int kj_body(T *t, F *f)
             PUSH(s);
             break;
         }
+        case OP_put_field: {
+            JSAtom atom = get_u32(arg);
+            sv v = kj_value(t, POP()), o = POP();
+            int i;
+            if (o.k != V_OBJ || v.k != V_NUM)
+                return kj_fail(t, "a property write outside the subset, at %d", pos);
+            if (kj_field(t, o.r, atom, &i))
+                return -1;
+            /* the held shape fixes the flags: a writable plain field, written as the interpreter does in place */
+            kfield *fd = &t->fields[i];
+            JSProperty *pr;
+            JSShapeProperty *prs = find_own_property(&pr, t->objs[o.r], atom);
+            if (fd->kind != V_NUM || fd->isbool != v.isbool ||
+                (prs->flags & (JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE)
+                return kj_fail(t, "a write to a field of another kind, or that is not writable, at %d", pos);
+            if (v.r != fd->r)
+                kj_emit(t, kj_op(IR_MOV, fd->r, v.r, 0));
+            fd->written = 1;
+            t->livein[fd->r] |= 4;
+            break;
+        }
 
         case OP_drop: POP(); break;
         case OP_dup: { sv v = st[sp - 1]; PUSH(v); break; }
+        case OP_nip: case OP_nip1: case OP_dup1: case OP_dup2: case OP_dup3: case OP_insert2: case OP_insert3:
+        case OP_insert4: case OP_perm3: case OP_perm4: case OP_perm5: case OP_swap: case OP_swap2: case OP_rot3l:
+        case OP_rot3r: case OP_rot4l: case OP_rot5l: {
+            /* The top n values, rearranged: each digit of `out`, from the bottom up, is the index of an old value
+               among the n (0 the deepest), as quickjs-opcode.h says. */
+            static const struct { uint8_t op, n; const char *out; } shuffles[] = {
+                {OP_nip, 2, "1"},       {OP_nip1, 3, "12"},     {OP_dup1, 2, "001"},     {OP_dup2, 2, "0101"},
+                {OP_dup3, 3, "012012"}, {OP_insert2, 2, "101"}, {OP_insert3, 3, "2012"}, {OP_insert4, 4, "30123"},
+                {OP_perm3, 3, "102"},   {OP_perm4, 4, "2013"},  {OP_perm5, 5, "30124"},  {OP_swap, 2, "10"},
+                {OP_swap2, 4, "2301"},  {OP_rot3l, 3, "120"},   {OP_rot3r, 3, "201"},    {OP_rot4l, 4, "1230"},
+                {OP_rot5l, 5, "12340"},
+            };
+            int k = 0;
+            while (shuffles[k].op != op)
+                k++;
+            int n = shuffles[k].n;
+            if (sp < n)
+                return kj_fail(t, "a stack too short, at %d", pos);
+            sv old[5];
+            memcpy(old, st + sp - n, n * sizeof(sv));
+            sp -= n;
+            for (const char *c = shuffles[k].out; *c; c++)
+                PUSH(old[*c - '0']);
+            break;
+        }
 
         case OP_add: case OP_sub: case OP_mul: case OP_div: case OP_pow: case OP_mod:
         case OP_and: case OP_or: case OP_shl: case OP_xor: case OP_sar: case OP_shr: {
@@ -1009,9 +1171,9 @@ static int kj_body(T *t, F *f)
 
         case OP_if_false: case OP_if_false8: case OP_if_true: case OP_if_true8: {
             sv c = POP();
-            if ((c.k == V_NUM && c.known) || c.k == V_UNDEF || c.k == V_NULL) {
-                /* a condition that the translation knows: only the path that runs */
-                int truthy = c.k == V_NUM && c.kval;
+            if ((c.k == V_NUM && c.known) || c.k == V_UNDEF || c.k == V_NULL || c.k == V_OBJ || c.k == V_ARR) {
+                /* a condition that the translation knows: only the path that runs (an object is true) */
+                int truthy = (c.k == V_NUM && c.kval) || c.k == V_OBJ || c.k == V_ARR;
                 if (truthy == (op == OP_if_true || op == OP_if_true8)) {
                     int target = kj_target(code, pos);
                     if (kj_flow(t, f, target, st, sp))
@@ -1065,6 +1227,13 @@ static int kj_body(T *t, F *f)
         }
         case OP_get_length: {
             sv a = POP();
+            if (a.k == V_OBJ) {
+                sv s;
+                if (kj_read(t, a.r, JS_ATOM_length, &s))
+                    return -1;
+                PUSH(s);
+                break;
+            }
             if (a.k != V_ARR || !kj_length_ok(t->k.arrobj[a.r]))
                 return kj_fail(t, "a length that is not the one of an array, at %d", pos);
             t->k.lengths |= 1u << a.r;
@@ -1297,6 +1466,11 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         JSObject *a = kj_array(v);
         if (JS_IsUndefined(v)) {
             args[i] = (sv){.k = V_UNDEF};
+        } else if (JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(v)->class_id == JS_CLASS_OBJECT) {
+            int o = kj_object(&t, JS_VALUE_GET_OBJ(v));
+            if (o < 0)
+                goto out;
+            args[i] = (sv){.k = V_OBJ, .r = (uint16_t)o};
         } else if (kj_number(v, &d)) {
             args[i] = kj_num(kj_reg(&t));
             t.livein[args[i].r] = 1;
@@ -1304,7 +1478,7 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
             args[i] = (sv){.k = V_ARR, .r = (uint16_t)kj_slot(&t, a)}; /* nparams < KJ_MAX_ARRAYS */
         } else {
             t.kinds = 1;
-            kj_fail(&t, "argument %d is not a number, a typed array, or undefined", i);
+            kj_fail(&t, "argument %d is not a number, an array, an object, or undefined", i);
             goto out;
         }
         t.k.param_kind[i] = (uint8_t)args[i].k;
@@ -1374,6 +1548,19 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         if (t.props[i].expect)
             k->refs[k->nrefs++] = JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, t.props[i].expect));
 
+    /* Each object's shape is held, so QuickJS clones it before a change: the slots of the fields stay where they are. */
+    k->nobjs = t.nobjs;
+    k->shapes = ir_must(malloc(t.nobjs * sizeof(JSShape *) + 1));
+    for (int i = 0; i < t.nobjs; i++)
+        k->shapes[i] = js_dup_shape(t.objs[i]->shape);
+    k->nfields = t.nfields;
+    k->fields = ir_must(malloc(t.nfields * sizeof(kfield) + 1));
+    memcpy(k->fields, t.fields, t.nfields * sizeof(kfield));
+    k->writes = 0;
+    for (int i = 0; i < t.nfields; i++)
+        if (t.fields[i].written)
+            k->writes |= 1u << t.fields[i].obj;
+
     k->env = (irenv){.regs = ir_must(calloc(t.nregs + IR_SAVE_SLOTS, sizeof(double))),
                      .counter = &ctx->interrupt_counter,
                      .poll = kj_poll};
@@ -1441,14 +1628,26 @@ static int kj_take_array(kjfunc *k, int s, JSValueConst v)
     return 1;
 }
 
+/* Object id takes v: a plain object of the held shape, and the one that the other sources of id give. */
+static int kj_take_object(kjfunc *k, JSObject **objs, int id, JSValueConst v)
+{
+    JSObject *o = JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(v) : NULL;
+    if (!o || o->class_id != JS_CLASS_OBJECT || o->shape != k->shapes[id] || (objs[id] && objs[id] != o))
+        return 0;
+    objs[id] = o;
+    return 1;
+}
+
 /* Run the compiled code of `b` when the guards hold. Returns 1 with `*ret` set when it ran. */
 static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValue *ret)
 {
     double *regs = k->env.regs;
+    JSObject *objs[KJ_MAX_OBJS] = {0};
     for (int i = 0; i < k->nparams; i++) {
         JSValueConst v = i < argc ? argv[i] : JS_UNDEFINED;
         int ok = k->param_kind[i] == V_NUM   ? kj_number(v, &regs[k->param_r[i]])
                  : k->param_kind[i] == V_ARR ? kj_take_array(k, k->param_r[i], v)
+                 : k->param_kind[i] == V_OBJ ? kj_take_object(k, objs, k->param_r[i], v)
                                              : JS_IsUndefined(v);
         if (!ok)
             return 0;
@@ -1465,6 +1664,9 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
         } else if (c->kind == V_ARR) {
             if (!kj_take_array(k, c->r, v))
                 return 0;
+        } else if (c->kind == V_OBJ) {
+            if (!kj_take_object(k, objs, c->r, v))
+                return 0;
         } else {
             /* Any closure of the inlined code: its captures are read through its own var_refs. */
             JSObject *fo = JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(v) : NULL;
@@ -1473,6 +1675,27 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
             srcs[i] = fo->u.func.var_refs;
         }
     }
+    /* The fields, in order: the field that holds an object comes before the fields of that object. */
+    for (int i = 0; i < k->nfields; i++) {
+        kfield *f = &k->fields[i];
+        JSValue v = objs[f->obj]->prop[f->slot].u.value;
+        int ok;
+        if (f->kind == V_ARR)
+            ok = kj_take_array(k, f->r, v);
+        else if (f->kind == V_OBJ)
+            ok = kj_take_object(k, objs, f->r, v);
+        else if (f->isbool)
+            ok = JS_VALUE_GET_TAG(v) == JS_TAG_BOOL && (regs[f->r] = JS_VALUE_GET_BOOL(v), 1);
+        else
+            ok = kj_number(v, &regs[f->r]);
+        if (!ok)
+            return 0;
+    }
+    /* An object whose fields the code writes is none of its other objects: their fields would not see the writes. */
+    for (uint32_t w = k->writes; w; w &= w - 1)
+        for (int i = 0; i < k->nobjs; i++)
+            if (i != __builtin_ctz(w) && objs[i] == objs[__builtin_ctz(w)])
+                return 0;
     for (int s = 0; s < KJ_MAX_ARRAYS; s++) {
         if ((k->fills >> s & 1) && !kj_fill_ok(k->arrobj[s], k->fill))
             return 0;
@@ -1484,7 +1707,15 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
             return 0;
     int status = k->fn(&k->env);
     if (status == IR_BAIL)
-        return 0; /* the interpreter runs the call: the code wrote nothing */
+        return 0; /* the interpreter runs the call: the code wrote nothing, and the fields wait in registers */
+    /* The fields that the code wrote, stored as the interpreter stores them; after an interrupt too, which stops the code
+       after its writes */
+    for (int i = 0; k->writes && i < k->nfields; i++) {
+        kfield *f = &k->fields[i];
+        if (f->written)
+            set_value(k->ctx, &objs[f->obj]->prop[f->slot].u.value,
+                      f->isbool ? JS_NewBool(k->ctx, regs[f->r] != 0) : js_number(regs[f->r]));
+    }
     if (status == IR_STOP) {
         /* The interrupt handler stopped the code: its error is pending. */
         *ret = JS_EXCEPTION;
@@ -1506,6 +1737,10 @@ static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b)
         JS_FreeValueRT(rt, k->refs[i]);
     if (k->fills)
         JS_FreeAtomRT(rt, k->fill);
+    for (int i = 0; i < k->nobjs; i++)
+        js_free_shape(rt, k->shapes[i]);
+    free(k->shapes);
+    free(k->fields);
     free(k->refs);
     free(k->caps);
     free(k->props);
@@ -1519,6 +1754,8 @@ static void kvik_jit_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mar
     kjfunc *k = b->kvik_jit;
     for (int i = 0; k && i < k->nrefs; i++)
         JS_MarkValue(rt, k->refs[i], mark_func);
+    for (int i = 0; k && i < k->nobjs; i++)
+        mark_func(rt, &k->shapes[i]->header);
 }
 
 /* Count the calls of b again before its next try, or keep it in the interpreter after the last. */

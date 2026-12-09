@@ -187,6 +187,10 @@ function generateCase(k, r) {
   const kind = pick(ARRAYS)
   const captured = pick(ARRAYS)
   let source = `// case ${k}\n{\n`
+  /** An object whose fields the code reads and writes, and that changes between calls. */
+  const object = r() < 0.35
+  const literal = () => `{ x: ${constant(CONSTANTS)}, y: ${constant(SMALL)}, f: ${pick(['true', 'false'])}, a: new Float64Array(4), p: { q: ${constant(SMALL)} } }`
+  if (object) source += `  let o0 = ${literal()};\n`
   /** A plain array that the code reads, sometimes with an element that is not a number, or a hole. */
   const plain = r() < 0.35
   if (plain) {
@@ -200,7 +204,7 @@ function generateCase(k, r) {
   source += `  let t0 = new ${captured}(8);\n  for (let n = 0; n < 8; n++) t0[n] = n * 0.75 - 2;\n`
 
   if (r() < 0.5) {
-    scope.reads = ['x', 'y', 'c0', 'c1']
+    scope.reads = object ? ['x', 'y', 'c0', 'c1', 'o0.x', 'o0.p.q'] : ['x', 'y', 'c0', 'c1']
     scope.arrays = r() < 0.5 ? ['t0'] : []
     scope.writes = ['x']
     /** A boolean parameter that a call may pass as a constant, and that the helper may write before it reads it. */
@@ -218,7 +222,8 @@ function generateCase(k, r) {
 
   const withDefault = r() < 0.3
   scope.reads = withDefault ? ['p0', 'p1', 'p2', 'c0', 'c1', 'd'] : ['p0', 'p1', 'p2', 'c0', 'c1']
-  scope.arrays = ['a', 't0']
+  scope.arrays = object ? ['a', 't0', 'o0.a'] : ['a', 't0']
+  if (object) scope.reads.push('o0.x', 'o0.y', 'o0.p.q')
   scope.plain = plain ? ['pa'] : []
   /** Code that reads a plain array compiles only when it writes no array: mostly none. */
   scope.pure = plain && r() < 0.8
@@ -231,6 +236,10 @@ function generateCase(k, r) {
   }
   if (r() < 0.4) body += `    let b0 = ${cond(1)};\n`
   if (body.includes('let b0')) scope.bools.push('b0')
+  if (object) {
+    scope.writes.push('o0.x', 'o0.y', 'o0.p.q')
+    scope.bools.push('o0.f')
+  }
   body += block(3, '    ', 2 + Math.floor(r() * 4))
   const end = r() < 0.1 ? '' : `    return ${r() < 0.5 ? pick(scope.writes) : expr(3)};\n`
   const params = withDefault ? `p0, p1, p2, a, d = ${constant(CONSTANTS)}` : 'p0, p1, p2, a'
@@ -246,7 +255,12 @@ function generateCase(k, r) {
     if (n >= 2 && r() < 0.08) array = pick(['new Float32Array(8)', 'new Float64Array(3)', '[1, 2]'])
     let extra = ''
     if (withDefault && n >= 2 && r() < 0.4) extra = `, ${r() < 0.3 ? 'undefined' : constant(CONSTANTS)}`
-    source += `  call("${k} ${n}", () => f${k}(${args.join(', ')}, ${array}${extra}), a, t0);\n`
+    source += `  call("${k} ${n}", () => f${k}(${args.join(', ')}, ${array}${extra}), a, t0${object ? ', o0' : ''});\n`
+    if (object && n >= 2 && r() < 0.25) {
+      // a frozen object throws on the next change: the change, not the case, fails
+      source += `  try { ${pick([`o0 = ${literal()}`, 'o0.extra = 1', 'o0.x = "s"', 'o0.f = 1', 'Object.freeze(o0)',
+        'Object.defineProperty(o0, "y", { get() { return 3 }, configurable: true })', 'o0.p = { q: 1, r: 2 }'])} } catch {}\n`
+    }
     if (n >= 2 && r() < 0.3) source += `  c0 = ${r() < 0.1 ? '"s"' : constant(CONSTANTS)};\n`
     if (n >= 2 && r() < 0.05) source += `  t0 = new ${pick(ARRAYS)}(${pick(['8', '2'])});\n`
   }
@@ -270,12 +284,20 @@ function dump(a) {
   for (let n = 0; n < a.length; n++) s += show(a[n]) + ",";
   return s;
 }
-function call(id, run, a, t0) {
+function fields(o) {
+  let s = "";
+  for (const k of Object.keys(o)) {
+    const v = o[k];
+    s += k + "=" + (typeof v === "number" ? show(v) : ArrayBuffer.isView(v) ? dump(v) : v && typeof v === "object" ? "{" + fields(v) + "}" : String(v)) + ";";
+  }
+  return s;
+}
+function call(id, run, a, t0, o0) {
   try {
     const r = run();
-    console.log(id, show(r), dump(a), dump(t0));
+    console.log(id, show(r), dump(a), dump(t0), o0 ? fields(o0) : "");
   } catch (e) {
-    console.log(id, "E", e.name);
+    console.log(id, "E", e.name, o0 ? fields(o0) : "");
   }
 }
 `

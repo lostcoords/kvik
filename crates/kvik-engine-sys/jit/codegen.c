@@ -134,7 +134,8 @@ static void allocate(const irop *ops, size_t n, const int *lw, int nregs, const 
     }
     int nr = 0;
     for (int v = 0; v < nregs; v++) {
-        if (last[v] < 0)
+        /* a value that lives out (a written field) stays in memory, where the caller reads it at the end */
+        if (last[v] < 0 || (livein[v] & 4))
             continue;
         /* A call clobbers the scratch registers: v survives each call from its first op (a live-in v starts before
            op 0) to before its last use, except the call that writes v. */
