@@ -208,11 +208,15 @@ function generateCase(k, r) {
   return `${source}}\n// end ${k}\n`
 }
 
-/** The functions that every program starts with: they print the bits of each value. */
+/**
+ * The functions that every program starts with: they print the bits of each value. A NaN prints as NaN: the spec leaves
+ * its bits to the implementation, and with two NaN operands x86 gives the one that the register order picks.
+ */
 const PRELUDE = `const bits = new Float64Array(1);
 const words = new Uint32Array(bits.buffer);
 function show(v) {
   if (typeof v !== "number") return typeof v + ":" + String(v);
+  if (v !== v) return "NaN";
   bits[0] = v;
   return words[1].toString(16) + "." + words[0].toString(16);
 }
