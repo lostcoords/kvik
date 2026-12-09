@@ -189,6 +189,7 @@ fn compiled_code_keeps_the_values_that_the_stack_and_the_joins_hold() {
         "copy",
         "knownArg",
         "knownLoop",
+        "knownJoin",
     ] {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }
@@ -313,7 +314,8 @@ fn a_function_past_a_limit_is_refused_for_its_own_reason() {
 }
 
 /// A default parameter or a missing argument is undefined until its default: compiled code takes the branch that runs.
-/// A missing parameter written inside a branch stays in the interpreter, since the paths disagree on its value.
+/// A missing parameter written inside a branch and read after it stays in the interpreter: the paths into the read
+/// disagree on its value.
 #[test]
 fn default_parameters_compile_and_a_parameter_written_after_a_branch_does_not() {
     let on = on_and_off("defaults", &[]);
@@ -323,7 +325,8 @@ fn default_parameters_compile_and_a_parameter_written_after_a_branch_does_not() 
     assert!(
         on.stderr
             .lines()
-            .any(|line| line.starts_with("kvik jit: not compiled late (") && line.contains("after a branch")),
+            .any(|line| line.starts_with("kvik jit: not compiled late (")
+                && line.contains("another value on another path")),
         "{}",
         on.stderr
     );

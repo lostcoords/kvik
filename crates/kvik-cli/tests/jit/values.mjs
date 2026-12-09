@@ -19,3 +19,6 @@ console.log(knownArg(5), knownArg(-5), knownArg(-5));
 function h(b, x) { let n = 0; while (b) { n++; b = n < x; } return n; }
 function knownLoop(x) { let s = 0; for (let i = 0; i < 2; i++) s += h(true, x); return s; }
 console.log(knownLoop(3), knownLoop(3), knownLoop(3));
+// Two paths know two values of one variable: after they join, it holds either.
+function knownJoin(x) { let s = 0; for (let i = 0; i < 1; i++) { let b = true; if (x > 0) b = false; s = b ? 1 : 2 } return s }
+console.log(knownJoin(1), knownJoin(1), knownJoin(-1))

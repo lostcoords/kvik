@@ -167,7 +167,7 @@ function generateCase(k, r) {
     if (roll < 0.42 && scope.arrays.length && !scope.pure) return `${pad}${pick(scope.arrays)}.fill(${expr(2)});\n`
     if (roll < 0.47 && scope.loops.length) return `${pad}if (${cond(1)}) ${pick(['break', 'continue'])};\n`
     if (roll < 0.55) return `${pad}${pick(scope.writes)}${pick(['++', '++', '--'])};\n`
-    if (roll < 0.6 && scope.bools.length) return `${pad}${pick(scope.bools)} = ${cond(2)};\n`
+    if (roll < 0.6 && scope.bools.length) return `${pad}${pick(scope.bools)} = ${r() < 0.4 ? pick(['true', 'false']) : cond(2)};\n`
     return `${pad}${pick(scope.writes)} ${pick(ASSIGN)} ${expr(3)};\n`
   }
 

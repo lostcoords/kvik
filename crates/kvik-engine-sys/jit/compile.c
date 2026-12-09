@@ -46,7 +46,7 @@ static const uint32_t kj_waits[] = {2, 64, 1024};
 _Static_assert(KJ_MAX_ARRAYS <= 32, "fills is a mask of 32 array slots");
 _Static_assert(KJ_MAX_PARAMS <= KJ_MAX_ARRAYS, "each parameter can be an array");
 
-typedef enum { V_NUM, V_ARR, V_MATH, V_MATHFN, V_FILL, V_FUNC, V_CMP, V_UNDEF, V_NULL } vkind;
+typedef enum { V_NUM, V_ARR, V_MATH, V_MATHFN, V_FILL, V_FUNC, V_CMP, V_UNDEF, V_NULL, V_NONE } vkind;
 
 /* A value on the stack of the translation. */
 typedef struct {
@@ -132,22 +132,21 @@ typedef struct {
     int pos;
 } patch;
 
-/* The state at a jump target: the stack, and the locals that hold a value on every path into it. */
+/* The state at a jump target: the stack v[0..n), then the variables, as every path into it gives them. */
 typedef struct {
     int n;
-    sv st[KJ_MAX_STACK];
-    uint8_t def[KJ_MAX_LOCALS];
+    sv v[];
 } kstate;
 
 typedef struct {
     JSFunctionBytecode *b;
     JSVarRef **var_refs;
     int src; /* the capture that holds this function, or -1 */
-    sv args[KJ_MAX_PARAMS];
-    int argc;
-    uint16_t loc[KJ_MAX_LOCALS];
-    uint8_t def[KJ_MAX_LOCALS];  /* the local holds a value on this path */
-    uint8_t kind[KJ_MAX_LOCALS]; /* 0: not written yet, 1: number, 2: boolean, 3: the array of slot loc[] */
+    /* The variables: the parameters var[0..nargs), then the locals. Each holds its value on this path: a number lives in
+       its home register, and V_NONE is no value, or one that differs between the paths into here. */
+    int nargs, nvars;
+    sv *var;
+    uint16_t *home;
     int *posmap;
     kstate **snap;
     uint8_t *head; /* the target of a backward jump */
@@ -159,7 +158,6 @@ typedef struct {
     int *rets;
     int nrets;
     int void_ret, value_ret; /* returns undefined, returns a value */
-    int branched;            /* a runtime branch or a loop head came before: paths may differ from here */
 } F;
 
 static pthread_once_t kj_once = PTHREAD_ONCE_INIT;
@@ -492,32 +490,48 @@ static sv kj_assign(T *t, sv *st, int n, uint16_t r, sv v)
     return v;
 }
 
-/* Control flows to pos with the stack st[0..n). The first path in fixes the registers of the stack there, and a later
-   one moves its values into them. A jump back to a loop head must keep every local that the head assumes. */
+/* A variable at a join: the same value on both paths stays, a number or a boolean in its register stays known only
+   when both paths know the same value, and anything else is no value. */
+static void kj_meet(sv *s, const sv *v)
+{
+    if (s->k == V_NUM && v->k == V_NUM && s->r == v->r && s->isbool == v->isbool)
+        s->known = s->known && v->known && s->kval == v->kval;
+    else if (s->k != v->k || s->r != v->r || s->obj != v->obj || s->k == V_NUM)
+        *s = (sv){.k = V_NONE};
+}
+
+/* Control flows to pos with the stack st[0..n) and the variables of f. The first path in fixes the registers of the
+   stack there, and a later one moves its values into them; the variables meet. A loop head knows no value, since a
+   later iteration may change it, and a jump back to it must give each variable as the head took it. */
 static int kj_flow(T *t, F *f, int pos, sv *st, int n)
 {
     kstate *s = f->snap[pos];
     if (f->posmap[pos] >= 0) {
         if (!s || n)
             return kj_fail(t, "a backward jump with a stack, at %d", pos);
-        for (int i = 0; i < f->b->var_count; i++)
-            if (s->def[i] && !f->def[i])
-                return kj_fail(t, "a loop that leaves a local without a value, at %d", pos);
+        for (int i = 0; i < f->nvars; i++) {
+            sv head = s->v[s->n + i], here = f->var[i];
+            kj_meet(&head, &here);
+            if (head.k != s->v[s->n + i].k)
+                return kj_fail(t, "a loop that changes the kind of a variable, at %d", pos);
+        }
         return 0;
     }
     int first = !s;
     if (first) {
-        s = f->snap[pos] = ir_must(malloc(sizeof *s));
+        s = f->snap[pos] = ir_must(malloc(sizeof *s + (n + f->nvars) * sizeof(sv)));
         s->n = n;
-        memcpy(s->def, f->def, sizeof s->def);
+        memcpy(s->v + n, f->var, f->nvars * sizeof(sv));
+        for (int i = 0; f->head[pos] && i < f->nvars; i++)
+            s->v[n + i].known = 0;
     } else if (s->n != n) {
         return kj_fail(t, "stack depth differs at %d", pos);
     } else {
-        for (int i = 0; i < f->b->var_count; i++)
-            s->def[i] &= f->def[i];
+        for (int i = 0; i < f->nvars; i++)
+            kj_meet(&s->v[n + i], &f->var[i]);
     }
     for (int i = 0; i < n; i++) {
-        sv v = st[i], *want = &s->st[i];
+        sv v = st[i], *want = &s->v[i];
         if (v.k == V_NUM || v.k == V_CMP) {
             /* A comparison that meets another value becomes a boolean in a register. */
             int isbool = v.k == V_CMP || v.isbool;
@@ -699,14 +713,25 @@ static int kj_loc(int op, const uint8_t *arg)
     return get_u16(arg);
 }
 
-/* The parameter that a put_arg or set_arg writes. */
+/* The parameter of get_arg, put_arg, set_arg, and their short forms, or -1 for another opcode. */
 static int kj_arg(int op, const uint8_t *arg)
 {
+    if (op >= OP_get_arg0 && op <= OP_get_arg3)
+        return op - OP_get_arg0;
     if (op >= OP_put_arg0 && op <= OP_put_arg3)
         return op - OP_put_arg0;
     if (op >= OP_set_arg0 && op <= OP_set_arg3)
         return op - OP_set_arg0;
-    return get_u16(arg);
+    return op == OP_get_arg || op == OP_put_arg || op == OP_set_arg ? get_u16(arg) : -1;
+}
+
+/* The variable that a get, put, or set of a parameter or a local reads or writes, or -1 past the parameters. */
+static int kj_var(F *f, int op, const uint8_t *arg)
+{
+    int a = kj_arg(op, arg);
+    if (a >= 0)
+        return a < f->nargs ? a : -1;
+    return f->nargs + kj_loc(op, arg);
 }
 
 /* The push of a number constant at p: 1 with *out set, or 0 when the opcode is not one. */
@@ -748,12 +773,10 @@ static int kj_body(T *t, F *f)
     for (int pos = 0; pos < len;) {
         if (!dead && (f->snap[pos] || f->head[pos]) && kj_flow(t, f, pos, st, sp))
             return -1;
-        if (f->head[pos])
-            f->branched = 1;
         if (f->snap[pos]) {
             sp = f->snap[pos]->n;
-            memcpy(st, f->snap[pos]->st, sp * sizeof(sv));
-            memcpy(f->def, f->snap[pos]->def, sizeof f->def);
+            memcpy(st, f->snap[pos]->v, sp * sizeof(sv));
+            memcpy(f->var, f->snap[pos]->v + sp, f->nvars * sizeof(sv));
             dead = 0;
         }
         int op = code[pos];
@@ -812,73 +835,33 @@ static int kj_body(T *t, F *f)
             break;
         }
 
-        case OP_set_loc_uninitialized: f->def[get_u16(arg)] = 0; break;
+        case OP_set_loc_uninitialized: f->var[f->nargs + get_u16(arg)] = (sv){.k = V_NONE}; break;
         case OP_get_loc: case OP_get_loc_check: case OP_get_loc8:
-        case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3: {
-            int idx = kj_loc(op, arg);
-            /* undefined, or a ReferenceError before the initialization */
-            if (!f->def[idx])
-                return kj_fail(t, "a local read before its assignment, at %d", pos);
-            sv v = kj_num(f->loc[idx]);
-            v.isbool = f->kind[idx] == 2;
-            if (f->kind[idx] == 3)
-                v = (sv){.k = V_ARR, .r = f->loc[idx]};
-            PUSH(v);
+        case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3:
+        case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3: {
+            int i = kj_var(f, op, arg);
+            /* undefined before an assignment, or a ReferenceError before the initialization */
+            if (i < 0 || f->var[i].k == V_NONE)
+                return kj_fail(t, "a variable with no value, or another value on another path, at %d", pos);
+            PUSH(f->var[i]);
             break;
         }
         case OP_put_loc: case OP_put_loc_check: case OP_put_loc8: case OP_set_loc: case OP_set_loc8:
         case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
-        case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3: {
-            int idx = kj_loc(op, arg);
-            sv v = kj_value(t, POP());
-            if (v.k == V_ARR) {
-                /* a local that holds one array: every write holds the same slot (QuickJS copies the parameters of
-                   a function with a default parameter into locals) */
-                if (f->kind[idx] && (f->kind[idx] != 3 || f->loc[idx] != v.r))
-                    return kj_fail(t, "a local that holds two arrays or an array and a number, at %d", pos);
-                f->kind[idx] = 3;
-                f->loc[idx] = v.r;
-                f->def[idx] = 1;
-                if (op == OP_set_loc || op == OP_set_loc8 || (op >= OP_set_loc0 && op <= OP_set_loc3))
-                    PUSH(v);
-                break;
-            }
-            if (v.k != V_NUM || f->kind[idx] == 3)
-                return kj_fail(t, "a local that is not a number, at %d", pos);
-            if (op == OP_put_loc_check && !f->def[idx])
-                return kj_fail(t, "a write before the initialization, at %d", pos);
-            int kind = v.isbool ? 2 : 1;
-            if (f->kind[idx] && f->kind[idx] != kind)
-                return kj_fail(t, "a local that holds booleans and numbers, at %d", pos);
-            f->kind[idx] = (uint8_t)kind;
-            f->def[idx] = 1;
-            v = kj_assign(t, st, sp, f->loc[idx], v);
-            if (op == OP_set_loc || op == OP_set_loc8 || (op >= OP_set_loc0 && op <= OP_set_loc3))
-                PUSH(v);
-            break;
-        }
-        case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3: {
-            int idx = op == OP_get_arg ? get_u16(arg) : op - OP_get_arg0;
-            if (idx >= f->argc)
-                return kj_fail(t, "a missing argument %d", idx);
-            PUSH(f->args[idx]);
-            break;
-        }
+        case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3:
         case OP_put_arg: case OP_put_arg0: case OP_put_arg1: case OP_put_arg2: case OP_put_arg3:
         case OP_set_arg: case OP_set_arg0: case OP_set_arg1: case OP_set_arg2: case OP_set_arg3: {
-            int idx = kj_arg(op, arg);
+            int i = kj_var(f, op, arg);
             sv v = kj_value(t, POP());
-            /* kj_translate gave each written parameter a register of its own */
-            sv *p = &f->args[idx];
-            if (idx < f->argc && p->k == V_UNDEF && v.k == V_NUM && !f->branched) {
-                /* a default parameter: before any branch, the translation follows the one path that runs */
-                *p = kj_num(kj_reg(t));
-                p->isbool = v.isbool;
-            }
-            if (idx >= f->argc || p->k != V_NUM || v.k != V_NUM || v.isbool != p->isbool)
-                return kj_fail(t, "a parameter written with another kind or after a branch, at %d", pos);
-            v = kj_assign(t, st, sp, p->r, v);
-            if (op == OP_set_arg || (op >= OP_set_arg0 && op <= OP_set_arg3))
+            if (i < 0 || (op == OP_put_loc_check && f->var[i].k == V_NONE))
+                return kj_fail(t, "a write before the initialization, at %d", pos);
+            if (v.k == V_NUM)
+                v = kj_assign(t, st, sp, f->home[i], v);
+            else if (v.k != V_ARR && v.k != V_UNDEF && v.k != V_NULL)
+                return kj_fail(t, "a variable that takes a value outside the subset, at %d", pos);
+            f->var[i] = v;
+            if (op == OP_set_loc || op == OP_set_loc8 || (op >= OP_set_loc0 && op <= OP_set_loc3) || op == OP_set_arg ||
+                (op >= OP_set_arg0 && op <= OP_set_arg3))
                 PUSH(v);
             break;
         }
@@ -1038,7 +1021,6 @@ static int kj_body(T *t, F *f)
                 }
                 break;
             }
-            f->branched = 1;
             if (kj_cond(t, f, op == OP_if_false || op == OP_if_false8, c, kj_target(code, pos), st, sp))
                 return -1;
             break;
@@ -1210,28 +1192,28 @@ static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
     f.var_refs = fn->u.func.var_refs;
     f.src = src;
     f.depth = depth;
-    memcpy(f.args, args, argc * sizeof(sv));
-    /* a missing argument is undefined */
-    for (; argc < b->arg_count; argc++)
-        f.args[argc] = (sv){.k = V_UNDEF};
-    f.argc = argc;
-    for (int i = 0; i < b->var_count; i++)
-        f.loc[i] = kj_reg(t);
-    /* A written parameter gets a register of its own: the caller may pass the register of one of its locals. */
-    for (int pos = 0; pos < len; pos += short_opcode_info(b->byte_code_buf[pos]).size) {
-        int op = b->byte_code_buf[pos];
-        if ((op >= OP_put_arg0 && op <= OP_put_arg3) || (op >= OP_set_arg0 && op <= OP_set_arg3) || op == OP_put_arg ||
-            op == OP_set_arg) {
-            int idx = kj_arg(op, b->byte_code_buf + pos + 1);
-            if (idx < argc && f.args[idx].k == V_NUM && f.args[idx].r == args[idx].r) {
-                uint16_t r = kj_reg(t);
-                kj_emit(t, kj_op(IR_MOV, r, args[idx].r, 0));
-                f.args[idx].r = r;
-                /* a boolean the caller knew is not known after a write, which a loop may read before it */
-                f.args[idx].known = 0;
-            }
-        }
+    /* A missing argument is undefined. A local has no value before its first write. */
+    f.nargs = argc > b->arg_count ? argc : b->arg_count;
+    f.nvars = f.nargs + b->var_count;
+    f.var = ir_must(malloc(f.nvars * sizeof(sv) + 1));
+    f.home = ir_must(calloc(f.nvars + 1, sizeof(uint16_t)));
+    for (int i = 0; i < f.nvars; i++) {
+        f.var[i] = i < argc ? args[i] : (sv){.k = i < f.nargs ? V_UNDEF : V_NONE};
+        f.home[i] = f.var[i].k == V_NUM ? f.var[i].r : kj_reg(t);
     }
+    /* A written parameter gets a register of its own: the caller may pass the register of one of its locals. */
+    uint8_t written[KJ_MAX_PARAMS] = {0};
+    for (int pos = 0; pos < len; pos += short_opcode_info(b->byte_code_buf[pos]).size) {
+        int op = b->byte_code_buf[pos], i = kj_arg(op, b->byte_code_buf + pos + 1);
+        if (i >= 0 && i < f.nargs && op != OP_get_arg && !(op >= OP_get_arg0 && op <= OP_get_arg3))
+            written[i] = 1;
+    }
+    for (int i = 0; i < f.nargs; i++)
+        if (written[i] && f.var[i].k == V_NUM) {
+            f.home[i] = kj_reg(t);
+            kj_emit(t, kj_op(IR_MOV, f.home[i], f.var[i].r, 0));
+            f.var[i].r = f.home[i];
+        }
     f.posmap = ir_must(malloc((len + 1) * sizeof(int)));
     for (int i = 0; i <= len; i++)
         f.posmap[i] = -1;
@@ -1265,6 +1247,8 @@ static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
     for (int i = 0; i <= len; i++)
         free(f.snap[i]);
     free(f.snap);
+    free(f.var);
+    free(f.home);
     free(f.head);
     free(f.posmap);
     free(f.patches);
