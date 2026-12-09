@@ -168,12 +168,12 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The client. It uses HTTP/1.1 over tokio, and rustls with the aws-lc-rs provider.
+/// The client. It uses HTTP/1.1 over tokio, and rustls with the ring provider.
 /// - The `webpki` verifier checks certificates against the system roots.
 /// - On macOS, the roots come from `SSL_CERT_FILE`, else from `/etc/ssl/cert.pem`.
 /// - On other platforms, the roots come from the paths in `SSL_CERT_FILE` or `SSL_CERT_DIR`, else from the system bundle
 ///   file.
-/// - The key exchange offers the hybrid post-quantum group `X25519MLKEM768` first.
+/// - The key exchange offers `X25519`, `P-256`, and `P-384`, the groups of the ring provider.
 ///
 /// One client serves the whole process, so each request shares its TLS configuration and its idle connections.
 #[derive(Debug)]
@@ -241,7 +241,7 @@ impl Client {
         if let Some(config) = self.tls.get() {
             return Ok(Arc::clone(config));
         }
-        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
         let builder = rustls::ClientConfig::builder_with_provider(provider)
             .with_safe_default_protocol_versions()
             .map_err(|_| Error::TlsSetupFailed)?;

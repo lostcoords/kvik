@@ -715,7 +715,7 @@ async fn ssl_cert_file_decides_whether_a_handshake_succeeds() {
         return;
     };
 
-    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .unwrap()
