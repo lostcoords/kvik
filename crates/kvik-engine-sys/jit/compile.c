@@ -36,8 +36,11 @@ _Static_assert(JS_TAG_INT == IR_TAG_INT && JS_TAG_FLOAT64 == IR_TAG_FLOAT64, "th
 
 /* kvik_jit_state of a function: 0 while its calls are counted, then compiled code, or never again. */
 enum { KS_READY = 1, KS_NEVER = 2 };
-/* A function compiles at its second call, with the kinds of the arguments of that call. */
-#define KJ_THRESHOLD 2
+/* A function compiles at its second call, with the kinds of the values of that call. When its code is dropped, or a
+   kind stopped it (early calls may see another kind, as a null before the first frame), it tries again at its 64th
+   call, then at its 1024th, then stays in the interpreter. The tries count in the top byte of kvik_jit_calls. */
+static const uint32_t kj_waits[] = {2, 64, 1024};
+#define KJ_TRIES (sizeof kj_waits / sizeof kj_waits[0])
 /* Compiled code is dropped when its guards failed more than this many times, and more often than they held. */
 #define KJ_DROP_MISSES 256
 _Static_assert(KJ_MAX_ARRAYS <= 32, "fills is a mask of 32 array slots");
@@ -121,6 +124,7 @@ typedef struct {
     kprop props[KJ_MAX_PROPS];
     int nprops;
     char err[200];
+    int kinds; /* the kind of a value of this call stopped the translation: a later call may compile */
 } T;
 
 typedef struct {
@@ -322,6 +326,7 @@ static int kj_capture(T *t, F *f, int idx, sv *out)
             c.kind = V_FUNC;
             c.b = p->u.func.function_bytecode;
         } else {
+            t->kinds = 1;
             return kj_fail(t, "a captured variable outside the subset (tag %d)", JS_VALUE_GET_TAG(v));
         }
         t->caps[t->ncaps++] = c;
@@ -1294,7 +1299,7 @@ __attribute__((format(printf, 4, 5))) static void kj_say(JSContext *ctx, JSFunct
 }
 
 /* Compile `p` for the arguments of this call. On failure, *err says why. */
-static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *argv, char *err, size_t errn)
+static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *argv, char *err, size_t errn, int *kinds)
 {
     JSFunctionBytecode *b = p->u.func.function_bytecode;
     int nparams = b->arg_count;
@@ -1321,6 +1326,7 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         } else if (a) {
             args[i] = (sv){.k = V_ARR, .r = (uint16_t)kj_slot(&t, a)}; /* nparams < KJ_MAX_ARRAYS */
         } else {
+            t.kinds = 1;
             kj_fail(&t, "argument %d is not a number, a typed array, or undefined", i);
             goto out;
         }
@@ -1402,6 +1408,7 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
 out:
     if (!k)
         snprintf(err, errn, "%s", t.err);
+    *kinds = t.kinds;
     free(t.ops);
     free(t.livein);
     free(t.constv);
@@ -1537,6 +1544,14 @@ static void kvik_jit_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mar
         JS_MarkValue(rt, k->refs[i], mark_func);
 }
 
+/* Count the calls of b again before its next try, or keep it in the interpreter after the last. */
+static void kj_retry(JSFunctionBytecode *b)
+{
+    uint32_t tries = (b->kvik_jit_calls >> 24) + 1;
+    b->kvik_jit_state = tries < KJ_TRIES ? 0 : KS_NEVER;
+    b->kvik_jit_calls = tries << 24;
+}
+
 /* Called by JS_CallInternal for each call of a bytecode function that is not a constructor call. */
 static int kvik_jit_call(JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv, JSValue *ret)
 {
@@ -1554,7 +1569,7 @@ static int kvik_jit_call(JSObject *p, JSFunctionBytecode *b, int argc, JSValueCo
                 kj_say(ctx, b, "dropped", "its guards failed %u times, held %u times", k->misses, k->hits);
             kvik_jit_free(ctx->rt, b);
             kj_free_unused();
-            b->kvik_jit_state = KS_NEVER;
+            kj_retry(b);
         }
         return 0;
     }
@@ -1564,12 +1579,17 @@ static int kvik_jit_call(JSObject *p, JSFunctionBytecode *b, int argc, JSValueCo
         b->kvik_jit_state = KS_NEVER;
         return 0;
     }
-    if (++b->kvik_jit_calls < KJ_THRESHOLD)
+    b->kvik_jit_calls++;
+    if ((b->kvik_jit_calls & 0xffffff) < kj_waits[b->kvik_jit_calls >> 24])
         return 0;
     char err[200];
-    kjfunc *k = kj_compile(ctx, p, argc, argv, err, sizeof err);
+    int kinds;
+    kjfunc *k = kj_compile(ctx, p, argc, argv, err, sizeof err, &kinds);
     if (!k) {
-        b->kvik_jit_state = KS_NEVER;
+        if (kinds)
+            kj_retry(b);
+        else
+            b->kvik_jit_state = KS_NEVER;
         if (kj_log)
             kj_say(ctx, b, "not compiled", "%s", err);
         return 0;

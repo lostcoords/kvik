@@ -392,3 +392,26 @@ fn the_length_of_an_array_is_read_by_compiled_code_while_it_is_the_count_of_its_
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }
 }
+
+/// A function whose code was dropped compiles again for the kinds that later calls give, and so does a function that a
+/// kind of its early calls stopped: warm-up calls do not keep it in the interpreter.
+#[test]
+fn a_dropped_or_refused_function_compiles_again_for_later_calls() {
+    let on = on_and_off("retry", &[]);
+    let lines = |what: &str, function: &str| {
+        let prefix = format!("kvik jit: {what} {function} (");
+        on.stderr.lines().filter(|line| line.starts_with(&prefix)).count()
+    };
+    assert_eq!(
+        (lines("compiled", "sum"), lines("dropped", "sum")),
+        (2, 1),
+        "{}",
+        on.stderr
+    );
+    assert_eq!(
+        (lines("not compiled", "delta"), lines("compiled", "delta")),
+        (1, 1),
+        "{}",
+        on.stderr
+    );
+}
