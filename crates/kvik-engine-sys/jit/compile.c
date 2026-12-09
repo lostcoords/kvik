@@ -204,8 +204,8 @@ static uint16_t kj_reg(T *t)
 {
     if (t->nregs == t->capregs) {
         t->capregs = t->capregs ? t->capregs * 2 : 256;
-        t->livein = realloc(t->livein, t->capregs);
-        t->constv = realloc(t->constv, t->capregs * sizeof(double));
+        t->livein = ir_must(realloc(t->livein, t->capregs));
+        t->constv = ir_must(realloc(t->constv, t->capregs * sizeof(double)));
     }
     t->livein[t->nregs] = 0;
     t->constv[t->nregs] = 0;
@@ -222,7 +222,7 @@ static uint16_t kj_const(T *t, double v)
     t->constv[r] = v;
     if (t->nconsts == t->capconsts) {
         t->capconsts = t->capconsts ? t->capconsts * 2 : 64;
-        t->consts = realloc(t->consts, t->capconsts * sizeof(uint16_t));
+        t->consts = ir_must(realloc(t->consts, t->capconsts * sizeof(uint16_t)));
     }
     t->consts[t->nconsts++] = r;
     return r;
@@ -232,7 +232,7 @@ static int kj_emit(T *t, irop o)
 {
     if (t->nops == t->capops) {
         t->capops = t->capops ? t->capops * 2 : 256;
-        t->ops = realloc(t->ops, t->capops * sizeof(irop));
+        t->ops = ir_must(realloc(t->ops, t->capops * sizeof(irop)));
     }
     t->ops[t->nops] = o;
     return t->nops++;
@@ -507,7 +507,7 @@ static int kj_flow(T *t, F *f, int pos, sv *st, int n)
     }
     int first = !s;
     if (first) {
-        s = f->snap[pos] = malloc(sizeof *s);
+        s = f->snap[pos] = ir_must(malloc(sizeof *s));
         s->n = n;
         memcpy(s->def, f->def, sizeof s->def);
     } else if (s->n != n) {
@@ -546,7 +546,7 @@ static void kj_jump(T *t, F *f, irop o, int pos)
         return;
     }
     int at = kj_emit(t, o);
-    f->patches = realloc(f->patches, (f->npatches + 1) * sizeof(patch));
+    f->patches = ir_must(realloc(f->patches, (f->npatches + 1) * sizeof(patch)));
     f->patches[f->npatches++] = (patch){at, pos};
 }
 
@@ -1162,7 +1162,7 @@ static int kj_body(T *t, F *f)
             if (f->inl) {
                 kj_emit(t, kj_op(IR_MOV, f->ret, v.r, 0));
                 int j = kj_emit(t, kj_op(IR_JMP, 0, 0, 0));
-                f->rets = realloc(f->rets, (f->nrets + 1) * sizeof(int));
+                f->rets = ir_must(realloc(f->rets, (f->nrets + 1) * sizeof(int)));
                 f->rets[f->nrets++] = j;
             } else {
                 kj_emit(t, kj_op(IR_RET, 0, v.r, 0));
@@ -1174,7 +1174,7 @@ static int kj_body(T *t, F *f)
             f->void_ret = 1;
             if (f->inl) {
                 int j = kj_emit(t, kj_op(IR_JMP, 0, 0, 0));
-                f->rets = realloc(f->rets, (f->nrets + 1) * sizeof(int));
+                f->rets = ir_must(realloc(f->rets, (f->nrets + 1) * sizeof(int)));
                 f->rets[f->nrets++] = j;
             } else {
                 kj_emit(t, kj_op(IR_RET, 0, kj_const(t, NAN), 0));
@@ -1234,11 +1234,11 @@ static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
             }
         }
     }
-    f.posmap = malloc((len + 1) * sizeof(int));
+    f.posmap = ir_must(malloc((len + 1) * sizeof(int)));
     for (int i = 0; i <= len; i++)
         f.posmap[i] = -1;
-    f.snap = calloc(len + 1, sizeof(kstate *));
-    f.head = calloc(len + 1, 1);
+    f.snap = ir_must(calloc(len + 1, sizeof(kstate *)));
+    f.head = ir_must(calloc(len + 1, 1));
     for (int pos = 0; pos < len; pos += short_opcode_info(b->byte_code_buf[pos]).size) {
         int target = kj_target(b->byte_code_buf, pos);
         if (target >= 0 && target <= pos)
@@ -1357,10 +1357,6 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         kj_fail(&t, "no executable memory: the JIT stops");
         goto out;
     }
-    if (made != IR_OK) {
-        kj_fail(&t, "out of memory");
-        goto out;
-    }
     if (atomic_fetch_add(&kj_code_bytes, size) + size > KJ_CODE_BUDGET) {
         atomic_fetch_sub(&kj_code_bytes, size);
         kj_free_code(fn);
@@ -1368,7 +1364,7 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         goto out;
     }
 
-    k = malloc(sizeof *k);
+    k = ir_must(malloc(sizeof *k));
     *k = t.k;
     for (int i = 0; i < t.nops; i++)
         if (t.ops[i].kind == IR_STOREI || t.ops[i].kind == IR_FILL)
@@ -1378,15 +1374,15 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     k->ctx = ctx;
     if (k->fills)
         JS_DupAtom(ctx, k->fill);
-    k->caps = malloc(t.ncaps * sizeof(kcap) + 1);
+    k->caps = ir_must(malloc(t.ncaps * sizeof(kcap) + 1));
     memcpy(k->caps, t.caps, t.ncaps * sizeof(kcap));
     k->ncaps = t.ncaps;
-    k->props = malloc(t.nprops * sizeof(kprop) + 1);
+    k->props = ir_must(malloc(t.nprops * sizeof(kprop) + 1));
     memcpy(k->props, t.props, t.nprops * sizeof(kprop));
     k->nprops = t.nprops;
 
     /* The code holds the bytecode it inlined and the objects its guards expect, so no other takes their address. */
-    k->refs = malloc((t.ncaps + t.nprops) * sizeof(JSValue) + 1);
+    k->refs = ir_must(malloc((t.ncaps + t.nprops) * sizeof(JSValue) + 1));
     k->nrefs = 0;
     for (int i = 0; i < t.ncaps; i++)
         if (t.caps[i].kind == V_FUNC)
@@ -1395,7 +1391,7 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         if (t.props[i].expect)
             k->refs[k->nrefs++] = JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, t.props[i].expect));
 
-    k->env = (irenv){.regs = calloc(t.nregs + IR_SAVE_SLOTS, sizeof(double)),
+    k->env = (irenv){.regs = ir_must(calloc(t.nregs + IR_SAVE_SLOTS, sizeof(double))),
                      .counter = &ctx->interrupt_counter,
                      .poll = kj_poll};
     for (int i = 0; i < t.nregs; i++)

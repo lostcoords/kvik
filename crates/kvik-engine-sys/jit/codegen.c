@@ -51,9 +51,7 @@ static int is_jump(uint32_t k)
 /* The weight of a use at each op: 10 per enclosing loop, up to 10^4. A loop is [t, k] for a backward jump at k. */
 static int *loop_weights(const irop *ops, size_t n)
 {
-    int *w = malloc((n + 1) * sizeof(int));
-    if (!w)
-        return NULL;
+    int *w = ir_must(malloc((n + 1) * sizeof(int)));
     for (size_t i = 0; i <= n; i++)
         w[i] = 1;
     for (size_t k = 0; k < n; k++)
@@ -95,22 +93,14 @@ static int by_start(const void *a, const void *b)
     return ((const range *)a)->start - ((const range *)b)->start;
 }
 
-/* Linear scan: assign CPU float registers to VM registers. Returns -1 when an allocation failed. */
-static int allocate(const irop *ops, size_t n, const int *lw, int nregs, const uint8_t *livein, sljit_s32 *loc,
+/* Linear scan: assign CPU float registers to VM registers. */
+static void allocate(const irop *ops, size_t n, const int *lw, int nregs, const uint8_t *livein, sljit_s32 *loc,
                      int *nscratch, int *nsaved)
 {
-    int *first = malloc(nregs * sizeof(int) + 1), *last = malloc(nregs * sizeof(int) + 1);
-    int *weight = calloc(nregs + 1, sizeof(int));
-    range *rs = malloc(nregs * sizeof(range) + 1);
-    range **holder = calloc(SLJIT_NUMBER_OF_FLOAT_REGISTERS + 2, sizeof(range *));
-    if (!first || !last || !weight || !rs || !holder) {
-        free(first);
-        free(last);
-        free(weight);
-        free(rs);
-        free(holder);
-        return -1;
-    }
+    int *first = ir_must(malloc(nregs * sizeof(int) + 1)), *last = ir_must(malloc(nregs * sizeof(int) + 1));
+    int *weight = ir_must(calloc(nregs + 1, sizeof(int)));
+    range *rs = ir_must(malloc(nregs * sizeof(range) + 1));
+    range **holder = ir_must(calloc(SLJIT_NUMBER_OF_FLOAT_REGISTERS + 2, sizeof(range *)));
     for (int v = 0; v < nregs; v++) {
         first[v] = livein[v] ? 0 : INT32_MAX;
         last[v] = -1;
@@ -204,7 +194,6 @@ static int allocate(const irop *ops, size_t n, const int *lw, int nregs, const u
     free(first);
     free(last);
     free(weight);
-    return 0;
 }
 
 /* ToInt32 of `src` into R0, sign-extended, with R1, R2, and FR0 as temporaries. The 64-bit truncation is exact below 2^63;
@@ -360,16 +349,14 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
 {
     ctx x;
     memset(&x, 0, sizeof x);
-    int fscratch = 0, fsaved = 0, status = IR_NO_MEMORY;
-    struct sljit_compiler *c = x.c = sljit_create_compiler(NULL);
+    int fscratch, fsaved, status = IR_NO_EXEC;
+    struct sljit_compiler *c = x.c = ir_must(sljit_create_compiler(NULL));
     int *lw = loop_weights(ops, n);
-    x.loc = calloc(nregs + 1, sizeof(sljit_s32));
-    struct sljit_label **labels = calloc(n + 1, sizeof *labels);
-    struct sljit_jump **jumps = calloc(n + 1, sizeof *jumps);
-    char *target = calloc(n + 1, 1); /* 1: a jump target, 2: a loop head */
-    if (!c || !lw || !x.loc || !labels || !jumps || !target ||
-        allocate(ops, n, lw, nregs, livein, x.loc, &fscratch, &fsaved))
-        goto out;
+    x.loc = ir_must(calloc(nregs + 1, sizeof(sljit_s32)));
+    struct sljit_label **labels = ir_must(calloc(n + 1, sizeof *labels));
+    struct sljit_jump **jumps = ir_must(calloc(n + 1, sizeof *jumps));
+    char *target = ir_must(calloc(n + 1, 1)); /* 1: a jump target, 2: a loop head */
+    allocate(ops, n, lw, nregs, livein, x.loc, &fscratch, &fsaved);
     for (size_t k = 0; k < n; k++)
         if (is_jump(ops[k].kind))
             target[ops[k].t] |= ops[k].t <= k ? 2 : 1;
@@ -581,20 +568,16 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
     for (size_t k = 0; k < n; k++)
         if (jumps[k])
             sljit_set_label(jumps[k], labels[ops[k].t]);
-    /* SLJIT errors stick: one check at the end sees a failed allocation of the compiler too */
-    if (sljit_get_compiler_error(c) == SLJIT_SUCCESS) {
-        void *made = sljit_generate_code(c, 0, NULL);
-        if (made) {
-            *fn = (irfn)made;
-            *size = sljit_get_generated_code_size(c);
-            status = IR_OK;
-        } else if (sljit_get_compiler_error(c) == SLJIT_ERR_EX_ALLOC_FAILED) {
-            status = IR_NO_EXEC;
-        }
+    /* SLJIT errors stick: a failed allocation while emitting, or no executable memory */
+    void *made = sljit_get_compiler_error(c) == SLJIT_SUCCESS ? sljit_generate_code(c, 0, NULL) : NULL;
+    if (made) {
+        *fn = (irfn)made;
+        *size = sljit_get_generated_code_size(c);
+        status = IR_OK;
+    } else if (sljit_get_compiler_error(c) != SLJIT_ERR_EX_ALLOC_FAILED) {
+        abort();
     }
-out:
-    if (c)
-        sljit_free_compiler(c);
+    sljit_free_compiler(c);
     free(lw);
     free(labels);
     free(jumps);

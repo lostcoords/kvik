@@ -4,6 +4,16 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
+
+/* The JIT does not recover from a failed allocation (each size is above 0): it aborts, as the Rust side of kvik does.
+   Executable memory is the exception: a W^X policy may refuse it, and the interpreter runs on. */
+static inline void *ir_must(void *p)
+{
+    if (!p)
+        abort();
+    return p;
+}
 
 enum {
     IR_MOV, IR_ADD, IR_SUB, IR_MUL, IR_DIV, IR_NEG, IR_ABS,
@@ -62,9 +72,9 @@ typedef struct irenv {
 /* Run the code: one of IR_OK, IR_STOP, IR_BAIL. */
 typedef int (*irfn)(irenv *env);
 
-/* How a compile ends: IR_OK with the code in *fn and its size in *size, or a failed allocation of memory or of
+/* How a compile ends: IR_OK with the code in *fn and its size in *size, or IR_NO_EXEC when the system refused
    executable memory (a W^X policy, which no later compile escapes). */
-enum { IR_NO_MEMORY = 1, IR_NO_EXEC };
+enum { IR_NO_EXEC = 1 };
 int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type, irfn *fn,
                size_t *size);
 void kj_free_code(irfn code);
