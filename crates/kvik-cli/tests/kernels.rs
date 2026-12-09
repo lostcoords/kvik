@@ -1,88 +1,197 @@
-//! Kernels (KVIK-61): a function compiled to machine code gives what the interpreter gives, and a guard sends a call
-//! that the code does not fit back to the interpreter.
+//! The kernel tier (KVIK-61): a numeric function runs as machine code after its second call, and every result must be
+//! the one of the interpreter. Each script of `tests/kernels` has an `.expected` file with the text that Node 26 gives
+//! for it. A script runs with kernels on and off, and both outputs must be that text. `KVIK_KERNEL_LOG=1` makes the
+//! binary say which function it compiled and which it dropped: a guard test checks the log, so the guard it names
+//! was reached, and was not skipped by a function that never compiled.
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
 use std::process::Command;
 
-/// Run `source` with kernels on and the log of their decisions; return stdout and stderr.
-fn run(name: &str, source: &str) -> (String, String) {
-    let folder = kvik_core::testing::folder(&format!("kvik-cli-kernels-{name}"));
-    std::fs::write(folder.join("main.mjs"), source).unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "main.mjs"])
-        .current_dir(&folder)
-        .env("XDG_CACHE_HOME", folder.join("cache"))
-        .env("KVIK_KERNEL_LOG", "1")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    (
-        String::from_utf8(output.stdout).unwrap(),
-        String::from_utf8(output.stderr).unwrap(),
-    )
+/// The end of one run of a script of `tests/kernels`.
+struct Run {
+    stdout: String,
+    stderr: String,
 }
 
-/// Each function runs twice to compile, then once with the input that the reproducer needs.
-#[test]
-fn a_kernel_gives_the_values_of_the_interpreter() {
-    let (stdout, stderr) = run(
-        "values",
-        r"
-        function postInc(n) { let s = 0, x = 0; for (let i = 0; i < n; i++) s += x++; return s; }
-        postInc(4); postInc(4); console.log(postInc(4));
-        function assignInside(n) { let s = 0, x = 1; for (let i = 0; i < n; i++) s += x + (x = 5); return s; }
-        assignInside(1); assignInside(1); console.log(assignInside(1));
-        function store(a, n) { let k = 0; for (let i = 0; i < n; i++) a[k++] = i + 10; return k; }
-        const s = new Float64Array(4); store(s, 2); store(s, 2); s.fill(0); store(s, 2); console.log(s.join());
-        function or(a, b, c, d) { let s = 0; for (let i = 0; i < 1; i++) if (a < b || c < d) s = 1; return s; }
-        or(0, 1, 0, 1); or(0, 1, 0, 1); console.log(or(1, 0, 0, 1));
-        const buf = new Float64Array(2);
-        function copy(a) { for (let i = 0; i < 2; i++) a[i] = (buf[i] ?? 0) + 1; return 0; }
-        copy(buf); copy(buf); buf.fill(0); const other = new Float64Array(2); copy(other);
-        console.log(buf.join(), other.join());
-        ",
+/// Run the script `name` with the kernels on or off, the log on, and the extra environment `env`.
+fn run(name: &str, kernels: bool, env: &[(&str, &str)]) -> Run {
+    let root = format!("{}/tests/kernels/{name}", env!("CARGO_MANIFEST_DIR"));
+    let folder = kvik_core::testing::folder(&format!("kvik-cli-kernels-{name}"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
+    command
+        .args(["run", &format!("{root}.mjs")])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .env("KVIK_KERNELS", if kernels { "1" } else { "0" })
+        .env("KVIK_KERNEL_LOG", "1")
+        .env_remove("KVIK_KERNEL_MIN_OPS")
+        .env_remove("KVIK_KERNEL_THRESHOLD");
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let output = command.output().unwrap();
+    assert!(
+        output.status.success(),
+        "{name}: {}",
+        String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(stdout, "6\n6\n10,11,0,0\n1\n0,0 1,1\n");
-    for name in ["postInc", "assignInside", "store", "or", "copy"] {
-        assert!(stderr.contains(&format!("compiled {name} ")), "{name}: {stderr}");
+    Run {
+        stdout: String::from_utf8(output.stdout).unwrap(),
+        stderr: String::from_utf8(output.stderr).unwrap(),
     }
 }
 
-#[test]
-fn a_value_that_the_kernel_cannot_give_stays_in_the_interpreter() {
-    let (stdout, stderr) = run(
-        "interpreter",
-        r"
-        function flag(n) { let b = true; for (let i = 0; i < n; i++) {} return b; }
-        flag(1); flag(1); console.log(flag(1));
-        function last(a, n) { var x; for (let i = 0; i < n; i++) x = a[i] ?? 0; return x; }
-        const a = new Float64Array(2).fill(7); last(a, 2); last(a, 2); console.log(last(a, 0));
-        ",
+/// Run the script `name` with kernels on and off. Both outputs are the expected text, and kernels off do not even
+/// log. Returns the run with kernels on.
+fn on_and_off(name: &str, env: &[(&str, &str)]) -> Run {
+    let expected =
+        std::fs::read_to_string(format!("{}/tests/kernels/{name}.expected", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let on = run(name, true, env);
+    let off = run(name, false, env);
+    assert_eq!(off.stdout, expected, "{name}, kernels off");
+    assert_eq!(on.stdout, expected, "{name}, kernels on");
+    assert!(
+        !off.stderr.contains("kvik kernel:"),
+        "{name}: KVIK_KERNELS=0 compiled a function:\n{}",
+        off.stderr
     );
-    assert_eq!(stdout, "true\nundefined\n");
-    assert!(stderr.contains("not compiled flag "), "{stderr}");
-    assert!(stderr.contains("not compiled last "), "{stderr}");
+    on
 }
 
+/// The log line of `what` for the function `function`: `kvik kernel: compiled f (`.
+fn logged(run: &Run, what: &str, function: &str) -> bool {
+    run.stderr.contains(&format!("kvik kernel: {what} {function} ("))
+}
+
+/// Each function of `functions` has a kernel, and after the script changed what that kernel assumed, its guards failed
+/// until the kernel was dropped: the guards ran, and the interpreter gave the (expected) results.
+fn guarded(name: &str, functions: &[&str]) {
+    let on = on_and_off(name, &[]);
+    for function in functions {
+        assert!(
+            logged(&on, "compiled", function),
+            "{name}: {function} never compiled:\n{}",
+            on.stderr
+        );
+        assert!(
+            logged(&on, "dropped", function),
+            "{name}: no guard of {function} failed:\n{}",
+            on.stderr
+        );
+    }
+}
+
+/// The bits of each result of the inline operations, on the edge values that they treat apart: ToInt32 below 2^31, from
+/// 2^31 to 2^63, from 2^63, and for NaN and the infinities; min and max with -0 and NaN; the comparisons; the
+/// indexes that are not an element (NaN, -0, 1.5, Infinity, negative, past the end); the stores that wrap or round.
+/// Node gives the same lines, so a kernel is no more wrong than the interpreter is.
 #[test]
-fn a_guard_sends_a_changed_binding_to_the_interpreter() {
-    let (stdout, stderr) = run(
-        "guards",
-        r"
-        let h = (x) => x + 1;
-        function sum(n) { let s = 0; for (let i = 0; i < n; i++) s += h(i); return s; }
-        sum(3); sum(3);
-        h = null; h = (x) => x * 100;
-        console.log(sum(3));
-        function fill(a) { for (let i = 0; i < 1; i++) a.fill(3); return 0; }
-        const f = new Float64Array(2); fill(f); fill(f);
-        Object.getPrototypeOf(Float64Array.prototype).fill = function () { return this; };
-        f[0] = 0; fill(f); console.log(f[0]);
-        ",
-    );
-    assert_eq!(stdout, "300\n0\n");
-    assert!(
-        stderr.contains("compiled sum ") && stderr.contains("compiled fill "),
-        "{stderr}"
-    );
+fn a_kernel_gives_the_bits_of_the_interpreter_and_of_node_on_the_edge_values() {
+    let on = on_and_off("edge", &[("KVIK_KERNEL_MIN_OPS", "0")]);
+    for function in [
+        "toInt32", "and", "or", "xor", "shl", "sar", "shr", "imul", "min", "max", "min3", "max3", "mod", "div", "pow",
+        "round", "floor", "compare", "readF32", "readI32", "readF64", "write",
+    ] {
+        assert!(
+            logged(&on, "compiled", function),
+            "{function} never compiled:\n{}",
+            on.stderr
+        );
+    }
+}
+
+/// The kind of an argument is a guard: a string, a boolean, null, undefined, an object, and a typed array of another
+/// class go to the interpreter, which adds strings and calls `valueOf`.
+#[test]
+fn an_argument_of_another_kind_than_the_compiled_one_runs_in_the_interpreter() {
+    guarded("arguments", &["f", "g"]);
+}
+
+/// A captured number is read again at each entry, and it is a guard when it is not a number. A fraction where the
+/// kernel saw an integer, and a captured function, which a kernel inlines, are read again too.
+#[test]
+fn a_captured_variable_that_changed_is_read_again_and_one_that_left_the_subset_fails_the_guard() {
+    guarded("capture_number", &["f"]);
+    guarded("capture_function", &["useh"]);
+}
+
+/// A captured typed array that becomes another class (the stores of a Float32Array round, those of a Float64Array do
+/// not) or another kind of object fails the guard; the same class with another length does not.
+#[test]
+fn a_captured_typed_array_of_another_class_fails_the_guard() {
+    guarded("capture_array", &["sumta"]);
+}
+
+/// A kernel calls the C function that Math held when it compiled, so a replaced `Math.sin`, and a replaced `Math`,
+/// fail a guard.
+#[test]
+fn a_replaced_math_function_fails_the_guard() {
+    guarded("math", &["f", "g"]);
+}
+
+/// `.fill` of a kernel is the built-in method: a `fill` that the prototype, or the array, replaced fails a guard.
+#[test]
+fn a_replaced_fill_fails_the_guard() {
+    guarded("fill", &["f", "g"]);
+}
+
+/// Two parameters, or two captured variables, that hold the same array when the kernel compiles may hold two arrays
+/// later: each one has its own slot.
+#[test]
+fn two_variables_that_held_one_array_when_the_kernel_compiled_are_two_arrays_later() {
+    let on = on_and_off("aliases", &[]);
+    assert!(logged(&on, "compiled", "copy"), "{}", on.stderr);
+    assert!(logged(&on, "compiled", "copyCaptured"), "{}", on.stderr);
+    assert!(!logged(&on, "dropped", "copy"), "{}", on.stderr);
+}
+
+/// A kernel is dropped when its guards failed more than 256 times and more often than they held: 300 failures after
+/// 1000 hits keep it.
+#[test]
+fn a_kernel_whose_guards_mostly_hold_is_kept() {
+    let on = on_and_off("kept", &[]);
+    assert!(logged(&on, "compiled", "f"), "{}", on.stderr);
+    assert!(!logged(&on, "dropped", "f"), "{}", on.stderr);
+}
+
+/// A function that reads a property of an object is not in the subset: it stays in the interpreter and follows the
+/// object.
+#[test]
+fn a_function_outside_the_subset_is_not_compiled_and_runs_in_the_interpreter() {
+    let on = on_and_off("outside_subset", &[]);
+    assert!(logged(&on, "not compiled", "f"), "{}", on.stderr);
+}
+
+/// `KVIK_KERNELS=0` leaves each function in the interpreter, and by default a hot numeric function compiles.
+#[test]
+fn kernels_off_never_compile_and_kernels_on_compile_a_hot_function() {
+    let on = on_and_off("hot", &[]);
+    assert!(logged(&on, "compiled", "hot"), "{}", on.stderr);
+}
+
+/// A write to a local that a value on the stack still reads, a comparison that meets another value at a join, and two
+/// sources of one array: each kernel gives the values of the interpreter.
+#[test]
+fn a_kernel_keeps_the_values_that_the_stack_and_the_joins_hold() {
+    let on = on_and_off("values", &[]);
+    for function in ["postInc", "assignInside", "store", "or", "copy"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+}
+
+/// A local that holds a boolean, and a local read before any write (undefined, or a ReferenceError for `let`), stay in
+/// the interpreter.
+#[test]
+fn a_local_that_a_kernel_cannot_hold_stays_in_the_interpreter() {
+    let on = on_and_off("unassigned", &[]);
+    assert!(logged(&on, "not compiled", "flag"), "{}", on.stderr);
+    assert!(logged(&on, "not compiled", "last"), "{}", on.stderr);
+}
+
+/// A captured function that another closure replaced, even one that took the address of the old one, runs its own
+/// body: the guard compares the bytecode.
+#[test]
+fn a_replaced_captured_function_runs_its_own_body() {
+    let on = on_and_off("rebound", &[]);
+    assert!(logged(&on, "compiled", "sum"), "{}", on.stderr);
 }
