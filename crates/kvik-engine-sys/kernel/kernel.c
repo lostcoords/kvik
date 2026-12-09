@@ -7,9 +7,9 @@
    Math functions it calls. Anything else, and every function outside the subset, runs in the interpreter as before.
 
    The subset: numbers and booleans, Float32Array, Int32Array, and Float64Array elements read as `a[i] ?? constant`
-   and written as `a[i] = v` with `i` proven an integer, Math functions, `.fill(v)` of a typed array, loops, calls to
-   other functions of the subset (inlined), and captured variables that hold numbers, typed arrays, or functions,
-   read but not written. No objects, strings, closures, exceptions, or `this`.
+   and written as `a[i] = v`, Math functions, `.fill(v)` of a typed array, loops, calls to other functions of the
+   subset (inlined), and captured variables that hold numbers, typed arrays, or functions, read but not written. No
+   objects, strings, closures, exceptions, or `this`.
 
    KVIK_KERNELS=0 turns kernels off. KVIK_KERNEL_LOG=1 prints each decision to stderr. */
 
@@ -27,15 +27,14 @@ enum { KS_COUNTING = 0, KS_READY = 1, KS_NEVER = 2 };
 
 typedef enum { V_NUM, V_ARR, V_MATH, V_MATHFN, V_FILL, V_FUNC, V_CMP, V_UNDEF } vkind;
 
+/* A value on the stack of the translation. */
 typedef struct {
     vkind k;
-    uint16_t r;     /* V_NUM: register; V_ARR, V_FILL: array slot */
-    uint8_t isint;  /* V_NUM: an integer or +-Infinity for sure */
-    uint8_t isbool;
-    uint16_t ca, cb; /* V_CMP: a <cond> b */
-    uint8_t cond;
-    JSObject *obj;   /* V_MATHFN, V_FUNC */
-    int cap;         /* V_FUNC: the capture that holds it */
+    uint16_t r;     /* V_NUM: register; V_ARR, V_FILL: array slot; V_FUNC: the capture that holds it */
+    uint8_t isbool; /* V_NUM */
+    uint8_t cond;   /* V_CMP: ca <cond> cb */
+    uint16_t ca, cb;
+    JSObject *obj;  /* V_MATHFN, V_FUNC */
 } sv;
 
 /* A captured variable that each entry reads: from the var_refs of the called function (src < 0) or of a function
@@ -43,12 +42,9 @@ typedef struct {
 typedef struct {
     int src;
     uint16_t idx;
-    uint8_t kind; /* V_NUM, V_ARR, V_FUNC */
-    uint8_t isint;
-    uint16_t reg;  /* V_NUM */
-    uint16_t slot; /* V_ARR */
-    uint16_t cls;  /* V_ARR: the class of the typed array */
-    JSObject *func; /* V_FUNC: the function that was inlined */
+    uint8_t kind;          /* V_NUM, V_ARR, V_FUNC */
+    uint16_t r;            /* V_NUM: register; V_ARR: array slot */
+    JSFunctionBytecode *b; /* V_FUNC: the code that was inlined; the kernel holds it */
 } kcap;
 
 /* A property that a guard reads: object, shape, and slot, re-found when the shape changes. */
@@ -60,29 +56,23 @@ typedef struct {
     JSObject *expect;
 } kprop;
 
-typedef struct {
-    uint8_t nonint[KK_MAX_LOCALS];
-    uint8_t ret_nonint;
-    JSFunctionBytecode *b;
-} locinfo;
-
 typedef struct kkernel {
     kfn fn;
     void *code;
     double *regs;
     karr arrays[KK_MAX_ARRAYS];
+    JSObject *arrobj[KK_MAX_ARRAYS]; /* the arrays of this entry */
     uint16_t arr_cls[KK_MAX_ARRAYS];
+    uint32_t fills; /* the slots whose fill the code calls */
+    JSAtom fill;
     int nparams;
     uint8_t param_kind[KK_MAX_PARAMS];
-    uint16_t param_reg[KK_MAX_PARAMS];
-    uint16_t param_cls[KK_MAX_PARAMS];
+    uint16_t param_r[KK_MAX_PARAMS]; /* register or array slot */
     kcap caps[KK_MAX_CAPS];
     int ncaps;
     kprop props[KK_MAX_MATH];
     int nprops;
     int ret_undef;
-    JSValue held[KK_MAX_CAPS]; /* the bytecode of each inlined function, kept alive */
-    int nheld;
     uint32_t hits, misses;
 } kkernel;
 
@@ -99,13 +89,12 @@ typedef struct {
     uint8_t arr_type[KK_MAX_ARRAYS];
     uint16_t arr_cls[KK_MAX_ARRAYS];
     int narr;
+    uint32_t fills;
+    JSAtom fill;
     kcap caps[KK_MAX_CAPS];
     int ncaps;
     kprop props[KK_MAX_MATH];
     int nprops;
-    locinfo **info; /* one allocation each: frames keep pointers to them */
-    int ninfo;
-    int retry;
     char err[200];
 } T;
 
@@ -114,6 +103,13 @@ typedef struct {
     int pos;
 } patch;
 
+/* The state at a jump target: the stack, and the locals that hold a value on every path into it. */
+typedef struct {
+    int n;
+    sv st[KK_MAX_STACK];
+    uint8_t def[KK_MAX_LOCALS];
+} kstate;
+
 typedef struct {
     JSFunctionBytecode *b;
     JSVarRef **var_refs;
@@ -121,10 +117,11 @@ typedef struct {
     sv args[KK_MAX_PARAMS];
     int argc;
     uint16_t loc[KK_MAX_LOCALS];
-    locinfo *li;
+    uint8_t def[KK_MAX_LOCALS];  /* the local holds a value on this path */
+    uint8_t kind[KK_MAX_LOCALS]; /* 0: not written yet, 1: number, 2: boolean */
     int *posmap;
-    sv **snap;
-    int *snapn;
+    kstate **snap;
+    uint8_t *head; /* the target of a backward jump */
     patch *patches;
     int npatches;
     int depth;
@@ -132,7 +129,7 @@ typedef struct {
     uint16_t ret;
     int *rets;
     int nrets;
-    int void_ret, value_ret; /* an inlined function: returns undefined, returns a value */
+    int void_ret, value_ret; /* returns undefined, returns a value */
 } F;
 
 static int kk_enabled = -1;
@@ -162,14 +159,9 @@ static uint16_t kk_reg(T *t)
 
 static uint16_t kk_const(T *t, double v)
 {
-    uint64_t bits;
-    memcpy(&bits, &v, 8);
-    for (int r = 0; r < t->nregs; r++) {
-        uint64_t c;
-        memcpy(&c, &t->constv[r], 8);
-        if (t->livein[r] == 2 && c == bits)
+    for (int r = 0; r < t->nregs; r++)
+        if (t->livein[r] == 2 && !memcmp(&t->constv[r], &v, 8))
             return (uint16_t)r;
-    }
     uint16_t r = kk_reg(t);
     t->livein[r] = 2;
     t->constv[r] = v;
@@ -191,15 +183,22 @@ static kop kk_op(uint32_t kind, uint16_t d, uint16_t a, uint16_t b)
     return (kop){.kind = kind, .d = d, .a = a, .b = b};
 }
 
-static sv kk_num(uint16_t r, int isint)
+static sv kk_num(uint16_t r)
 {
-    return (sv){.k = V_NUM, .r = r, .isint = (uint8_t)isint};
+    return (sv){.k = V_NUM, .r = r};
 }
 
-/* An integer: a hint for the inference only; the JIT checks each index itself. */
-static int kk_integral(double v)
+/* A number: from an int or a float64 value. */
+static int kk_number(JSValueConst v, double *d)
 {
-    return isfinite(v) && v == trunc(v) && fabs(v) <= 2147483648.0;
+    int tag = JS_VALUE_GET_TAG(v);
+    if (tag == JS_TAG_INT)
+        *d = JS_VALUE_GET_INT(v);
+    else if (JS_TAG_IS_FLOAT64(tag))
+        *d = JS_VALUE_GET_FLOAT64(v);
+    else
+        return 0;
+    return 1;
 }
 
 static int kk_array_type(JSObject *p)
@@ -212,11 +211,15 @@ static int kk_array_type(JSObject *p)
     }
 }
 
+/* A typed array: v when it is one of the subset, else NULL. */
+static JSObject *kk_array(JSValueConst v)
+{
+    return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && kk_array_type(JS_VALUE_GET_OBJ(v)) >= 0 ? JS_VALUE_GET_OBJ(v) : NULL;
+}
+
+/* A new array slot. Two sources never share one: they may hold different arrays at a later entry. */
 static int kk_slot(T *t, JSObject *p)
 {
-    for (int i = 0; i < t->narr; i++)
-        if (t->arrobj[i] == p)
-            return i;
     if (t->narr == KK_MAX_ARRAYS)
         return -1;
     t->arrobj[t->narr] = p;
@@ -229,71 +232,67 @@ static int kk_slot(T *t, JSObject *p)
 /* A captured variable: read at each entry. Reading the same variable twice gives the same capture. */
 static int kk_capture(T *t, F *f, int idx, sv *out)
 {
-    for (int i = 0; i < t->ncaps; i++) {
-        kcap *c = &t->caps[i];
-        if (c->src == f->src && c->idx == idx) {
-            if (c->kind == V_NUM)
-                *out = kk_num(c->reg, c->isint);
-            else if (c->kind == V_ARR)
-                *out = (sv){.k = V_ARR, .r = c->slot};
-            else
-                *out = (sv){.k = V_FUNC, .obj = c->func, .cap = i};
-            return 0;
-        }
-    }
-    if (t->ncaps == KK_MAX_CAPS)
-        return kk_fail(t, "too many captured variables", 0);
     JSValue v = *f->var_refs[idx]->pvalue;
-    int tag = JS_VALUE_GET_TAG(v);
-    kcap c = {.src = f->src, .idx = (uint16_t)idx};
-    if (tag == JS_TAG_INT || JS_TAG_IS_FLOAT64(tag)) {
-        double d = tag == JS_TAG_INT ? JS_VALUE_GET_INT(v) : JS_VALUE_GET_FLOAT64(v);
-        c.kind = V_NUM;
-        c.isint = (uint8_t)kk_integral(d);
-        c.reg = kk_reg(t);
-        t->livein[c.reg] = 1;
-        t->caps[t->ncaps++] = c;
-        *out = kk_num(c.reg, c.isint);
-        return 0;
-    }
-    if (tag == JS_TAG_OBJECT) {
-        JSObject *p = JS_VALUE_GET_OBJ(v);
-        if (kk_array_type(p) >= 0) {
+    int i = 0;
+    while (i < t->ncaps && !(t->caps[i].src == f->src && t->caps[i].idx == idx))
+        i++;
+    if (i == t->ncaps) {
+        if (t->ncaps == KK_MAX_CAPS)
+            return kk_fail(t, "too many captured variables", 0);
+        kcap c = {.src = f->src, .idx = (uint16_t)idx};
+        JSObject *p = JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(v) : NULL;
+        double d;
+        if (kk_number(v, &d)) {
+            c.kind = V_NUM;
+            c.r = kk_reg(t);
+            t->livein[c.r] = 1;
+        } else if (kk_array(v)) {
             int s = kk_slot(t, p);
             if (s < 0)
                 return kk_fail(t, "too many arrays", 0);
             c.kind = V_ARR;
-            c.slot = (uint16_t)s;
-            c.cls = p->class_id;
-            t->caps[t->ncaps++] = c;
-            *out = (sv){.k = V_ARR, .r = (uint16_t)s};
-            return 0;
-        }
-        if (p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
+            c.r = (uint16_t)s;
+        } else if (p && p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
             c.kind = V_FUNC;
-            c.func = p;
-            t->caps[t->ncaps] = c;
-            *out = (sv){.k = V_FUNC, .obj = p, .cap = t->ncaps};
-            t->ncaps++;
-            return 0;
+            c.b = p->u.func.function_bytecode;
+        } else {
+            return kk_fail(t, "a captured variable outside the subset (tag %d)", JS_VALUE_GET_TAG(v));
         }
+        t->caps[t->ncaps++] = c;
     }
-    return kk_fail(t, "a captured variable outside the subset (tag %d)", tag);
+    kcap *c = &t->caps[i];
+    if (c->kind == V_NUM)
+        *out = kk_num(c->r);
+    else if (c->kind == V_ARR)
+        *out = (sv){.k = V_ARR, .r = c->r};
+    else
+        *out = (sv){.k = V_FUNC, .r = (uint16_t)i, .obj = JS_VALUE_GET_OBJ(v)};
+    return 0;
 }
 
-/* A guard on obj[atom] holding the object `expect`. */
+/* The own data property obj[atom], or NULL. A lazy (autoinit) property is created first: that runs no JS. */
+static JSShapeProperty *kk_own(T *t, JSObject *obj, JSAtom atom, JSProperty **pr)
+{
+    JSShapeProperty *prs = find_own_property(pr, obj, atom);
+    if (prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_AUTOINIT) {
+        JSValue v = JS_GetProperty(t->ctx, JS_MKPTR(JS_TAG_OBJECT, obj), atom);
+        if (JS_IsException(v)) {
+            JS_FreeValue(t->ctx, JS_GetException(t->ctx));
+            return NULL;
+        }
+        JS_FreeValue(t->ctx, v);
+        prs = find_own_property(pr, obj, atom);
+    }
+    return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ? prs : NULL;
+}
+
+/* A guard on obj[atom] holding the object that it holds now. */
 static int kk_prop(T *t, JSObject *obj, JSAtom atom, JSObject **out)
 {
-    JSShapeProperty *prs;
     JSProperty *pr;
-    JS_FreeValue(t->ctx, JS_GetProperty(t->ctx, JS_MKPTR(JS_TAG_OBJECT, obj), atom));
-    prs = find_own_property(&pr, obj, atom);
-    if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
-        return kk_fail(t, "a Math binding that is not a plain property", 0);
-    JSValue v = pr->u.value;
-    if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT)
-        return kk_fail(t, "a Math binding that is not an object", 0);
-    *out = JS_VALUE_GET_OBJ(v);
+    if (!kk_own(t, obj, atom, &pr) || JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_OBJECT)
+        return kk_fail(t, "a Math binding that is not a plain property holding an object", 0);
+    *out = JS_VALUE_GET_OBJ(pr->u.value);
     for (int i = 0; i < t->nprops; i++)
         if (t->props[i].obj == obj && t->props[i].atom == atom)
             return 0;
@@ -303,59 +302,109 @@ static int kk_prop(T *t, JSObject *obj, JSAtom atom, JSObject **out)
     return 0;
 }
 
-static locinfo *kk_info(T *t, JSFunctionBytecode *b)
+/* a.fill is the fill of typed arrays, and calling it does not throw. Runs no JS. */
+static int kk_fill_ok(JSObject *a, JSAtom fill)
 {
-    for (int i = 0; i < t->ninfo; i++)
-        if (t->info[i]->b == b)
-            return t->info[i];
-    t->info = realloc(t->info, (t->ninfo + 1) * sizeof(locinfo *));
-    locinfo *li = calloc(1, sizeof *li);
-    li->b = b;
-    t->info[t->ninfo++] = li;
-    return li;
-}
-
-static void kk_info_free(locinfo **info, int n)
-{
-    for (int i = 0; i < n; i++)
-        free(info[i]);
-    free(info);
-}
-
-static int kk_flow(T *t, F *f, int pos, sv *st, int n)
-{
-    if (!f->snap[pos]) {
-        /* Fresh registers: a local's own register must not become the slot that another path writes. */
-        f->snap[pos] = malloc((n ? n : 1) * sizeof(sv));
-        memcpy(f->snap[pos], st, n * sizeof(sv));
-        f->snapn[pos] = n;
-        for (int i = 0; i < n; i++)
-            if (st[i].k == V_NUM) {
-                uint16_t r = kk_reg(t);
-                kk_emit(t, kk_op(K_MOV, r, st[i].r, 0));
-                f->snap[pos][i].r = r;
-            }
+    if (typed_array_is_oob(a))
         return 0;
-    }
-    if (f->snapn[pos] != n)
-        return kk_fail(t, "stack depth differs at %d", pos);
-    for (int i = 0; i < n; i++) {
-        sv *want = &f->snap[pos][i];
-        if (want->k != st[i].k)
-            return kk_fail(t, "stack kind differs at %d", pos);
-        if (want->k == V_NUM && want->r != st[i].r)
-            kk_emit(t, kk_op(K_MOV, want->r, st[i].r, 0));
-        if (want->k == V_NUM && !st[i].isint)
-            want->isint = 0;
-        if ((want->k == V_ARR || want->k == V_FILL) && want->r != st[i].r)
-            return kk_fail(t, "two arrays meet at %d", pos);
+    for (JSObject *o = a; o; o = o->shape->proto) {
+        /* a proxy or another object with exotic lookups; fast arrays are exotic only for their elements */
+        if (o->is_exotic && !o->fast_array)
+            return 0;
+        JSProperty *pr;
+        JSShapeProperty *prs = find_own_property(&pr, o, fill);
+        if (!prs)
+            continue;
+        JSValue v = pr->u.value;
+        return (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT &&
+               JS_VALUE_GET_OBJ(v)->class_id == JS_CLASS_C_FUNCTION &&
+               JS_VALUE_GET_OBJ(v)->u.cfunc.c_function.generic == js_typed_array_fill;
     }
     return 0;
 }
 
-static void kk_jump(T *t, F *f, uint32_t kind, uint16_t a, uint16_t b, int pos)
+/* d = a <cond> b, as 0 or 1. */
+static void kk_bool(T *t, sv c, uint16_t d)
 {
-    kop o = kk_op(kind, 0, a, b);
+    uint16_t zero = kk_const(t, 0), one = kk_const(t, 1);
+    kk_emit(t, kk_op(K_MOV, d, zero, 0));
+    kop o = kk_op(K_JNOT, 0, c.ca, c.cb);
+    o.c = c.cond;
+    o.t = (uint32_t)t->nops + 2;
+    kk_emit(t, o);
+    kk_emit(t, kk_op(K_MOV, d, one, 0));
+}
+
+/* Before a write to register r: the stack values that read r get a copy, so they keep the old value. */
+static void kk_unalias(T *t, sv *st, int n, uint16_t r)
+{
+    int copy = -1;
+    for (int i = 0; i < n; i++) {
+        sv *v = &st[i];
+        int num = v->k == V_NUM && v->r == r, cmp = v->k == V_CMP && (v->ca == r || v->cb == r);
+        if (!num && !cmp)
+            continue;
+        if (copy < 0) {
+            copy = kk_reg(t);
+            kk_emit(t, kk_op(K_MOV, (uint16_t)copy, r, 0));
+        }
+        if (num)
+            v->r = (uint16_t)copy;
+        if (cmp && v->ca == r)
+            v->ca = (uint16_t)copy;
+        if (cmp && v->cb == r)
+            v->cb = (uint16_t)copy;
+    }
+}
+
+/* Control flows to pos with the stack st[0..n). The first path in fixes the registers of the stack there, and a later
+   one moves its values into them. A jump back to a loop head must keep every local that the head assumes. */
+static int kk_flow(T *t, F *f, int pos, sv *st, int n)
+{
+    kstate *s = f->snap[pos];
+    if (f->posmap[pos] >= 0) {
+        if (!s || n)
+            return kk_fail(t, "a backward jump with a stack, at %d", pos);
+        for (int i = 0; i < f->b->var_count; i++)
+            if (s->def[i] && !f->def[i])
+                return kk_fail(t, "a loop that leaves a local without a value, at %d", pos);
+        return 0;
+    }
+    int first = !s;
+    if (first) {
+        s = f->snap[pos] = malloc(sizeof *s);
+        s->n = n;
+        memcpy(s->def, f->def, sizeof s->def);
+    } else if (s->n != n) {
+        return kk_fail(t, "stack depth differs at %d", pos);
+    } else {
+        for (int i = 0; i < f->b->var_count; i++)
+            s->def[i] &= f->def[i];
+    }
+    for (int i = 0; i < n; i++) {
+        sv v = st[i], *want = &s->st[i];
+        if (v.k == V_NUM || v.k == V_CMP) {
+            /* A comparison that meets another value becomes a boolean in a register. */
+            int isbool = v.k == V_CMP || v.isbool;
+            if (first)
+                *want = (sv){.k = V_NUM, .r = kk_reg(t), .isbool = (uint8_t)isbool};
+            else if (want->k != V_NUM || want->isbool != isbool)
+                return kk_fail(t, "a boolean and a number meet at %d", pos);
+            if (v.k == V_CMP)
+                kk_bool(t, v, want->r);
+            else if (want->r != v.r)
+                kk_emit(t, kk_op(K_MOV, want->r, v.r, 0));
+        } else if (first) {
+            *want = v;
+        } else if (want->k != v.k || want->r != v.r || want->obj != v.obj) {
+            return kk_fail(t, "two different values meet at %d", pos);
+        }
+    }
+    return 0;
+}
+
+static void kk_jump(T *t, F *f, kop o, int pos)
+{
     if (f->posmap[pos] >= 0) {
         o.t = (uint32_t)f->posmap[pos];
         kk_emit(t, o);
@@ -370,36 +419,22 @@ static void kk_jump(T *t, F *f, uint32_t kind, uint16_t a, uint16_t b, int pos)
    path into the target writes them again. */
 static int kk_cond(T *t, F *f, int when_false, sv c, int pos, sv *st, int n)
 {
+    kop o;
+    if (c.k == V_CMP) {
+        o = kk_op(K_JNOT, 0, c.ca, c.cb);
+        o.c = c.cond;
+    } else if (c.k == V_NUM) {
+        o = kk_op(K_JFALSE, 0, c.r, 0);
+    } else {
+        return kk_fail(t, "a condition that is not a number, at %d", pos);
+    }
     if (kk_flow(t, f, pos, st, n))
         return -1;
-    if (c.k == V_CMP) {
-        if (when_false) {
-            kop o = kk_op(K_JNOT, 0, c.ca, c.cb);
-            o.c = c.cond;
-            if (f->posmap[pos] >= 0) {
-                o.t = (uint32_t)f->posmap[pos];
-                kk_emit(t, o);
-            } else {
-                int at = kk_emit(t, o);
-                f->patches = realloc(f->patches, (f->npatches + 1) * sizeof(patch));
-                f->patches[f->npatches++] = (patch){at, pos};
-            }
-        } else {
-            kop o = kk_op(K_JNOT, 0, c.ca, c.cb);
-            o.c = c.cond;
-            int skip = kk_emit(t, o);
-            kk_jump(t, f, K_JMP, 0, 0, pos);
-            t->ops[skip].t = (uint32_t)t->nops;
-        }
-        return 0;
-    }
-    if (c.k != V_NUM)
-        return kk_fail(t, "a condition that is not a number, at %d", pos);
     if (when_false) {
-        kk_jump(t, f, K_JFALSE, c.r, 0, pos);
+        kk_jump(t, f, o, pos);
     } else {
-        int skip = kk_emit(t, kk_op(K_JFALSE, 0, c.r, 0));
-        kk_jump(t, f, K_JMP, 0, 0, pos);
+        int skip = kk_emit(t, o);
+        kk_jump(t, f, kk_op(K_JMP, 0, 0, 0), pos);
         t->ops[skip].t = (uint32_t)t->nops;
     }
     return 0;
@@ -415,11 +450,10 @@ static void kk_fill_f32(const karr *a, double v)
 static void kk_fill_i32(const karr *a, double v)
 {
     int32_t x;
-    double d = v;
-    if (!isfinite(d))
+    if (!isfinite(v))
         x = 0;
     else {
-        double m = fmod(trunc(d), 4294967296.0);
+        double m = fmod(trunc(v), 4294967296.0);
         if (m < 0)
             m += 4294967296.0;
         x = (int32_t)(uint32_t)m;
@@ -444,68 +478,94 @@ static int kk_math(T *t, JSObject *fobj, sv *a, int n, sv *out)
             return kk_fail(t, "a Math argument that is not a number", 0);
     JSCFunctionType cf = fobj->u.cfunc.c_function;
     int proto = fobj->u.cfunc.cproto;
+    uint16_t d;
     if (cf.generic_magic == js_math_min_max) {
         int is_max = fobj->u.cfunc.magic;
-        if (n == 0) {
-            *out = kk_num(kk_const(t, is_max ? -INFINITY : INFINITY), 0);
-            return 0;
-        }
-        uint16_t r = a[0].r;
-        int isint = a[0].isint;
+        d = n ? a[0].r : kk_const(t, is_max ? -INFINITY : INFINITY);
         for (int i = 1; i < n; i++) {
-            uint16_t d = kk_reg(t);
-            kk_emit(t, kk_op(is_max ? K_MAX : K_MIN, d, r, a[i].r));
-            r = d;
-            isint = isint && a[i].isint;
+            uint16_t r = kk_reg(t);
+            kk_emit(t, kk_op(is_max ? K_MAX : K_MIN, r, d, a[i].r));
+            d = r;
         }
-        *out = kk_num(r, isint);
-        return 0;
-    }
-    if (cf.generic == js_math_imul && n == 2) {
-        uint16_t d = kk_reg(t);
+    } else if (cf.generic == js_math_imul && n == 2) {
+        d = kk_reg(t);
         kk_emit(t, kk_op(K_IMUL, d, a[0].r, a[1].r));
-        *out = kk_num(d, 1);
-        return 0;
-    }
-    if (cf.generic == js_math_hypot && n >= 2) {
-        uint16_t r = a[0].r;
+    } else if (cf.generic == js_math_hypot && n >= 2) {
+        d = a[0].r;
         for (int i = 1; i < n; i++) {
-            uint16_t d = kk_reg(t);
-            kop o = kk_op(K_CALL2, d, r, a[i].r);
+            uint16_t r = kk_reg(t);
+            kop o = kk_op(K_CALL2, r, d, a[i].r);
             o.fn = (void *)hypot;
             kk_emit(t, o);
-            r = d;
+            d = r;
         }
-        *out = kk_num(r, 0);
-        return 0;
-    }
-    if (proto == JS_CFUNC_f_f && n == 1) {
-        uint16_t d = kk_reg(t);
-        if (cf.f_f == js_math_fabs) {
-            kk_emit(t, kk_op(K_ABS, d, a[0].r, 0));
-        } else {
-            kop o = kk_op(K_CALL1, d, a[0].r, 0);
-            o.fn = (void *)cf.f_f;
-            kk_emit(t, o);
-        }
-        int isint = cf.f_f == js_math_floor || cf.f_f == js_math_round || cf.f_f == js_math_ceil ||
-                    cf.f_f == js_math_trunc || (cf.f_f == js_math_fabs && a[0].isint);
-        *out = kk_num(d, isint);
-        return 0;
-    }
-    if (proto == JS_CFUNC_f_f_f && n == 2) {
-        uint16_t d = kk_reg(t);
+    } else if (proto == JS_CFUNC_f_f && n == 1) {
+        d = kk_reg(t);
+        kop o = kk_op(cf.f_f == js_math_fabs ? K_ABS : K_CALL1, d, a[0].r, 0);
+        o.fn = (void *)cf.f_f;
+        kk_emit(t, o);
+    } else if (proto == JS_CFUNC_f_f_f && n == 2) {
+        d = kk_reg(t);
         kop o = kk_op(K_CALL2, d, a[0].r, a[1].r);
         o.fn = (void *)cf.f_f_f;
         kk_emit(t, o);
-        *out = kk_num(d, 0);
-        return 0;
+    } else {
+        return kk_fail(t, "a Math method with %d arguments outside the subset", n);
     }
-    return kk_fail(t, "a Math method with %d arguments outside the subset", n);
+    *out = kk_num(d);
+    return 0;
 }
 
-static int kk_translate(T *t, JSObject *fn, int src, sv *args, int argc, int depth, uint16_t *ret, int *ret_isint,
-                        int *ret_void);
+/* The target of the jump at pos, or -1 when it is not a jump. */
+static int kk_target(const uint8_t *code, int pos)
+{
+    const uint8_t *a = code + pos + 1;
+    switch (code[pos]) {
+    case OP_if_false: case OP_if_true: case OP_goto: return pos + 1 + (int32_t)get_u32(a);
+    case OP_goto16: return pos + 1 + (int16_t)get_u16(a);
+    case OP_if_false8: case OP_if_true8: case OP_goto8: return pos + 1 + (int8_t)a[0];
+    default: return -1;
+    }
+}
+
+/* The local of get_loc, put_loc, set_loc, and their short forms. */
+static int kk_loc(int op, const uint8_t *arg)
+{
+    if (op >= OP_get_loc0 && op <= OP_get_loc3)
+        return op - OP_get_loc0;
+    if (op >= OP_put_loc0 && op <= OP_put_loc3)
+        return op - OP_put_loc0;
+    if (op >= OP_set_loc0 && op <= OP_set_loc3)
+        return op - OP_set_loc0;
+    if (op == OP_get_loc8 || op == OP_put_loc8 || op == OP_set_loc8)
+        return arg[0];
+    return get_u16(arg);
+}
+
+/* The push of a number constant at p: 1 with *out set, or 0 when the opcode is not one. */
+static int kk_push_num(T *t, JSFunctionBytecode *b, const uint8_t *p, sv *out)
+{
+    const uint8_t *a = p + 1;
+    double v;
+    switch (*p) {
+    case OP_push_minus1: case OP_push_0: case OP_push_1: case OP_push_2: case OP_push_3:
+    case OP_push_4: case OP_push_5: case OP_push_6: case OP_push_7:
+        v = *p - OP_push_0;
+        break;
+    case OP_push_i8: v = (int8_t)a[0]; break;
+    case OP_push_i16: v = (int16_t)get_u16(a); break;
+    case OP_push_i32: v = (int32_t)get_u32(a); break;
+    case OP_push_const8: case OP_push_const:
+        if (!kk_number(b->cpool[*p == OP_push_const8 ? a[0] : get_u32(a)], &v))
+            return 0;
+        break;
+    default: return 0;
+    }
+    *out = kk_num(kk_const(t, v));
+    return 1;
+}
+
+static int kk_translate(T *t, JSObject *fn, int src, sv *args, int argc, int depth, uint16_t *ret, int *ret_void);
 
 static int kk_body(T *t, F *f)
 {
@@ -519,14 +579,14 @@ static int kk_body(T *t, F *f)
 #define POP() (sp > 0 ? st[--sp] : (sv){.k = V_UNDEF})
 
     for (int pos = 0; pos < len;) {
+        if (!dead && (f->snap[pos] || f->head[pos]) && kk_flow(t, f, pos, st, sp))
+            return -1;
         if (f->snap[pos]) {
-            if (!dead && kk_flow(t, f, pos, st, sp))
-                return -1;
-            sp = f->snapn[pos];
-            memcpy(st, f->snap[pos], sp * sizeof(sv));
+            sp = f->snap[pos]->n;
+            memcpy(st, f->snap[pos]->st, sp * sizeof(sv));
+            memcpy(f->def, f->snap[pos]->def, sizeof f->def);
             dead = 0;
         }
-        f->posmap[pos] = t->nops;
         int op = code[pos];
         int size = short_opcode_info(op).size;
         const uint8_t *arg = code + pos + 1;
@@ -534,65 +594,58 @@ static int kk_body(T *t, F *f)
             pos += size;
             continue;
         }
+        f->posmap[pos] = t->nops;
         int next = pos + size;
         switch (op) {
-        case OP_push_0: case OP_push_1: case OP_push_2: case OP_push_3:
+        case OP_push_minus1: case OP_push_0: case OP_push_1: case OP_push_2: case OP_push_3:
         case OP_push_4: case OP_push_5: case OP_push_6: case OP_push_7:
-            PUSH(kk_num(kk_const(t, op - OP_push_0), 1));
-            break;
-        case OP_push_minus1: PUSH(kk_num(kk_const(t, -1), 1)); break;
-        case OP_push_i8: PUSH(kk_num(kk_const(t, (int8_t)arg[0]), 1)); break;
-        case OP_push_i16: PUSH(kk_num(kk_const(t, (int16_t)get_u16(arg)), 1)); break;
-        case OP_push_i32: PUSH(kk_num(kk_const(t, (int32_t)get_u32(arg)), 1)); break;
-        case OP_push_const8: case OP_push_const: {
-            JSValue v = b->cpool[op == OP_push_const8 ? arg[0] : (int)get_u32(arg)];
-            int tag = JS_VALUE_GET_TAG(v);
-            if (tag == JS_TAG_INT)
-                PUSH(kk_num(kk_const(t, JS_VALUE_GET_INT(v)), 1));
-            else if (JS_TAG_IS_FLOAT64(tag))
-                PUSH(kk_num(kk_const(t, JS_VALUE_GET_FLOAT64(v)), kk_integral(JS_VALUE_GET_FLOAT64(v))));
-            else
+        case OP_push_i8: case OP_push_i16: case OP_push_i32: case OP_push_const8: case OP_push_const: {
+            sv v;
+            if (!kk_push_num(t, b, code + pos, &v))
                 return kk_fail(t, "a constant that is not a number, at %d", pos);
+            PUSH(v);
             break;
         }
         case OP_push_true: case OP_push_false: {
-            sv v = kk_num(kk_const(t, op == OP_push_true), 1);
+            sv v = kk_num(kk_const(t, op == OP_push_true));
             v.isbool = 1;
             PUSH(v);
             break;
         }
         case OP_undefined: PUSH(((sv){.k = V_UNDEF})); break;
 
-        case OP_set_loc_uninitialized: break;
+        case OP_set_loc_uninitialized: f->def[get_u16(arg)] = 0; break;
         case OP_get_loc: case OP_get_loc_check: case OP_get_loc8:
         case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3: {
-            int idx = op == OP_get_loc8 ? arg[0] : (op >= OP_get_loc0 && op <= OP_get_loc3) ? op - OP_get_loc0 : get_u16(arg);
-            PUSH(kk_num(f->loc[idx], !f->li->nonint[idx]));
+            int idx = kk_loc(op, arg);
+            /* undefined, or a ReferenceError before the initialization */
+            if (!f->def[idx])
+                return kk_fail(t, "a local read before its assignment, at %d", pos);
+            sv v = kk_num(f->loc[idx]);
+            v.isbool = f->kind[idx] == 2;
+            PUSH(v);
             break;
         }
         case OP_put_loc: case OP_put_loc_check: case OP_put_loc8: case OP_set_loc: case OP_set_loc8:
         case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
         case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3: {
-            int idx;
-            if (op == OP_put_loc8 || op == OP_set_loc8)
-                idx = arg[0];
-            else if (op >= OP_put_loc0 && op <= OP_put_loc3)
-                idx = op - OP_put_loc0;
-            else if (op >= OP_set_loc0 && op <= OP_set_loc3)
-                idx = op - OP_set_loc0;
-            else
-                idx = get_u16(arg);
+            int idx = kk_loc(op, arg);
             sv v = POP();
             if (v.k != V_NUM)
                 return kk_fail(t, "a local that is not a number, at %d", pos);
-            if (!v.isint && !f->li->nonint[idx]) {
-                f->li->nonint[idx] = 1;
-                t->retry = 1;
-            }
+            if (op == OP_put_loc_check && !f->def[idx])
+                return kk_fail(t, "a write before the initialization, at %d", pos);
+            int kind = v.isbool ? 2 : 1;
+            if (f->kind[idx] && f->kind[idx] != kind)
+                return kk_fail(t, "a local that holds booleans and numbers, at %d", pos);
+            f->kind[idx] = (uint8_t)kind;
+            f->def[idx] = 1;
+            kk_unalias(t, st, sp, f->loc[idx]);
             if (v.r != f->loc[idx])
                 kk_emit(t, kk_op(K_MOV, f->loc[idx], v.r, 0));
+            v.r = f->loc[idx];
             if (op == OP_set_loc || op == OP_set_loc8 || (op >= OP_set_loc0 && op <= OP_set_loc3))
-                PUSH(kk_num(f->loc[idx], !f->li->nonint[idx]));
+                PUSH(v);
             break;
         }
         case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3: {
@@ -606,8 +659,6 @@ static int kk_body(T *t, F *f)
         case OP_get_var_ref: case OP_get_var_ref_check:
         case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3: {
             int idx = (op >= OP_get_var_ref0 && op <= OP_get_var_ref3) ? op - OP_get_var_ref0 : get_u16(arg);
-            if (JS_VALUE_GET_TAG(*f->var_refs[idx]->pvalue) == JS_TAG_UNINITIALIZED)
-                return kk_fail(t, "a captured variable before its initialization", 0);
             sv s;
             if (kk_capture(t, f, idx, &s))
                 return -1;
@@ -622,7 +673,7 @@ static int kk_body(T *t, F *f)
                 PUSH(((sv){.k = V_MATH}));
             } else if (!strcmp(name, "Infinity") || !strcmp(name, "NaN")) {
                 /* read-only properties of the global object */
-                PUSH(kk_num(kk_const(t, name[0] == 'N' ? NAN : INFINITY), 0));
+                PUSH(kk_num(kk_const(t, name[0] == 'N' ? NAN : INFINITY)));
             } else {
                 return kk_fail(t, "a global other than Math, Infinity, and NaN, at %d", pos);
             }
@@ -630,51 +681,40 @@ static int kk_body(T *t, F *f)
         }
         case OP_get_field: case OP_get_field2: {
             JSAtom atom = get_u32(arg);
-            sv o = sp > 0 ? st[sp - 1] : (sv){.k = V_UNDEF};
+            sv o = POP(), s;
             if (o.k == V_MATH) {
-                JSObject *global = JS_VALUE_GET_OBJ(t->ctx->global_obj);
-                JSObject *math, *fobj;
-                if (kk_prop(t, global, JS_ATOM_Math, &math))
-                    return -1;
-                JSShapeProperty *prs;
+                JSObject *math;
                 JSProperty *pr;
-                /* A read creates a lazy (autoinit) property first. */
-                JS_FreeValue(t->ctx, JS_GetProperty(t->ctx, JS_MKPTR(JS_TAG_OBJECT, math), atom));
-                prs = find_own_property(&pr, math, atom);
-                if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL) {
-                    char name[64];
-                    JS_AtomGetStr(t->ctx, name, sizeof name, atom);
-                    snprintf(t->err, sizeof t->err, "Math.%s is outside the subset (flags %d)", name, prs ? prs->flags : -1);
+                JSShapeProperty *prs;
+                if (kk_prop(t, JS_VALUE_GET_OBJ(t->ctx->global_obj), JS_ATOM_Math, &math))
                     return -1;
-                }
-                JSValue v = pr->u.value;
-                sv s;
-                if (JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT) {
+                if (!(prs = kk_own(t, math, atom, &pr)))
+                    return kk_fail(t, "a Math property outside the subset, at %d", pos);
+                double d;
+                if (JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_OBJECT) {
+                    JSObject *fobj;
                     if (kk_prop(t, math, atom, &fobj))
                         return -1;
                     s = (sv){.k = V_MATHFN, .obj = fobj};
-                } else if (JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(v)) && !(prs->flags & (JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE))) {
+                } else if (kk_number(pr->u.value, &d) && !(prs->flags & (JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE))) {
                     /* Math.PI and the other constants cannot change */
-                    double d = JS_VALUE_GET_FLOAT64(v);
-                    s = kk_num(kk_const(t, d), kk_integral(d));
+                    s = kk_num(kk_const(t, d));
                 } else {
-                    return kk_fail(t, "a Math property outside the subset", 0);
+                    return kk_fail(t, "a Math property outside the subset, at %d", pos);
                 }
-                if (op == OP_get_field)
-                    sp--;
-                PUSH(s);
             } else if (o.k == V_ARR && op == OP_get_field2) {
-                JSValue arr = JS_MKPTR(JS_TAG_OBJECT, t->arrobj[o.r]);
-                JSValue v = JS_GetProperty(t->ctx, arr, atom);
-                int ok = JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(v)->class_id == JS_CLASS_C_FUNCTION &&
-                         JS_VALUE_GET_OBJ(v)->u.cfunc.c_function.generic == js_typed_array_fill;
-                JS_FreeValue(t->ctx, v);
-                if (!ok)
+                /* a.fill: kk_fill_ok checks the lookup at each entry */
+                if (!kk_fill_ok(t->arrobj[o.r], atom))
                     return kk_fail(t, "an array method other than fill, at %d", pos);
-                PUSH(((sv){.k = V_FILL, .r = o.r}));
+                t->fill = atom;
+                t->fills |= 1u << o.r;
+                s = (sv){.k = V_FILL, .r = o.r};
             } else {
                 return kk_fail(t, "a property read outside the subset, at %d", pos);
             }
+            if (op == OP_get_field2)
+                PUSH(o);
+            PUSH(s);
             break;
         }
 
@@ -687,24 +727,23 @@ static int kk_body(T *t, F *f)
             if (x.k != V_NUM || y.k != V_NUM)
                 return kk_fail(t, "arithmetic on a value that is not a number, at %d", pos);
             uint16_t d = kk_reg(t);
-            int isint = 0;
             kop o;
             switch (op) {
-            case OP_add: o = kk_op(K_ADD, d, x.r, y.r); isint = x.isint && y.isint; break;
-            case OP_sub: o = kk_op(K_SUB, d, x.r, y.r); isint = x.isint && y.isint; break;
-            case OP_mul: o = kk_op(K_MUL, d, x.r, y.r); isint = x.isint && y.isint; break;
+            case OP_add: o = kk_op(K_ADD, d, x.r, y.r); break;
+            case OP_sub: o = kk_op(K_SUB, d, x.r, y.r); break;
+            case OP_mul: o = kk_op(K_MUL, d, x.r, y.r); break;
             case OP_div: o = kk_op(K_DIV, d, x.r, y.r); break;
             case OP_pow: o = kk_op(K_CALL2, d, x.r, y.r); o.fn = (void *)js_math_pow; break;
             case OP_mod: o = kk_op(K_CALL2, d, x.r, y.r); o.fn = (void *)fmod; break;
-            case OP_xor: o = kk_op(K_XOR, d, x.r, y.r); isint = 1; break;
-            case OP_sar: o = kk_op(K_SAR, d, x.r, y.r); isint = 1; break;
+            case OP_xor: o = kk_op(K_XOR, d, x.r, y.r); break;
+            case OP_sar: o = kk_op(K_SAR, d, x.r, y.r); break;
             case OP_shr: o = kk_op(K_SHR, d, x.r, y.r); break;
-            case OP_and: o = kk_op(K_AND, d, x.r, y.r); isint = 1; break;
-            case OP_or: o = kk_op(K_OR, d, x.r, y.r); isint = 1; break;
-            default: o = kk_op(K_SHL, d, x.r, y.r); isint = 1; break;
+            case OP_and: o = kk_op(K_AND, d, x.r, y.r); break;
+            case OP_or: o = kk_op(K_OR, d, x.r, y.r); break;
+            default: o = kk_op(K_SHL, d, x.r, y.r); break;
             }
             kk_emit(t, o);
-            PUSH(kk_num(d, isint));
+            PUSH(kk_num(d));
             break;
         }
         case OP_neg: {
@@ -713,18 +752,19 @@ static int kk_body(T *t, F *f)
                 return kk_fail(t, "neg of a value that is not a number", 0);
             uint16_t d = kk_reg(t);
             kk_emit(t, kk_op(K_NEG, d, x.r, 0));
-            PUSH(kk_num(d, x.isint));
+            PUSH(kk_num(d));
             break;
         }
         case OP_post_inc: case OP_inc: {
             sv x = POP();
+            /* x++ gives ToNumber(x): a boolean stays in the interpreter */
             if (x.k != V_NUM || x.isbool)
                 return kk_fail(t, "++ of a value that is not a number", 0);
             uint16_t d = kk_reg(t);
             kk_emit(t, kk_op(K_ADD, d, x.r, kk_const(t, 1)));
             if (op == OP_post_inc)
                 PUSH(x);
-            PUSH(kk_num(d, x.isint));
+            PUSH(kk_num(d));
             break;
         }
         case OP_lt: case OP_lte: case OP_gt: case OP_gte:
@@ -742,22 +782,16 @@ static int kk_body(T *t, F *f)
         }
 
         case OP_if_false: case OP_if_false8: case OP_if_true: case OP_if_true8: {
-            int target = (op == OP_if_false || op == OP_if_true) ? pos + 1 + (int32_t)get_u32(arg) : pos + 1 + (int8_t)arg[0];
             sv c = POP();
-            if (kk_cond(t, f, op == OP_if_false || op == OP_if_false8, c, target, st, sp))
+            if (kk_cond(t, f, op == OP_if_false || op == OP_if_false8, c, kk_target(code, pos), st, sp))
                 return -1;
             break;
         }
         case OP_goto: case OP_goto8: case OP_goto16: {
-            int target = op == OP_goto ? pos + 1 + (int32_t)get_u32(arg)
-                       : op == OP_goto16 ? pos + 1 + (int16_t)get_u16(arg) : pos + 1 + (int8_t)arg[0];
-            if (target <= pos) {
-                if (sp != 0 || f->posmap[target] < 0)
-                    return kk_fail(t, "a backward jump with a stack, at %d", pos);
-            } else if (kk_flow(t, f, target, st, sp)) {
+            int target = kk_target(code, pos);
+            if (kk_flow(t, f, target, st, sp))
                 return -1;
-            }
-            kk_jump(t, f, K_JMP, 0, 0, target);
+            kk_jump(t, f, kk_op(K_JMP, 0, 0, 0), target);
             dead = 1;
             break;
         }
@@ -767,52 +801,21 @@ static int kk_body(T *t, F *f)
             if (a.k != V_ARR || i.k != V_NUM)
                 return kk_fail(t, "an element read outside the subset, at %d", pos);
             /* Only `a[i] ?? <constant>`: dup, is_undefined_or_null, if_false L, drop, push, L: */
-            int p = next;
-            if (code[p] != OP_dup || code[p + 1] != OP_is_undefined_or_null)
-                return kk_fail(t, "an element read without ??, at %d", pos);
-            p += 2;
-            int l;
-            if (code[p] == OP_if_false8) {
-                l = p + 1 + (int8_t)code[p + 1];
-                p += 2;
-            } else if (code[p] == OP_if_false) {
-                l = p + 1 + (int32_t)get_u32(code + p + 1);
-                p += 5;
-            } else {
-                return kk_fail(t, "an element read without ??, at %d", pos);
-            }
-            if (code[p] != OP_drop)
-                return kk_fail(t, "an element read without ??, at %d", pos);
-            p += 1;
+            int p = next, l = -1;
             sv dflt;
-            int pop = code[p];
-            if (pop >= OP_push_0 && pop <= OP_push_7) {
-                dflt = kk_num(kk_const(t, pop - OP_push_0), 1);
-            } else if (pop == OP_push_minus1) {
-                dflt = kk_num(kk_const(t, -1), 1);
-            } else if (pop == OP_push_i8) {
-                dflt = kk_num(kk_const(t, (int8_t)code[p + 1]), 1);
-            } else if (pop == OP_push_const8) {
-                JSValue v = b->cpool[code[p + 1]];
-                if (JS_VALUE_GET_TAG(v) == JS_TAG_INT)
-                    dflt = kk_num(kk_const(t, JS_VALUE_GET_INT(v)), 1);
-                else if (JS_TAG_IS_FLOAT64(JS_VALUE_GET_TAG(v)))
-                    dflt = kk_num(kk_const(t, JS_VALUE_GET_FLOAT64(v)), kk_integral(JS_VALUE_GET_FLOAT64(v)));
-                else
-                    return kk_fail(t, "a ?? default outside the subset, at %d", pos);
-            } else {
-                return kk_fail(t, "a ?? default outside the subset, at %d", pos);
+            if (code[p] == OP_dup && code[p + 1] == OP_is_undefined_or_null &&
+                (code[p + 2] == OP_if_false || code[p + 2] == OP_if_false8)) {
+                l = kk_target(code, p + 2);
+                p += 2 + short_opcode_info(code[p + 2]).size;
             }
-            p += short_opcode_info(pop).size;
-            if (p != l)
-                return kk_fail(t, "a ?? default outside the subset, at %d", pos);
+            if (l < 0 || code[p] != OP_drop || !kk_push_num(t, b, code + p + 1, &dflt) ||
+                p + 1 + short_opcode_info(code[p + 1]).size != l)
+                return kk_fail(t, "an element read without a constant ?? default, at %d", pos);
             uint16_t d = kk_reg(t);
             kop o = kk_op(K_LOADI, d, i.r, dflt.r);
             o.c = a.r;
             kk_emit(t, o);
-            PUSH(kk_num(d, t->arr_type[a.r] == KA_I32 && dflt.isint));
-            for (int q = next; q < l; q++)
-                f->posmap[q] = t->nops;
+            PUSH(kk_num(d));
             next = l;
             break;
         }
@@ -860,15 +863,12 @@ static int kk_body(T *t, F *f)
             if (fnv.k != V_FUNC)
                 return kk_fail(t, "a call of a value that is not a captured JS function, at %d", pos);
             uint16_t r;
-            int risint, rvoid;
-            if (kk_translate(t, fnv.obj, fnv.cap, &st[sp - n], n, f->depth + 1, &r, &risint, &rvoid))
+            int rvoid;
+            if (kk_translate(t, fnv.obj, fnv.r, &st[sp - n], n, f->depth + 1, &r, &rvoid))
                 return -1;
             sp -= n + 1;
             /* a call that returns undefined: only a statement may use it */
-            if (rvoid)
-                PUSH(((sv){.k = V_UNDEF}));
-            else
-                PUSH(kk_num(r, risint));
+            PUSH(rvoid ? (sv){.k = V_UNDEF} : kk_num(r));
             if (op == OP_tail_call)
                 goto do_return;
             break;
@@ -878,12 +878,8 @@ static int kk_body(T *t, F *f)
             sv v = POP();
             if (v.k != V_NUM || v.isbool)
                 return kk_fail(t, "a return of a value that is not a number", 0);
+            f->value_ret = 1;
             if (f->inl) {
-                f->value_ret = 1;
-                if (!v.isint && !f->li->ret_nonint) {
-                    f->li->ret_nonint = 1;
-                    t->retry = 1;
-                }
                 kk_emit(t, kk_op(K_MOV, f->ret, v.r, 0));
                 int j = kk_emit(t, kk_op(K_JMP, 0, 0, 0));
                 f->rets = realloc(f->rets, (f->nrets + 1) * sizeof(int));
@@ -895,8 +891,8 @@ static int kk_body(T *t, F *f)
             break;
         }
         case OP_return_undef:
+            f->void_ret = 1;
             if (f->inl) {
-                f->void_ret = 1;
                 int j = kk_emit(t, kk_op(K_JMP, 0, 0, 0));
                 f->rets = realloc(f->rets, (f->nrets + 1) * sizeof(int));
                 f->rets[f->nrets++] = j;
@@ -917,8 +913,8 @@ static int kk_body(T *t, F *f)
     return 0;
 }
 
-static int kk_translate(T *t, JSObject *fn, int src, sv *args, int argc, int depth, uint16_t *ret, int *ret_isint,
-                        int *ret_void)
+/* Translate fn into t. An inlined function (ret set) leaves its result in *ret; *ret_void says it returns undefined. */
+static int kk_translate(T *t, JSObject *fn, int src, sv *args, int argc, int depth, uint16_t *ret, int *ret_void)
 {
     if (depth > KK_MAX_DEPTH)
         return kk_fail(t, "inlining deeper than %d", KK_MAX_DEPTH);
@@ -929,6 +925,7 @@ static int kk_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
         return kk_fail(t, "too many locals", 0);
     if (b->arg_count > argc)
         return kk_fail(t, "a call with fewer arguments than parameters", 0);
+    int len = b->byte_code_len;
     F f;
     memset(&f, 0, sizeof f);
     f.b = b;
@@ -936,16 +933,19 @@ static int kk_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
     f.src = src;
     f.argc = argc;
     f.depth = depth;
-    f.li = kk_info(t, b);
-    for (int i = 0; i < argc; i++)
-        f.args[i] = args[i];
+    memcpy(f.args, args, argc * sizeof(sv));
     for (int i = 0; i < b->var_count; i++)
         f.loc[i] = kk_reg(t);
-    f.posmap = malloc((b->byte_code_len + 1) * sizeof(int));
-    for (int i = 0; i <= b->byte_code_len; i++)
+    f.posmap = malloc((len + 1) * sizeof(int));
+    for (int i = 0; i <= len; i++)
         f.posmap[i] = -1;
-    f.snap = calloc(b->byte_code_len + 1, sizeof(sv *));
-    f.snapn = calloc(b->byte_code_len + 1, sizeof(int));
+    f.snap = calloc(len + 1, sizeof(kstate *));
+    f.head = calloc(len + 1, 1);
+    for (int pos = 0; pos < len; pos += short_opcode_info(b->byte_code_buf[pos]).size) {
+        int target = kk_target(b->byte_code_buf, pos);
+        if (target >= 0 && target <= pos)
+            f.head[target] = 1;
+    }
     if (ret) {
         f.inl = 1;
         f.ret = kk_reg(t);
@@ -960,29 +960,20 @@ static int kk_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
         }
         for (int i = 0; i < f.nrets; i++)
             t->ops[f.rets[i]].t = (uint32_t)t->nops;
-        if (ret) {
-            if (f.void_ret && f.value_ret)
-                r = kk_fail(t, "an inlined function that returns both undefined and a value", 0);
+        if (f.void_ret && f.value_ret)
+            r = kk_fail(t, "a function that returns both undefined and a value", 0);
+        if (ret)
             *ret = f.ret;
-            *ret_isint = !f.li->ret_nonint;
-            *ret_void = f.void_ret;
-        }
+        *ret_void = f.void_ret;
     }
-    for (int i = 0; i <= b->byte_code_len; i++)
+    for (int i = 0; i <= len; i++)
         free(f.snap[i]);
     free(f.snap);
-    free(f.snapn);
+    free(f.head);
     free(f.posmap);
     free(f.patches);
     free(f.rets);
     return r;
-}
-
-static void kk_t_free(T *t)
-{
-    free(t->ops);
-    free(t->livein);
-    free(t->constv);
 }
 
 /* The name and place of a function, for the log. */
@@ -997,123 +988,88 @@ static void kk_where(JSContext *ctx, JSFunctionBytecode *b, char *out, size_t n)
     snprintf(out, n, "%s (%s:%d)", name[0] ? name : "<anonymous>", file, b->line_num);
 }
 
-/* Compile `p` for the arguments of this call. */
+/* Compile `p` for the arguments of this call. On failure, *err says why. */
 static kkernel *kk_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *argv, char *err, size_t errn)
 {
     JSFunctionBytecode *b = p->u.func.function_bytecode;
+    int nparams = b->arg_count, ret_void;
+    sv args[KK_MAX_PARAMS];
+    kkernel *k = NULL;
     T t;
     memset(&t, 0, sizeof t);
-    locinfo **info = NULL;
-    int ninfo = 0;
-    int nparams = b->arg_count;
+    t.ctx = ctx;
     if (nparams > KK_MAX_PARAMS || argc < nparams) {
-        snprintf(err, errn, "%s", argc < nparams ? "a call with fewer arguments than parameters" : "too many parameters");
-        return NULL;
+        kk_fail(&t, argc < nparams ? "a call with fewer arguments than parameters" : "too many parameters", 0);
+        goto out;
     }
-    for (int attempt = 1; attempt <= 8; attempt++) {
-        kk_t_free(&t);
-        memset(&t, 0, sizeof t);
-        t.ctx = ctx;
-        t.info = info;
-        t.ninfo = ninfo;
-        sv args[KK_MAX_PARAMS];
-        uint8_t kind[KK_MAX_PARAMS];
-        uint16_t cls[KK_MAX_PARAMS];
-        for (int i = 0; i < nparams; i++) {
-            int tag = JS_VALUE_GET_TAG(argv[i]);
-            if (tag == JS_TAG_INT || JS_TAG_IS_FLOAT64(tag)) {
-                uint16_t r = kk_reg(&t);
-                t.livein[r] = 1;
-                args[i] = kk_num(r, 0);
-                kind[i] = V_NUM;
-            } else if (tag == JS_TAG_OBJECT && kk_array_type(JS_VALUE_GET_OBJ(argv[i])) >= 0) {
-                int s = kk_slot(&t, JS_VALUE_GET_OBJ(argv[i]));
-                args[i] = (sv){.k = V_ARR, .r = (uint16_t)s};
-                kind[i] = V_ARR;
-                cls[i] = JS_VALUE_GET_OBJ(argv[i])->class_id;
-            } else {
-                snprintf(err, errn, "argument %d is not a number or a typed array", i);
-                kk_t_free(&t);
-                kk_info_free(t.info, t.ninfo);
-                return NULL;
-            }
+    for (int i = 0; i < nparams; i++) {
+        double d;
+        JSObject *a = kk_array(argv[i]);
+        if (kk_number(argv[i], &d)) {
+            args[i] = kk_num(kk_reg(&t));
+            t.livein[args[i].r] = 1;
+        } else if (a) {
+            args[i] = (sv){.k = V_ARR, .r = (uint16_t)kk_slot(&t, a)}; /* nparams < KK_MAX_ARRAYS */
+        } else {
+            kk_fail(&t, "argument %d is not a number or a typed array", i);
+            goto out;
         }
-        int r = kk_translate(&t, p, -1, args, nparams, 0, NULL, NULL, NULL);
-        info = t.info;
-        ninfo = t.ninfo;
-        if (r) {
-            snprintf(err, errn, "%s", t.err);
-            kk_t_free(&t);
-            kk_info_free(info, ninfo);
-            return NULL;
-        }
-        if (t.retry && attempt < 8)
-            continue;
-        int loop = 0;
-        for (int i = 0; i < t.nops; i++) {
-            uint32_t kd = t.ops[i].kind;
-            if ((kd == K_JMP || kd == K_JNOT || kd == K_JNOTLT || kd == K_JFALSE || kd == K_INCLT) && t.ops[i].t <= (uint32_t)i)
-                loop = 1;
-        }
-        if (!loop && t.nops < kk_min_ops) {
-            snprintf(err, errn, "%d ops and no loop: too small to pay for the entry of a kernel", t.nops);
-            kk_t_free(&t);
-            kk_info_free(info, ninfo);
-            return NULL;
-        }
-        /* Number parameters are registers 0.. in order: kk_reg gave them first. */
-        uint8_t *livein = calloc(t.nregs ? t.nregs : 1, 1);
-        for (int i = 0; i < t.nregs; i++)
-            livein[i] = t.livein[i] != 0;
-        void *code = NULL;
-        kfn fn = kjit_compile(t.ops, t.nops, t.nregs, livein, t.arr_type, &code);
-        free(livein);
-        if (!fn) {
-            snprintf(err, errn, "%s", "the JIT could not allocate executable memory");
-            kk_t_free(&t);
-            kk_info_free(info, ninfo);
-            return NULL;
-        }
-        kkernel *k = calloc(1, sizeof *k);
-        k->fn = fn;
-        k->code = code;
-        k->regs = calloc(t.nregs + 1, sizeof(double));
-        for (int i = 0; i < t.nregs; i++)
-            if (t.livein[i] == 2)
-                k->regs[i] = t.constv[i];
-        memcpy(k->arrays, t.arrs, sizeof t.arrs);
-        memcpy(k->arr_cls, t.arr_cls, sizeof t.arr_cls);
-        k->nparams = nparams;
-        for (int i = 0, nr = 0; i < nparams; i++) {
-            k->param_kind[i] = kind[i];
-            if (kind[i] == V_NUM)
-                k->param_reg[i] = (uint16_t)nr++;
-            else {
-                k->param_reg[i] = args[i].r; /* the slot */
-                k->param_cls[i] = cls[i];
-            }
-        }
-        memcpy(k->caps, t.caps, t.ncaps * sizeof(kcap));
-        k->ncaps = t.ncaps;
-        memcpy(k->props, t.props, t.nprops * sizeof(kprop));
-        k->nprops = t.nprops;
-        for (int i = 0; i < t.ncaps; i++)
-            if (t.caps[i].kind == V_FUNC)
-                k->held[k->nheld++] = JS_DupValue(ctx, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, t.caps[i].func->u.func.function_bytecode));
-        if (kk_log) {
-            char where[256];
-            kk_where(ctx, b, where, sizeof where);
-            fprintf(stderr, "kvik kernel: compiled %s: %d ops, %d registers, %d captures, %d attempts\n", where, t.nops,
-                    t.nregs, t.ncaps, attempt);
-        }
-        kk_t_free(&t);
-        kk_info_free(info, ninfo);
-        return k;
     }
-    snprintf(err, errn, "%s", "the integer inference did not settle");
-    kk_t_free(&t);
-    kk_info_free(info, ninfo);
-    return NULL;
+    if (kk_translate(&t, p, -1, args, nparams, 0, NULL, &ret_void))
+        goto out;
+    int loop = 0;
+    for (int i = 0; i < t.nops; i++) {
+        uint32_t kd = t.ops[i].kind;
+        if ((kd == K_JMP || kd == K_JNOT || kd == K_JFALSE) && t.ops[i].t <= (uint32_t)i)
+            loop = 1;
+    }
+    if (!loop && t.nops < kk_min_ops) {
+        kk_fail(&t, "%d ops and no loop: too small to pay for the entry of a kernel", t.nops);
+        goto out;
+    }
+    void *code = NULL;
+    kfn fn = kjit_compile(t.ops, t.nops, t.nregs, t.livein, t.arr_type, &code);
+    if (!fn) {
+        kk_fail(&t, "the JIT could not allocate executable memory", 0);
+        goto out;
+    }
+    k = calloc(1, sizeof *k);
+    k->fn = fn;
+    k->code = code;
+    k->regs = calloc(t.nregs + 1, sizeof(double));
+    for (int i = 0; i < t.nregs; i++)
+        if (t.livein[i] == 2)
+            k->regs[i] = t.constv[i];
+    memcpy(k->arrays, t.arrs, sizeof t.arrs);
+    memcpy(k->arr_cls, t.arr_cls, sizeof t.arr_cls);
+    k->fills = t.fills;
+    k->fill = t.fills ? JS_DupAtom(ctx, t.fill) : JS_ATOM_NULL;
+    k->nparams = nparams;
+    for (int i = 0; i < nparams; i++) {
+        k->param_kind[i] = (uint8_t)args[i].k;
+        k->param_r[i] = args[i].r;
+    }
+    memcpy(k->caps, t.caps, t.ncaps * sizeof(kcap));
+    k->ncaps = t.ncaps;
+    for (int i = 0; i < t.ncaps; i++)
+        if (t.caps[i].kind == V_FUNC)
+            JS_DupValue(ctx, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, t.caps[i].b));
+    memcpy(k->props, t.props, t.nprops * sizeof(kprop));
+    k->nprops = t.nprops;
+    k->ret_undef = ret_void;
+    if (kk_log) {
+        char where[256];
+        kk_where(ctx, b, where, sizeof where);
+        fprintf(stderr, "kvik kernel: compiled %s: %d ops, %d registers, %d captures\n", where, t.nops, t.nregs,
+                t.ncaps);
+    }
+out:
+    if (!k)
+        snprintf(err, errn, "%s", t.err);
+    free(t.ops);
+    free(t.livein);
+    free(t.constv);
+    return k;
 }
 
 /* A property guard: the slot still holds the object, re-found when the shape changed. */
@@ -1131,28 +1087,27 @@ static int kk_prop_ok(kprop *g)
     return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(v) == g->expect;
 }
 
+/* Array slot s takes v when v is a typed array of the class that the code was compiled for. */
+static int kk_take_array(kkernel *k, int s, JSValueConst v)
+{
+    if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(v)->class_id != k->arr_cls[s])
+        return 0;
+    JSObject *a = JS_VALUE_GET_OBJ(v);
+    k->arrays[s] = (karr){a->u.array.u.float_ptr, a->u.array.count};
+    k->arrobj[s] = a;
+    return 1;
+}
+
 /* Run the kernel of `b` when the guards hold. Returns 1 with `*ret` set when it ran. */
-static int kk_enter(JSContext *ctx, kkernel *k, JSObject *p, int argc, JSValueConst *argv, JSValue *ret)
+static int kk_enter(kkernel *k, JSObject *p, int argc, JSValueConst *argv, JSValue *ret)
 {
     if (argc < k->nparams)
         return 0;
     double *regs = k->regs;
     for (int i = 0; i < k->nparams; i++) {
-        JSValueConst v = argv[i];
-        int tag = JS_VALUE_GET_TAG(v);
-        if (k->param_kind[i] == V_NUM) {
-            if (tag == JS_TAG_INT)
-                regs[k->param_reg[i]] = JS_VALUE_GET_INT(v);
-            else if (JS_TAG_IS_FLOAT64(tag))
-                regs[k->param_reg[i]] = JS_VALUE_GET_FLOAT64(v);
-            else
-                return 0;
-        } else {
-            if (tag != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(v)->class_id != k->param_cls[i])
-                return 0;
-            JSObject *a = JS_VALUE_GET_OBJ(v);
-            k->arrays[k->param_reg[i]] = (karr){a->u.array.u.float_ptr, a->u.array.count};
-        }
+        if (k->param_kind[i] == V_NUM ? !kk_number(argv[i], &regs[k->param_r[i]])
+                                      : !kk_take_array(k, k->param_r[i], argv[i]))
+            return 0;
     }
     /* The captures, in order: a function capture comes before the captures of its body. */
     JSVarRef **srcs[KK_MAX_CAPS];
@@ -1160,35 +1115,23 @@ static int kk_enter(JSContext *ctx, kkernel *k, JSObject *p, int argc, JSValueCo
         kcap *c = &k->caps[i];
         JSVarRef **vr = c->src < 0 ? p->u.func.var_refs : srcs[c->src];
         JSValue v = *vr[c->idx]->pvalue;
-        int tag = JS_VALUE_GET_TAG(v);
-        switch (c->kind) {
-        case V_NUM: {
-            double d;
-            if (tag == JS_TAG_INT)
-                d = JS_VALUE_GET_INT(v);
-            else if (JS_TAG_IS_FLOAT64(tag))
-                d = JS_VALUE_GET_FLOAT64(v);
-            else
+        if (c->kind == V_NUM) {
+            if (!kk_number(v, &regs[c->r]))
                 return 0;
-            if (c->isint && !kk_integral(d))
+        } else if (c->kind == V_ARR) {
+            if (!kk_take_array(k, c->r, v))
                 return 0;
-            regs[c->reg] = d;
-            break;
-        }
-        case V_ARR: {
-            if (tag != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(v)->class_id != c->cls)
+        } else {
+            /* Any closure of the inlined code: its captures are read through its own var_refs. */
+            JSObject *fo = JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(v) : NULL;
+            if (!fo || fo->class_id != JS_CLASS_BYTECODE_FUNCTION || fo->u.func.function_bytecode != c->b)
                 return 0;
-            JSObject *a = JS_VALUE_GET_OBJ(v);
-            k->arrays[c->slot] = (karr){a->u.array.u.float_ptr, a->u.array.count};
-            break;
-        }
-        default:
-            if (tag != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(v) != c->func)
-                return 0;
-            srcs[i] = c->func->u.func.var_refs;
-            break;
+            srcs[i] = fo->u.func.var_refs;
         }
     }
+    for (int s = 0; s < KK_MAX_ARRAYS; s++)
+        if ((k->fills >> s & 1) && !kk_fill_ok(k->arrobj[s], k->fill))
+            return 0;
     for (int i = 0; i < k->nprops; i++)
         if (!kk_prop_ok(&k->props[i]))
             return 0;
@@ -1204,19 +1147,34 @@ static void kvik_kernel_free(JSRuntime *rt, JSFunctionBytecode *b)
         return;
     b->kvik_kernel = NULL;
     kjit_free(k->code);
-    for (int i = 0; i < k->nheld; i++)
-        JS_FreeValueRT(rt, k->held[i]);
+    for (int i = 0; i < k->ncaps; i++)
+        if (k->caps[i].kind == V_FUNC)
+            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, k->caps[i].b));
+    if (k->fills)
+        JS_FreeAtomRT(rt, k->fill);
     free(k->regs);
     free(k);
 }
 
+/* The GC sees the code that a kernel holds: through its realm, that code can lead back to the function of the kernel. */
+static void kvik_kernel_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mark_func)
+{
+    kkernel *k = b->kvik_kernel;
+    for (int i = 0; k && i < k->ncaps; i++)
+        if (k->caps[i].kind == V_FUNC)
+            mark_func(rt, &k->caps[i].b->header);
+}
+
 /* Called by JS_CallInternal for each call of a bytecode function that is not a constructor call. */
-static int kvik_kernel_call(JSContext *ctx, JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv,
+static int kvik_kernel_call(JSContext *caller, JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv,
                             JSValue *ret)
 {
+    /* The function looks up Math in its own realm. */
+    JSContext *ctx = b->realm;
+    (void)caller;
     if (b->kvik_kernel_state == KS_READY) {
         kkernel *k = b->kvik_kernel;
-        if (kk_enter(ctx, k, p, argc, argv, ret)) {
+        if (kk_enter(k, p, argc, argv, ret)) {
             k->hits++;
             return 1;
         }
@@ -1262,27 +1220,7 @@ static int kvik_kernel_call(JSContext *ctx, JSObject *p, JSFunctionBytecode *b, 
         }
         return 0;
     }
-    /* A function that returns undefined: every return of its body is return_undef. A function with both kinds of
-       return stays in the interpreter. */
-    int undef = 0, value = 0;
-    for (int pos = 0; pos < b->byte_code_len; pos += short_opcode_info(b->byte_code_buf[pos]).size) {
-        int op = b->byte_code_buf[pos];
-        undef |= op == OP_return_undef;
-        value |= op == OP_return || op == OP_tail_call || op == OP_tail_call_method;
-    }
-    if (undef && value) {
-        b->kvik_kernel = k;
-        kvik_kernel_free(ctx->rt, b);
-        b->kvik_kernel_state = KS_NEVER;
-        if (kk_log) {
-            char where[256];
-            kk_where(ctx, b, where, sizeof where);
-            fprintf(stderr, "kvik kernel: not compiled %s: it returns both undefined and a value\n", where);
-        }
-        return 0;
-    }
-    k->ret_undef = undef;
     b->kvik_kernel = k;
     b->kvik_kernel_state = KS_READY;
-    return kk_enter(ctx, k, p, argc, argv, ret);
+    return kk_enter(k, p, argc, argv, ret);
 }
