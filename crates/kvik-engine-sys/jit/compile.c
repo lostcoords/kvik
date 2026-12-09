@@ -45,7 +45,7 @@ enum { KS_READY = 1, KS_NEVER = 2 };
 _Static_assert(KJ_MAX_ARRAYS <= 32, "fills is a mask of 32 array slots");
 _Static_assert(KJ_MAX_PARAMS <= KJ_MAX_ARRAYS, "each parameter can be an array");
 
-typedef enum { V_NUM, V_ARR, V_MATH, V_MATHFN, V_FILL, V_FUNC, V_CMP, V_UNDEF } vkind;
+typedef enum { V_NUM, V_ARR, V_MATH, V_MATHFN, V_FILL, V_FUNC, V_CMP, V_UNDEF, V_NULL } vkind;
 
 /* A value on the stack of the translation. */
 typedef struct {
@@ -55,6 +55,7 @@ typedef struct {
     uint8_t known;  /* V_NUM: a boolean that the translation knows, `kval` */
     uint8_t kval;
     uint8_t cond;   /* V_CMP: ca <cond> cb */
+    uint8_t neg;    /* V_CMP: !(ca <cond> cb), which is not the inverse condition when an operand is NaN */
     uint16_t ca, cb;
     JSObject *obj;  /* V_MATHFN, V_FUNC */
 } sv;
@@ -406,7 +407,7 @@ static int kj_fill_ok(JSObject *a, JSAtom fill)
 /* d = a <cond> b, as 0 or 1. */
 static void kj_bool(T *t, sv c, uint16_t d)
 {
-    uint16_t zero = kj_const(t, 0), one = kj_const(t, 1);
+    uint16_t zero = kj_const(t, c.neg), one = kj_const(t, !c.neg);
     kj_emit(t, kj_op(IR_MOV, d, zero, 0));
     irop o = kj_op(IR_JNOT, 0, c.ca, c.cb);
     o.c = c.cond;
@@ -534,6 +535,7 @@ static int kj_cond(T *t, F *f, int when_false, sv c, int pos, sv *st, int n)
     if (c.k == V_CMP) {
         o = kj_op(IR_JNOT, 0, c.ca, c.cb);
         o.c = c.cond;
+        when_false ^= c.neg;
     } else if (c.k == V_NUM) {
         o = kj_op(IR_JFALSE, 0, c.r, 0);
     } else {
@@ -754,10 +756,36 @@ static int kj_body(T *t, F *f)
         }
         case OP_push_true: case OP_push_false: PUSH(kj_known(t, op == OP_push_true)); break;
         case OP_undefined: PUSH(((sv){.k = V_UNDEF})); break;
-        case OP_is_undefined: {
+        case OP_null: PUSH(((sv){.k = V_NULL})); break;
+        case OP_is_undefined: case OP_is_null: case OP_is_undefined_or_null: {
             /* a missing argument, or a default parameter: the translation knows the kind of each value */
             sv v = POP();
-            PUSH(kj_known(t, v.k == V_UNDEF));
+            PUSH(kj_known(t, op == OP_is_undefined ? v.k == V_UNDEF
+                             : op == OP_is_null    ? v.k == V_NULL
+                                                   : v.k == V_UNDEF || v.k == V_NULL));
+            break;
+        }
+        case OP_lnot: {
+            sv v = POP();
+            if (v.k == V_CMP) {
+                v.neg ^= 1;
+                PUSH(v);
+            } else if (v.k == V_NUM && v.known) {
+                PUSH(kj_known(t, !v.kval));
+            } else if (v.k == V_NUM) {
+                /* !x is true for 0, -0, and NaN: d = 1, then 0 unless x is false */
+                sv d = kj_num(kj_reg(t));
+                d.isbool = 1;
+                kj_emit(t, kj_op(IR_MOV, d.r, kj_const(t, 1), 0));
+                irop o = kj_op(IR_JFALSE, 0, v.r, 0);
+                o.t = (uint32_t)t->nops + 2;
+                kj_emit(t, o);
+                kj_emit(t, kj_op(IR_MOV, d.r, kj_const(t, 0), 0));
+                PUSH(d);
+            } else {
+                /* undefined and null are false, and an array or a function is true */
+                PUSH(kj_known(t, v.k == V_UNDEF || v.k == V_NULL));
+            }
             break;
         }
 
@@ -954,10 +982,11 @@ static int kj_body(T *t, F *f)
         case OP_lt: case OP_lte: case OP_gt: case OP_gte:
         case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq: {
             sv y = kj_value(t, POP()), x = kj_value(t, POP());
-            if ((x.k == V_UNDEF || y.k == V_UNDEF) &&
-                (op == OP_eq || op == OP_neq || op == OP_strict_eq || op == OP_strict_neq)) {
-                /* undefined equals only undefined: a number, or any other value of the subset, is not */
-                int equal = x.k == V_UNDEF && y.k == V_UNDEF;
+            int xn = x.k == V_UNDEF || x.k == V_NULL, yn = y.k == V_UNDEF || y.k == V_NULL;
+            if ((xn || yn) && (op == OP_eq || op == OP_neq || op == OP_strict_eq || op == OP_strict_neq)) {
+                /* undefined == null; === tells them apart; neither equals a number or another value of the subset */
+                int loose = op == OP_eq || op == OP_neq;
+                int equal = xn && yn && (loose || x.k == y.k);
                 PUSH(kj_known(t, (op == OP_eq || op == OP_strict_eq) ? equal : !equal));
                 break;
             }
@@ -974,7 +1003,7 @@ static int kj_body(T *t, F *f)
 
         case OP_if_false: case OP_if_false8: case OP_if_true: case OP_if_true8: {
             sv c = POP();
-            if ((c.k == V_NUM && c.known) || c.k == V_UNDEF) {
+            if ((c.k == V_NUM && c.known) || c.k == V_UNDEF || c.k == V_NULL) {
                 /* a condition that the translation knows: only the path that runs */
                 int truthy = c.k == V_NUM && c.kval;
                 if (truthy == (op == OP_if_true || op == OP_if_true8)) {

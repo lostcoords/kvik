@@ -348,3 +348,13 @@ fn a_plain_array_is_read_by_compiled_code_and_anything_else_runs_in_the_interpre
         on.stderr
     );
 }
+
+/// `!` of a comparison keeps NaN apart (!(a < b) is not a >= b), `!x` is true for 0, -0, and NaN, and `== null` and
+/// `=== null` fold, in branches and in values.
+#[test]
+fn logical_not_and_null_checks_give_the_values_of_the_interpreter() {
+    let on = on_and_off("logic", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in ["branch", "value", "nullish", "kinds"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+}

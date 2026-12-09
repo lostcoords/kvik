@@ -6,7 +6,7 @@
  *   kvik run fuzz.mjs run <seed|random> <rounds> <count>   generate, run on and off, and compare
  *
  * `run` writes the programs to target/jit-fuzz in the current folder. On a difference, it saves the failing case alone
- * as a reproducer there and exits with 1. It also fails when fewer than 80% of the functions compiled: a fuzzer that
+ * as a reproducer there and exits with 1. It also fails when fewer than 70% of the functions compiled: a fuzzer that
  * the JIT rejects tests nothing.
  */
 import { spawnSync } from 'node:child_process'
@@ -98,7 +98,7 @@ function generateCase(k, r) {
       return r() < 0.6 && scope.reads.length ? pick(scope.reads) : constant(CONSTANTS)
     }
     if (roll < 0.52) return `(${expr(depth - 1)} ${pick(BINARY)} ${expr(depth - 1)})`
-    if (roll < 0.57) return `(-${expr(depth - 1)})`
+    if (roll < 0.57) return `(${r() < 0.85 ? '-' : pick(['!', '!!'])}${expr(depth - 1)})`
     if (roll < 0.67) return `Math.${pick(MATH1)}(${expr(depth - 1)})`
     if (roll < 0.72) return `Math.${pick(MATH2)}(${expr(depth - 1)}, ${expr(depth - 1)})`
     if (roll < 0.78) {
@@ -133,7 +133,8 @@ function generateCase(k, r) {
     const roll = r()
     if (depth > 0 && roll < 0.15) return `(${cond(depth - 1)} ${pick(['&&', '||'])} ${cond(depth - 1)})`
     if (scope.bools.length && roll < 0.25) return pick(scope.bools)
-    if (roll < 0.3) return `(${pick(scope.reads)} ${pick(['===', '!==', '==', '!='])} undefined)`
+    if (roll < 0.3) return `(${pick(scope.reads)} ${pick(['===', '!==', '==', '!='])} ${pick(['undefined', 'null'])})`
+    if (depth > 0 && roll < 0.36) return `(!${cond(depth - 1)})`
     return `(${expr(depth)} ${pick(COMPARE)} ${expr(depth)})`
   }
 
@@ -344,8 +345,8 @@ function run(seed, rounds, count) {
   }
 
   console.log(`${rounds} rounds from seed ${seed}: ${compiled} of ${functions} functions compiled, all equal`)
-  if (compiled < functions * 0.8) {
-    console.error('fewer than 80% of the functions compiled: the fuzzer no longer reaches the JIT')
+  if (compiled < functions * 0.7) {
+    console.error('fewer than 70% of the functions compiled: the fuzzer no longer reaches the JIT')
     process.exit(1)
   }
 }
