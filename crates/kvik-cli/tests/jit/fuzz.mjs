@@ -18,7 +18,7 @@ const CONSTANTS = [
   '2147483648', '4294967295', '4294967296', 'NaN', 'Infinity', '-Infinity', '1.7976931348623157e308', '5e-324',
 ]
 const SMALL = ['0', '1', '2', '3', '5', '-1', '0.5', '1.5']
-const INDEXES = ['0', '1', '7', '8', '-1', '1.5', '-0', 'Infinity']
+const INDEXES = ['0', '1', '7', '8', '-1', '1.5', '-0', 'NaN', 'Infinity']
 const BINARY = ['+', '-', '*', '/', '%', '**', '&', '|', '^', '<<', '>>', '>>>']
 const COMPARE = ['<', '<=', '>', '>=', '===', '!==', '==', '!=']
 const ASSIGN = ['=', '=', '+=', '-=', '*=', '|=', '^=']
@@ -69,15 +69,12 @@ function generateCase(k, r) {
   }
 
   /**
-   * An index: a loop variable, an integer of an expression, or a constant at or past the edges. A store never takes
-   * NaN: QuickJS-NG gives a typed array a property "NaN", which the spec and the JIT do not.
+   * An index: a loop variable, an integer of an expression, or a constant at or past the edges.
    * @param {number} depth
-   * @param {boolean} store
    * @returns {string}
    */
-  const index = (depth, store) => {
+  const index = (depth) => {
     const roll = r()
-    if (!store && roll < 0.05) return 'NaN'
     if (scope.loops.length && roll < 0.4) return roll < 0.25 ? pick(scope.loops) : `(${pick(scope.loops)} + 1)`
     if (roll < 0.6) return `(${expr(depth)} & 7)`
     if (roll < 0.75) return `(${expr(depth)} | 0)`
@@ -101,7 +98,7 @@ function generateCase(k, r) {
       for (let n = 1 + Math.floor(r() * 3); n > 0; n--) args.push(expr(depth - 1))
       return `Math.${pick(['min', 'max'])}(${args.join(', ')})`
     }
-    if (roll < 0.88 && scope.arrays.length) return `(${pick(scope.arrays)}[${index(depth - 1, false)}] ?? ${constant(SMALL)})`
+    if (roll < 0.88 && scope.arrays.length) return `(${pick(scope.arrays)}[${index(depth - 1)}] ?? ${constant(SMALL)})`
     if (roll < 0.94 && scope.helper) return `${scope.helper}(${expr(depth - 1)}, ${expr(depth - 1)})`
     if (roll < 0.97 && scope.writes.length) {
       const name = pick(scope.writes)
@@ -146,7 +143,7 @@ function generateCase(k, r) {
       const no = r() < 0.5 ? ` else {\n${block(depth - 1, `${pad}  `, 1)}${pad}}` : ''
       return `${pad}if (${cond(2)}) {\n${yes}${pad}}${no}\n`
     }
-    if (roll < 0.4 && scope.arrays.length) return `${pad}${pick(scope.arrays)}[${index(2, true)}] = ${expr(3)};\n`
+    if (roll < 0.4 && scope.arrays.length) return `${pad}${pick(scope.arrays)}[${index(2)}] = ${expr(3)};\n`
     if (roll < 0.42 && scope.arrays.length) return `${pad}${pick(scope.arrays)}.fill(${expr(2)});\n`
     if (roll < 0.47 && scope.loops.length) return `${pad}if (${cond(1)}) ${pick(['break', 'continue'])};\n`
     if (roll < 0.55) return `${pad}${pick(scope.writes)}${pick(['++', '++', '--'])};\n`

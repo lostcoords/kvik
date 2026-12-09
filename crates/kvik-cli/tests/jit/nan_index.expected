@@ -1,0 +1,4 @@
+undefined undefined 7 8 false true true TypeError
+0,1,-NaN,nan true false undefined
+NaN 1
+2 2 -1 0,1

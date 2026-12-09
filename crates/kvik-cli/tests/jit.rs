@@ -239,3 +239,11 @@ fn random_functions_give_the_same_bits_with_the_jit_on_and_off() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// `NaN` is a canonical numeric index: a store to it leaves a typed array as it was, in the interpreter and in the
+/// compiled code, and an ordinary object still gets the key.
+#[test]
+fn a_typed_array_ignores_the_index_nan() {
+    let on = on_and_off("nan_index", &[]);
+    assert!(logged(&on, "compiled", "store"), "{}", on.stderr);
+}
