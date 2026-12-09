@@ -1,10 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 
-/**
- * @param {string} text
- * @returns {string[]} Each TODO or FIXME line, as "line: comment".
- */
 export function todos(text: string): string[] {
   return text
     .split("\n")
@@ -12,11 +8,6 @@ export function todos(text: string): string[] {
     .filter((line) => /\b(TODO|FIXME)\b/.test(line));
 }
 
-/**
- * @param {string} text
- * @param {string} face
- * @returns {string} The text in a speech bubble, said by a cat.
- */
 export function catsay(text: string, face: string): string {
   const edge = "-".repeat(text.length + 2);
 
