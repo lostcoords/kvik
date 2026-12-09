@@ -1,10 +1,15 @@
-// The kernels of KVIK-61 stage 1, copied from tui's examples (fluid.ts, shader.ts) and tui's rgb.
-// Prints: name, median ms of a run, FNV-1a of the output after the first run from the seeded state.
+/**
+ * The numeric kernels of tui's examples (fluid.ts, shader.ts, and rgb): the machine-code tier of KVIK-61 against the
+ * interpreter (run with KVIK_KERNELS=0) and Node. Each case prints `<case> <median milliseconds>`, and throws when the
+ * FNV-1a of its output, after one run from the seeded state, is not the one that Node gives: a kernel must be
+ * bit-identical.
+ */
 
 const W = 200
 const H = 120
 const N = W * H
-const REPS = Number(globalThis.process?.argv?.[2] ?? globalThis.scriptArgs?.[1] ?? 9)
+const REPS = 9
+const CHECKSUMS = { project: -1811030821, advect: 1321550592, plasma: 1830766994, torus: 1361402350 }
 
 // fluid.ts state
 const PRESSURE_PASSES = 14
@@ -197,7 +202,8 @@ function bench(name, run, sum) {
     times.push(performance.now() - t)
   }
   times.sort((a, b) => a - b)
-  console.log(`${name} ${times[times.length >> 1].toFixed(3)} ${check}`)
+  if (check !== CHECKSUMS[name]) throw new Error(`${name}: checksum ${check}, expected ${CHECKSUMS[name]}`)
+  console.log(`kernels/${name} ${times[times.length >> 1].toFixed(1)}`)
 }
 
 bench("project", project, () => fnv(u) ^ fnv(v) ^ fnv(pressure) ^ fnv(divergence))
