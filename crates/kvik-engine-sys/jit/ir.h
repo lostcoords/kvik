@@ -24,6 +24,7 @@ enum {
     IR_JNOT,  /* jump when !(a <cond c> b) */
     IR_LOADJ, /* d = element a of the plain array of slot c when it is a number, else bail */
     IR_LEN,   /* d = the length of the array of slot c */
+    IR_LEAVE, /* leave with IR_BAIL: an operation outside the subset, on a path that may not run */
 };
 
 

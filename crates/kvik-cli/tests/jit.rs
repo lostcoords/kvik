@@ -359,7 +359,8 @@ fn every_typed_array_class_converts_as_the_interpreter_does() {
 
 /// A plain array is read in compiled code while its elements are numbers; an element of another kind, an index past
 /// the end (where the prototype chain answers), a fraction, or an array that left its fast form sends the call to the
-/// interpreter. Code that writes an array does not read plain arrays, so a call that runs again writes once.
+/// interpreter. A read that could bail after a write to an array stays in the interpreter, so a call that runs again
+/// writes once.
 #[test]
 fn a_plain_array_is_read_by_compiled_code_and_anything_else_runs_in_the_interpreter() {
     let on = on_and_off("plain", &[("KVIK_JIT_MIN_OPS", "0")]);
@@ -369,7 +370,8 @@ fn a_plain_array_is_read_by_compiled_code_and_anything_else_runs_in_the_interpre
     assert!(
         on.stderr
             .lines()
-            .any(|line| line.starts_with("kvik jit: not compiled writes (") && line.contains("writes an array")),
+            .any(|line| line.starts_with("kvik jit: not compiled writes (")
+                && line.contains("a bail after a write to an array")),
         "{}",
         on.stderr
     );
@@ -426,5 +428,27 @@ fn objects_are_read_and_written_by_compiled_code_while_their_shape_holds() {
     let on = on_and_off("objects", &[("KVIK_JIT_MIN_OPS", "0")]);
     for function in ["writeNumber", "edges", "move", "bump", "viaCallee", "swapAdd", "inc"] {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+}
+
+/// An operation outside the subset on a path that may not run becomes a bail: the renderer's `writeNumber` compiles
+/// with the `new Uint8Array` of `room` inlined. A bail that could follow a store, or one on every path, keeps the
+/// function in the interpreter.
+#[test]
+fn an_operation_outside_the_subset_on_a_rare_path_bails_to_the_interpreter() {
+    let on = on_and_off("leave", &[]);
+    assert!(logged(&on, "compiled", "writeNumber"), "{}", on.stderr);
+    for (function, reason) in [
+        ("storeThenLeave", "a bail after a write to an array"),
+        ("always", "a bail on every path"),
+    ] {
+        let prefix = format!("kvik jit: not compiled {function} (");
+        assert!(
+            on.stderr
+                .lines()
+                .any(|line| line.starts_with(&prefix) && line.contains(reason)),
+            "{function}: {}",
+            on.stderr
+        );
     }
 }

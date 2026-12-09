@@ -145,7 +145,9 @@ typedef struct {
     kprop props[KJ_MAX_PROPS];
     int nprops;
     char err[200];
-    int kinds; /* the kind of a value of this call stopped the translation: a later call may compile */
+    int kinds;  /* the kind of a value of this call stopped the translation: a later call may compile */
+    int leave;  /* the operation that stopped the translation is outside the subset: a bail can take its place */
+    int nconds; /* the conditional jumps so far: code after one may not run */
 } T;
 
 typedef struct {
@@ -699,6 +701,7 @@ static int kj_cond(T *t, F *f, int when_false, sv c, int pos, sv *st, int n)
         kj_jump(t, f, kj_op(IR_JMP, 0, 0, 0), pos);
         t->ops[skip].t = (uint32_t)t->nops;
     }
+    t->nconds++;
     return 0;
 }
 
@@ -879,7 +882,10 @@ static int kj_body(T *t, F *f)
     sv st[KJ_MAX_STACK];
     int sp = 0;
     int dead = 0;
-#define PUSH(v) do { if (sp == KJ_MAX_STACK) return kj_fail(t, "stack overflow"); st[sp++] = (v); } while (0)
+#define REFUSE(x) do { (void)(x); goto refused; } while (0)
+/* an operation outside the subset, which a path that may not run can leave for the interpreter */
+#define LEAVE(x) do { (void)(x); t->leave = 1; goto refused; } while (0)
+#define PUSH(v) do { if (sp == KJ_MAX_STACK) REFUSE(kj_fail(t, "stack overflow")); st[sp++] = (v); } while (0)
 #define POP() (sp > 0 ? st[--sp] : (sv){.k = V_UNDEF})
 
     for (int pos = 0; pos < len;) {
@@ -901,14 +907,14 @@ static int kj_body(T *t, F *f)
         if (t->nregs > KJ_MAX_REGS || t->nops > KJ_MAX_OPS)
             return kj_fail(t, "a function too large to compile, at %d", pos);
         f->posmap[pos] = t->nops;
-        int next = pos + size;
+        int next = pos + size, nops = t->nops;
         switch (op) {
         case OP_push_minus1: case OP_push_0: case OP_push_1: case OP_push_2: case OP_push_3:
         case OP_push_4: case OP_push_5: case OP_push_6: case OP_push_7:
         case OP_push_i8: case OP_push_i16: case OP_push_i32: case OP_push_const8: case OP_push_const: {
             sv v;
             if (!kj_push_num(t, b, code + pos, &v))
-                return kj_fail(t, "a constant that is not a number, at %d", pos);
+                LEAVE(kj_fail(t, "a constant that is not a number, at %d", pos));
             PUSH(v);
             break;
         }
@@ -954,7 +960,7 @@ static int kj_body(T *t, F *f)
             int i = kj_var(f, op, arg);
             /* undefined before an assignment, or a ReferenceError before the initialization */
             if (i < 0 || f->var[i].k == V_NONE)
-                return kj_fail(t, "a variable with no value, or another value on another path, at %d", pos);
+                REFUSE(kj_fail(t, "a variable with no value, or another value on another path, at %d", pos));
             PUSH(f->var[i]);
             break;
         }
@@ -966,11 +972,11 @@ static int kj_body(T *t, F *f)
             int i = kj_var(f, op, arg);
             sv v = kj_value(t, POP());
             if (i < 0 || (op == OP_put_loc_check && f->var[i].k == V_NONE))
-                return kj_fail(t, "a write before the initialization, at %d", pos);
+                REFUSE(kj_fail(t, "a write before the initialization, at %d", pos));
             if (v.k == V_NUM)
                 v = kj_assign(t, st, sp, f->home[i], v);
             else if (v.k != V_ARR && v.k != V_OBJ && v.k != V_UNDEF && v.k != V_NULL)
-                return kj_fail(t, "a variable that takes a value outside the subset, at %d", pos);
+                REFUSE(kj_fail(t, "a variable that takes a value outside the subset, at %d", pos));
             f->var[i] = v;
             if (op == OP_set_loc || op == OP_set_loc8 || (op >= OP_set_loc0 && op <= OP_set_loc3) || op == OP_set_arg ||
                 (op >= OP_set_arg0 && op <= OP_set_arg3))
@@ -983,7 +989,7 @@ static int kj_body(T *t, F *f)
             int idx = (op >= OP_get_var_ref0 && op <= OP_get_var_ref3) ? op - OP_get_var_ref0 : get_u16(arg);
             sv s;
             if (kj_capture(t, f, idx, &s))
-                return -1;
+                goto refused;
             PUSH(s);
             break;
         }
@@ -1000,7 +1006,7 @@ static int kj_body(T *t, F *f)
                 /* read-only properties of the global object */
                 PUSH(kj_num(kj_const(t, name[0] == 'N' ? NAN : INFINITY)));
             } else {
-                return kj_fail(t, "a global other than Math, Infinity, and NaN, at %d", pos);
+                LEAVE(kj_fail(t, "a global other than Math, Infinity, and NaN, at %d", pos));
             }
             break;
         }
@@ -1013,37 +1019,37 @@ static int kj_body(T *t, F *f)
                 JSShapeProperty *prs;
                 if (kj_absent(t, JS_VALUE_GET_OBJ(t->ctx->global_var_obj), JS_ATOM_Math) ||
                     kj_prop(t, JS_VALUE_GET_OBJ(t->ctx->global_obj), JS_ATOM_Math, &math))
-                    return -1;
+                    goto refused;
                 if (!(prs = kj_own(t, math, atom, &pr)))
-                    return kj_fail(t, "a Math property outside the subset, at %d", pos);
+                    REFUSE(kj_fail(t, "a Math property outside the subset, at %d", pos));
                 double d;
                 if (JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_OBJECT) {
                     JSObject *fobj;
                     if (kj_prop(t, math, atom, &fobj))
-                        return -1;
+                        goto refused;
                     s = (sv){.k = V_MATHFN, .obj = fobj};
                 } else if (kj_number(pr->u.value, &d) && !(prs->flags & (JS_PROP_WRITABLE | JS_PROP_CONFIGURABLE))) {
                     /* Math.PI and the other constants cannot change */
                     s = kj_num(kj_const(t, d));
                 } else {
-                    return kj_fail(t, "a Math property outside the subset, at %d", pos);
+                    REFUSE(kj_fail(t, "a Math property outside the subset, at %d", pos));
                 }
             } else if (o.k == V_ARR && op == OP_get_field2 && t->arr_type[o.r] != IRA_JSV) {
                 /* a.fill: kj_fill_ok checks the lookup at each entry */
                 if (!kj_fill_ok(t->k.arrobj[o.r], atom))
-                    return kj_fail(t, "an array method other than fill, at %d", pos);
+                    LEAVE(kj_fail(t, "an array method other than fill, at %d", pos));
                 /* the guard checks one name: a second name of the same method stays in the interpreter */
                 if (t->k.fills && atom != t->k.fill)
-                    return kj_fail(t, "fill under two names, at %d", pos);
+                    REFUSE(kj_fail(t, "fill under two names, at %d", pos));
                 t->k.fill = atom;
                 t->k.fills |= 1u << o.r;
                 s = (sv){.k = V_FILL, .r = o.r};
             } else if (o.k == V_OBJ) {
                 /* get_field2 keeps the object for a write (o.n++, o.n += d) or a call, which wants a function */
                 if (kj_read(t, o.r, atom, &s))
-                    return -1;
+                    goto refused;
             } else {
-                return kj_fail(t, "a property read outside the subset, at %d", pos);
+                LEAVE(kj_fail(t, "a property read outside the subset, at %d", pos));
             }
             if (op == OP_get_field2)
                 PUSH(o);
@@ -1055,16 +1061,16 @@ static int kj_body(T *t, F *f)
             sv v = kj_value(t, POP()), o = POP();
             int i;
             if (o.k != V_OBJ || v.k != V_NUM)
-                return kj_fail(t, "a property write outside the subset, at %d", pos);
+                LEAVE(kj_fail(t, "a property write outside the subset, at %d", pos));
             if (kj_field(t, o.r, atom, &i))
-                return -1;
+                goto refused;
             /* the held shape fixes the flags: a writable plain field, written as the interpreter does in place */
             kfield *fd = &t->fields[i];
             JSProperty *pr;
             JSShapeProperty *prs = find_own_property(&pr, t->objs[o.r], atom);
             if (fd->kind != V_NUM || fd->isbool != v.isbool ||
                 (prs->flags & (JS_PROP_WRITABLE | JS_PROP_LENGTH)) != JS_PROP_WRITABLE)
-                return kj_fail(t, "a write to a field of another kind, or that is not writable, at %d", pos);
+                REFUSE(kj_fail(t, "a write to a field of another kind, or that is not writable, at %d", pos));
             if (v.r != fd->r)
                 kj_emit(t, kj_op(IR_MOV, fd->r, v.r, 0));
             fd->written = 1;
@@ -1091,7 +1097,7 @@ static int kj_body(T *t, F *f)
                 k++;
             int n = shuffles[k].n;
             if (sp < n)
-                return kj_fail(t, "a stack too short, at %d", pos);
+                REFUSE(kj_fail(t, "a stack too short, at %d", pos));
             sv old[5];
             memcpy(old, st + sp - n, n * sizeof(sv));
             sp -= n;
@@ -1104,7 +1110,7 @@ static int kj_body(T *t, F *f)
         case OP_and: case OP_or: case OP_shl: case OP_xor: case OP_sar: case OP_shr: {
             sv y = kj_value(t, POP()), x = kj_value(t, POP());
             if (x.k != V_NUM || y.k != V_NUM)
-                return kj_fail(t, "arithmetic on a value that is not a number, at %d", pos);
+                REFUSE(kj_fail(t, "arithmetic on a value that is not a number, at %d", pos));
             uint16_t d = kj_reg(t);
             irop o;
             switch (op) {
@@ -1128,7 +1134,7 @@ static int kj_body(T *t, F *f)
         case OP_neg: {
             sv x = kj_value(t, POP());
             if (x.k != V_NUM)
-                return kj_fail(t, "neg of a value that is not a number");
+                REFUSE(kj_fail(t, "neg of a value that is not a number"));
             uint16_t d = kj_reg(t);
             kj_emit(t, kj_op(IR_NEG, d, x.r, 0));
             PUSH(kj_num(d));
@@ -1138,7 +1144,7 @@ static int kj_body(T *t, F *f)
             sv x = POP();
             /* x++ gives ToNumber(x): a boolean stays in the interpreter */
             if (x.k != V_NUM || x.isbool)
-                return kj_fail(t, "++ or -- of a value that is not a number");
+                REFUSE(kj_fail(t, "++ or -- of a value that is not a number"));
             uint16_t d = kj_reg(t);
             int up = op == OP_post_inc || op == OP_inc;
             kj_emit(t, kj_op(up ? IR_ADD : IR_SUB, d, x.r, kj_const(t, 1)));
@@ -1159,10 +1165,10 @@ static int kj_body(T *t, F *f)
                 break;
             }
             if (x.k != V_NUM || y.k != V_NUM)
-                return kj_fail(t, "a comparison of a value that is not a number");
+                REFUSE(kj_fail(t, "a comparison of a value that is not a number"));
             /* true === 1 is false: a strict comparison of a boolean and a number stays in the interpreter */
             if ((op == OP_strict_eq || op == OP_strict_neq) && x.isbool != y.isbool)
-                return kj_fail(t, "a strict comparison of a boolean and a number, at %d", pos);
+                REFUSE(kj_fail(t, "a strict comparison of a boolean and a number, at %d", pos));
             uint8_t cond = op == OP_lt ? IRC_LT : op == OP_lte ? IRC_LE : op == OP_gt ? IRC_GT : op == OP_gte ? IRC_GE
                          : (op == OP_eq || op == OP_strict_eq) ? IRC_EQ : IRC_NE;
             PUSH(((sv){.k = V_CMP, .ca = x.r, .cb = y.r, .cond = cond}));
@@ -1177,20 +1183,20 @@ static int kj_body(T *t, F *f)
                 if (truthy == (op == OP_if_true || op == OP_if_true8)) {
                     int target = kj_target(code, pos);
                     if (kj_flow(t, f, target, st, sp))
-                        return -1;
+                        goto refused;
                     kj_jump(t, f, kj_op(IR_JMP, 0, 0, 0), target);
                     dead = 1;
                 }
                 break;
             }
             if (kj_cond(t, f, op == OP_if_false || op == OP_if_false8, c, kj_target(code, pos), st, sp))
-                return -1;
+                goto refused;
             break;
         }
         case OP_goto: case OP_goto8: case OP_goto16: {
             int target = kj_target(code, pos);
             if (kj_flow(t, f, target, st, sp))
-                return -1;
+                goto refused;
             kj_jump(t, f, kj_op(IR_JMP, 0, 0, 0), target);
             dead = 1;
             break;
@@ -1200,7 +1206,7 @@ static int kj_body(T *t, F *f)
             sv i = POP(), a = POP();
             /* a[true] reads the property "true", not a[1] */
             if (a.k != V_ARR || i.k != V_NUM || i.isbool)
-                return kj_fail(t, "an element read outside the subset, at %d", pos);
+                REFUSE(kj_fail(t, "an element read outside the subset, at %d", pos));
             int plain = t->arr_type[a.r] == IRA_JSV;
             /* `a[i] ?? <constant>`: dup, is_undefined_or_null, if_false L, drop, push, L: */
             int p = next, l = -1;
@@ -1214,7 +1220,7 @@ static int kj_body(T *t, F *f)
                                p + 1 + short_opcode_info(code[p + 1]).size == l;
             /* a typed array gives undefined past its end; a plain array bails instead, so a read needs no default */
             if (!with_default && !plain)
-                return kj_fail(t, "an element read without a constant ?? default, at %d", pos);
+                REFUSE(kj_fail(t, "an element read without a constant ?? default, at %d", pos));
             uint16_t d = kj_reg(t);
             /* a plain array bails on undefined and null, so its ?? default never applies in compiled code */
             irop o = kj_op(plain ? IR_LOADJ : IR_LOADI, d, i.r, plain ? 0 : dflt.r);
@@ -1230,12 +1236,12 @@ static int kj_body(T *t, F *f)
             if (a.k == V_OBJ) {
                 sv s;
                 if (kj_read(t, a.r, JS_ATOM_length, &s))
-                    return -1;
+                    goto refused;
                 PUSH(s);
                 break;
             }
             if (a.k != V_ARR || !kj_length_ok(t->k.arrobj[a.r]))
-                return kj_fail(t, "a length that is not the one of an array, at %d", pos);
+                REFUSE(kj_fail(t, "a length that is not the one of an array, at %d", pos));
             t->k.lengths |= 1u << a.r;
             uint16_t d = kj_reg(t);
             irop o = kj_op(IR_LEN, d, 0, 0);
@@ -1247,7 +1253,7 @@ static int kj_body(T *t, F *f)
         case OP_put_array_el: {
             sv v = kj_value(t, POP()), i = POP(), a = POP();
             if (a.k != V_ARR || i.k != V_NUM || i.isbool || v.k != V_NUM || t->arr_type[a.r] == IRA_JSV)
-                return kj_fail(t, "an element write outside the subset, at %d", pos);
+                REFUSE(kj_fail(t, "an element write outside the subset, at %d", pos));
             irop o = kj_op(IR_STOREI, 0, i.r, v.r);
             o.c = a.r;
             kj_emit(t, o);
@@ -1257,13 +1263,13 @@ static int kj_body(T *t, F *f)
         case OP_call_method: case OP_tail_call_method: {
             int n = get_u16(arg);
             if (sp < n + 2)
-                return kj_fail(t, "a call with a short stack");
+                REFUSE(kj_fail(t, "a call with a short stack"));
             sv *a = &st[sp - n];
             sv fnv = st[sp - n - 1];
             sv res;
             if (fnv.k == V_MATHFN) {
                 if (kj_math(t, fnv.obj, a, n, &res))
-                    return -1;
+                    goto refused;
             } else if (fnv.k == V_FILL && n == 1 && a[0].k == V_NUM) {
                 irop o = kj_op(IR_FILL, 0, a[0].r, 0);
                 o.c = fnv.r;
@@ -1278,7 +1284,7 @@ static int kj_body(T *t, F *f)
                 kj_emit(t, o);
                 res = (sv){.k = V_ARR, .r = fnv.r};
             } else {
-                return kj_fail(t, "a method call outside the subset, at %d", pos);
+                LEAVE(kj_fail(t, "a method call outside the subset, at %d", pos));
             }
             sp -= n + 2;
             PUSH(res);
@@ -1289,14 +1295,14 @@ static int kj_body(T *t, F *f)
         case OP_call: case OP_tail_call: case OP_call0: case OP_call1: case OP_call2: case OP_call3: {
             int n = (op == OP_call || op == OP_tail_call) ? get_u16(arg) : op - OP_call0;
             if (sp < n + 1)
-                return kj_fail(t, "a call with a short stack");
+                REFUSE(kj_fail(t, "a call with a short stack"));
             sv fnv = st[sp - n - 1];
             if (fnv.k != V_FUNC)
-                return kj_fail(t, "a call of a value that is not a captured JS function, at %d", pos);
+                LEAVE(kj_fail(t, "a call of a value that is not a captured JS function, at %d", pos));
             uint16_t r;
             int rvoid;
             if (kj_translate(t, fnv.obj, fnv.r, &st[sp - n], n, f->depth + 1, &r, &rvoid))
-                return -1;
+                goto refused;
             sp -= n + 1;
             /* a call that returns undefined: only a statement may use it */
             PUSH(rvoid ? (sv){.k = V_UNDEF} : kj_num(r));
@@ -1308,7 +1314,7 @@ static int kj_body(T *t, F *f)
         do_return: {
             sv v = POP();
             if (v.k != V_NUM || v.isbool)
-                return kj_fail(t, "a return of a value that is not a number");
+                REFUSE(kj_fail(t, "a return of a value that is not a number"));
             f->value_ret = 1;
             if (f->inl) {
                 kj_emit(t, kj_op(IR_MOV, f->ret, v.r, 0));
@@ -1333,12 +1339,29 @@ static int kj_body(T *t, F *f)
             dead = 1;
             break;
         default:
-            return kj_fail(t, "opcode %d is outside the subset", op);
+            LEAVE(kj_fail(t, "opcode %d is outside the subset", op));
         }
         pos = next;
+        continue;
+    refused:
+        /* An operation outside the subset after a branch, so on a path that may not run: the code leaves for the
+           interpreter there, with what the operation began dropped, and the rest of the path is dead. The purity check
+           allows such a bail only where nothing was written yet; if it is the path that always runs, the guard misses
+           drop the code. */
+        if (!t->leave || !t->nconds)
+            return -1;
+        t->leave = 0;
+        t->err[0] = 0;
+        t->kinds = 0;
+        t->nops = nops;
+        kj_emit(t, kj_op(IR_LEAVE, 0, 0, 0));
+        dead = 1;
+        pos += size;
     }
     if (!dead)
         return kj_fail(t, "the end of the code without a return");
+#undef REFUSE
+#undef LEAVE
 #undef PUSH
 #undef POP
     return 0;
@@ -1444,6 +1467,60 @@ __attribute__((format(printf, 4, 5))) static void kj_say(JSContext *ctx, JSFunct
     fputc('\n', stderr);
 }
 
+/* Whether a bail (IR_LEAVE, or a plain-array read) can run after a store to an array or a fill, on some path: the
+   ops that may follow a write, by a forward pass to a fixpoint over the jumps. */
+static int kj_bail_after_write(T *t)
+{
+    uint8_t *after = ir_must(calloc(t->nops + 1, 1));
+    int found = 0;
+    for (int changed = 1; changed && !found;) {
+        changed = 0;
+        for (int k = 0; k < t->nops; k++) {
+            irop *o = &t->ops[k];
+            int written = after[k] || o->kind == IR_STOREI || o->kind == IR_FILL;
+            if (after[k] && (o->kind == IR_LEAVE || o->kind == IR_LOADJ))
+                found = 1;
+            if (!written)
+                continue;
+            int next = o->kind != IR_JMP && o->kind != IR_RET && o->kind != IR_LEAVE;
+            int jump = o->kind == IR_JMP || o->kind == IR_JFALSE || o->kind == IR_JNOT;
+            if (next && !after[k + 1])
+                after[k + 1] = changed = 1;
+            if (jump && !after[o->t])
+                after[o->t] = changed = 1;
+        }
+    }
+    free(after);
+    return found;
+}
+
+/* Whether some path from the start returns without a bail (IR_LEAVE): else the code would leave at every call. */
+static int kj_can_return(T *t)
+{
+    uint8_t *seen = ir_must(calloc(t->nops + 1, 1));
+    int *todo = ir_must(malloc((t->nops + 1) * sizeof(int)));
+    int n = 0, found = 0;
+    todo[n++] = 0;
+    seen[0] = 1;
+    while (n && !found) {
+        int k = todo[--n];
+        uint32_t kind = t->ops[k].kind;
+        found = kind == IR_RET;
+        if (kind == IR_LEAVE || kind == IR_RET)
+            continue;
+        int succ[2] = {kind == IR_JMP ? -1 : k + 1,
+                       kind == IR_JMP || kind == IR_JFALSE || kind == IR_JNOT ? (int)t->ops[k].t : -1};
+        for (int i = 0; i < 2; i++)
+            if (succ[i] >= 0 && succ[i] < t->nops && !seen[succ[i]]) {
+                seen[succ[i]] = 1;
+                todo[n++] = succ[i];
+            }
+    }
+    free(seen);
+    free(todo);
+    return found;
+}
+
 /* Compile `p` for the arguments of this call. On failure, *err says why. */
 static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *argv, char *err, size_t errn, int *kinds)
 {
@@ -1486,14 +1563,13 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     }
     if (kj_translate(&t, p, -1, args, nparams, 0, NULL, &t.k.ret_undef))
         goto out;
-    /* a bail runs the call again in the interpreter: only exact when the code wrote nothing before it */
-    int reads = 0, writes = 0;
-    for (int i = 0; i < t.nops; i++) {
-        reads |= t.ops[i].kind == IR_LOADJ;
-        writes |= t.ops[i].kind == IR_STOREI || t.ops[i].kind == IR_FILL;
+    /* A bail runs the call again in the interpreter: only exact where no array was written yet on any path. */
+    if (kj_bail_after_write(&t)) {
+        kj_fail(&t, "a bail after a write to an array");
+        goto out;
     }
-    if (reads && writes) {
-        kj_fail(&t, "a read of a plain array in a function that writes an array");
+    if (!kj_can_return(&t)) {
+        kj_fail(&t, "a bail on every path: the operation outside the subset always runs");
         goto out;
     }
     int loop = 0;

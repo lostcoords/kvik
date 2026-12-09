@@ -372,7 +372,7 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
     for (size_t k = 0; k < n; k++) {
         uint32_t kd = ops[k].kind;
         loops |= (target[k] & 2) != 0;
-        bails |= kd == IR_LOADJ;
+        bails |= kd == IR_LOADJ || kd == IR_LEAVE;
         ints |= (kd >= IR_AND && kd <= IR_IMUL) ||
                 (kd == IR_STOREI && arr_type[ops[k].c] != IRA_F32 && arr_type[ops[k].c] != IRA_F64 && arr_type[ops[k].c] != IRA_U8C);
     }
@@ -485,6 +485,9 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             sljit_set_label(done, sljit_emit_label(c));
             break;
         }
+        case IR_LEAVE:
+            sljit_set_label(sljit_emit_jump(c, SLJIT_JUMP), x.bail);
+            break;
         case IR_LEN:
             array_len(&x, o->c);
             sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, O(d), SLJIT_R2, 0);
