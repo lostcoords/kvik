@@ -24,8 +24,7 @@ fn run(name: &str, jit: bool, env: &[(&str, &str)]) -> Run {
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .env("KVIK_JIT", if jit { "1" } else { "0" })
         .env("KVIK_JIT_LOG", "1")
-        .env_remove("KVIK_JIT_MIN_OPS")
-        .env_remove("KVIK_JIT_THRESHOLD");
+        .env_remove("KVIK_JIT_MIN_OPS");
     for (key, value) in env {
         command.env(key, value);
     }

@@ -1301,8 +1301,7 @@ static JSAtom __JS_NewAtomInit(JSRuntime *rt, const char *str, int len,
 static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p);
 static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b);
 /* kvik: the JIT, jit/compile.c */
-static int kvik_jit_call(JSContext *ctx, JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv,
-                         JSValue *ret);
+static int kvik_jit_call(JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv, JSValue *ret);
 static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b);
 static void kvik_jit_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mark_func);
 static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
@@ -18397,7 +18396,7 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     /* kvik: run the machine code of the function when it has some and its guards hold */
     if (b->kvik_jit_state != 2 && !(flags & JS_CALL_FLAG_CONSTRUCTOR)) {
         JSValue jit_ret;
-        if (kvik_jit_call(caller_ctx, p, b, argc, argv, &jit_ret))
+        if (kvik_jit_call(p, b, argc, argv, &jit_ret))
             return jit_ret;
     }
 

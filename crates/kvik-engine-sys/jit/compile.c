@@ -23,13 +23,20 @@
 #define KJ_MAX_DEPTH 4
 #define KJ_MAX_LOCALS 256
 #define KJ_MAX_CAPS 64
-#define KJ_MAX_MATH 16
+#define KJ_MAX_PROPS 16
 #define KJ_MAX_PARAMS 16
 /* Register numbers are 16 bits; the caps keep a huge function (or N^depth inlining) out, and its compile short. */
 #define KJ_MAX_REGS 32768
 #define KJ_MAX_OPS 16384
 
-enum { KS_COUNTING = 0, KS_READY = 1, KS_NEVER = 2 };
+/* kvik_jit_state of a function: 0 while its calls are counted, then compiled code, or never again. */
+enum { KS_READY = 1, KS_NEVER = 2 };
+/* A function compiles at its second call, with the kinds of the arguments of that call. */
+#define KJ_THRESHOLD 2
+/* Compiled code is dropped when its guards failed more than this many times, and more often than they held. */
+#define KJ_DROP_MISSES 256
+_Static_assert(KJ_MAX_ARRAYS <= 32, "fills is a mask of 32 array slots");
+_Static_assert(KJ_MAX_PARAMS <= KJ_MAX_ARRAYS, "each parameter can be an array");
 
 typedef enum { V_NUM, V_ARR, V_MATH, V_MATHFN, V_FILL, V_FUNC, V_CMP, V_UNDEF } vkind;
 
@@ -63,33 +70,27 @@ typedef struct {
     JSObject *expect;
 } kprop;
 
-/* The interrupt poll of a function: the code reaches it at `arrays` + offsetof. */
-typedef struct {
-    irpoll base;
-    JSContext *ctx;
-    int stopped;
-} kjpoll;
-
+/* The compiled code of a function, and what each entry checks. */
 typedef struct kjfunc {
     irfn fn;
-    void *code;
     size_t code_size;
-    double *regs;
-    irarr arrays[KJ_MAX_ARRAYS];
-    kjpoll poll;
+    JSContext *ctx; /* the realm of the function: its interrupt counter and handler */
+    int ret_undef;
+    uint32_t hits, misses;
+    int nparams;
+    uint8_t param_kind[KJ_MAX_PARAMS];
+    uint16_t param_r[KJ_MAX_PARAMS]; /* register or array slot */
     JSObject *arrobj[KJ_MAX_ARRAYS]; /* the arrays of this entry */
     uint16_t arr_cls[KJ_MAX_ARRAYS];
     uint32_t fills; /* the slots whose fill the code calls */
     JSAtom fill;
-    int nparams;
-    uint8_t param_kind[KJ_MAX_PARAMS];
-    uint16_t param_r[KJ_MAX_PARAMS]; /* register or array slot */
-    kcap caps[KJ_MAX_CAPS];
+    kcap *caps;
     int ncaps;
-    kprop props[KJ_MAX_MATH];
+    kprop *props;
     int nprops;
-    int ret_undef;
-    uint32_t hits, misses;
+    JSValue *refs; /* the inlined bytecode and the objects that the guards expect: the code holds them */
+    int nrefs;
+    irenv env;
 } kjfunc;
 
 /* The translation of one function. */
@@ -102,16 +103,12 @@ typedef struct {
     double *constv;
     uint16_t *consts; /* the registers of the constants */
     int nconsts, capconsts;
-    JSObject *arrobj[KJ_MAX_ARRAYS];
-    irarr arrs[KJ_MAX_ARRAYS];
+    kjfunc k; /* the parameters, arrays, and fill of the code */
     uint8_t arr_type[KJ_MAX_ARRAYS];
-    uint16_t arr_cls[KJ_MAX_ARRAYS];
     int narr;
-    uint32_t fills;
-    JSAtom fill;
     kcap caps[KJ_MAX_CAPS];
     int ncaps;
-    kprop props[KJ_MAX_MATH];
+    kprop props[KJ_MAX_PROPS];
     int nprops;
     char err[200];
 } T;
@@ -153,7 +150,6 @@ typedef struct {
 static pthread_once_t kj_once = PTHREAD_ONCE_INIT;
 static int kj_enabled;
 static int kj_log;
-static int kj_threshold = 2;
 /* A function with no loop pays the entry of compiled code at each call: below this many ops, the interpreter wins. */
 static int kj_min_ops = 24;
 /* Set when SLJIT got no executable memory (a W^X policy): no function compiles after that. */
@@ -168,23 +164,17 @@ static void kj_settings(void)
     kj_enabled = !(e && e[0] == '0');
     const char *l = getenv("KVIK_JIT_LOG");
     kj_log = l && l[0] && l[0] != '0';
-    const char *n = getenv("KVIK_JIT_THRESHOLD");
-    if (n && atoi(n) > 0)
-        kj_threshold = atoi(n);
     const char *m = getenv("KVIK_JIT_MIN_OPS");
-    if (m && atoi(m) >= 0)
+    if (m && *m)
         kj_min_ops = atoi(m);
 }
 
 /* Each loop head of the code comes here when the interrupt counter of the context runs out, as the interpreter does
    at a backward jump: the handler of the runtime may stop the code with the error of an interrupt. */
-static int kj_poll(irpoll *base)
+static int kj_poll(irenv *env)
 {
-    kjpoll *p = (kjpoll *)base;
-    if (__js_poll_interrupts(p->ctx) == 0)
-        return 0;
-    p->stopped = 1;
-    return 1;
+    kjfunc *k = (kjfunc *)((char *)env - offsetof(kjfunc, env));
+    return __js_poll_interrupts(k->ctx) != 0;
 }
 
 static int kj_fail(T *t, const char *msg, int arg)
@@ -276,10 +266,9 @@ static int kj_slot(T *t, JSObject *p)
 {
     if (t->narr == KJ_MAX_ARRAYS)
         return -1;
-    t->arrobj[t->narr] = p;
-    t->arrs[t->narr] = (irarr){p->u.array.u.float_ptr, p->u.array.count};
+    t->k.arrobj[t->narr] = p;
     t->arr_type[t->narr] = (uint8_t)kj_array_type(p);
-    t->arr_cls[t->narr] = p->class_id;
+    t->k.arr_cls[t->narr] = p->class_id;
     return t->narr++;
 }
 
@@ -348,7 +337,7 @@ static int kj_absent(T *t, JSObject *obj, JSAtom atom)
     for (int i = 0; i < t->nprops; i++)
         if (t->props[i].obj == obj && t->props[i].atom == atom)
             return 0;
-    if (t->nprops == KJ_MAX_MATH)
+    if (t->nprops == KJ_MAX_PROPS)
         return kj_fail(t, "too many Math functions", 0);
     t->props[t->nprops++] = (kprop){obj, atom, obj->shape, obj->shape->prop_count, 0, NULL};
     return 0;
@@ -364,7 +353,7 @@ static int kj_prop(T *t, JSObject *obj, JSAtom atom, JSObject **out)
     for (int i = 0; i < t->nprops; i++)
         if (t->props[i].obj == obj && t->props[i].atom == atom)
             return 0;
-    if (t->nprops == KJ_MAX_MATH)
+    if (t->nprops == KJ_MAX_PROPS)
         return kj_fail(t, "too many Math functions", 0);
     t->props[t->nprops++] = (kprop){obj, atom, obj->shape, obj->shape->prop_count, (uint32_t)(pr - obj->prop), *out};
     return 0;
@@ -812,13 +801,13 @@ static int kj_body(T *t, F *f)
                 }
             } else if (o.k == V_ARR && op == OP_get_field2) {
                 /* a.fill: kj_fill_ok checks the lookup at each entry */
-                if (!kj_fill_ok(t->arrobj[o.r], atom))
+                if (!kj_fill_ok(t->k.arrobj[o.r], atom))
                     return kj_fail(t, "an array method other than fill, at %d", pos);
                 /* the guard checks one name: a second name of the same method stays in the interpreter */
-                if (t->fills && atom != t->fill)
+                if (t->k.fills && atom != t->k.fill)
                     return kj_fail(t, "fill under two names, at %d", pos);
-                t->fill = atom;
-                t->fills |= 1u << o.r;
+                t->k.fill = atom;
+                t->k.fills |= 1u << o.r;
                 s = (sv){.k = V_FILL, .r = o.r};
             } else {
                 return kj_fail(t, "a property read outside the subset, at %d", pos);
@@ -1120,12 +1109,13 @@ static void kj_where(JSContext *ctx, JSFunctionBytecode *b, char *out, size_t n)
 static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *argv, char *err, size_t errn)
 {
     JSFunctionBytecode *b = p->u.func.function_bytecode;
-    int nparams = b->arg_count, ret_void;
+    int nparams = b->arg_count;
     sv args[KJ_MAX_PARAMS];
     kjfunc *k = NULL;
     T t;
     memset(&t, 0, sizeof t);
     t.ctx = ctx;
+    t.k.nparams = nparams;
     if (nparams > KJ_MAX_PARAMS || argc < nparams) {
         kj_fail(&t, argc < nparams ? "a call with fewer arguments than parameters" : "too many parameters", 0);
         goto out;
@@ -1142,8 +1132,10 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
             kj_fail(&t, "argument %d is not a number or a typed array", i);
             goto out;
         }
+        t.k.param_kind[i] = (uint8_t)args[i].k;
+        t.k.param_r[i] = args[i].r;
     }
-    if (kj_translate(&t, p, -1, args, nparams, 0, NULL, &ret_void))
+    if (kj_translate(&t, p, -1, args, nparams, 0, NULL, &t.k.ret_undef))
         goto out;
     int loop = 0;
     for (int i = 0; i < t.nops; i++) {
@@ -1155,10 +1147,8 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         kj_fail(&t, "%d ops and no loop: too small to pay for the entry of compiled code", t.nops);
         goto out;
     }
-    void *code = NULL;
     size_t size = 0;
-    irfn fn = kj_codegen(t.ops, t.nops, t.nregs, t.livein, t.arr_type,
-                         offsetof(kjfunc, poll) - offsetof(kjfunc, arrays), &code, &size);
+    irfn fn = kj_codegen(t.ops, t.nops, t.nregs, t.livein, t.arr_type, &size);
     if (!fn) {
         atomic_store(&kj_no_memory, 1);
         kj_fail(&t, "no executable memory: the JIT stops", 0);
@@ -1166,40 +1156,41 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     }
     if (atomic_fetch_add(&kj_code_bytes, size) + size > KJ_CODE_BUDGET) {
         atomic_fetch_sub(&kj_code_bytes, size);
-        kj_free_code(code);
+        kj_free_code(fn);
         kj_fail(&t, "the machine code of all functions reached its budget", 0);
         goto out;
     }
-    k = calloc(1, sizeof *k);
+
+    k = malloc(sizeof *k);
+    *k = t.k;
     k->fn = fn;
-    k->code = code;
     k->code_size = size;
-    k->poll = (kjpoll){{&ctx->interrupt_counter, kj_poll}, ctx, 0};
-    k->regs = calloc(t.nregs + IR_SAVE_SLOTS, sizeof(double));
-    for (int i = 0; i < t.nregs; i++)
-        if (t.livein[i] == 2)
-            k->regs[i] = t.constv[i];
-    memcpy(k->arrays, t.arrs, sizeof t.arrs);
-    memcpy(k->arr_cls, t.arr_cls, sizeof t.arr_cls);
-    k->fills = t.fills;
-    k->fill = t.fills ? JS_DupAtom(ctx, t.fill) : JS_ATOM_NULL;
-    k->nparams = nparams;
-    for (int i = 0; i < nparams; i++) {
-        k->param_kind[i] = (uint8_t)args[i].k;
-        k->param_r[i] = args[i].r;
-    }
+    k->ctx = ctx;
+    if (k->fills)
+        JS_DupAtom(ctx, k->fill);
+    k->caps = malloc(t.ncaps * sizeof(kcap) + 1);
     memcpy(k->caps, t.caps, t.ncaps * sizeof(kcap));
     k->ncaps = t.ncaps;
-    for (int i = 0; i < t.ncaps; i++)
-        if (t.caps[i].kind == V_FUNC)
-            JS_DupValue(ctx, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, t.caps[i].b));
+    k->props = malloc(t.nprops * sizeof(kprop) + 1);
     memcpy(k->props, t.props, t.nprops * sizeof(kprop));
     k->nprops = t.nprops;
-    /* A guard holds the object it expects, so no other object takes its address. */
+
+    /* The code holds the bytecode it inlined and the objects its guards expect, so no other takes their address. */
+    k->refs = malloc((t.ncaps + t.nprops) * sizeof(JSValue) + 1);
+    k->nrefs = 0;
+    for (int i = 0; i < t.ncaps; i++)
+        if (t.caps[i].kind == V_FUNC)
+            k->refs[k->nrefs++] = JS_DupValue(ctx, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, t.caps[i].b));
     for (int i = 0; i < t.nprops; i++)
         if (t.props[i].expect)
-            JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, t.props[i].expect));
-    k->ret_undef = ret_void;
+            k->refs[k->nrefs++] = JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, t.props[i].expect));
+
+    k->env = (irenv){.regs = calloc(t.nregs + IR_SAVE_SLOTS, sizeof(double)),
+                     .counter = &ctx->interrupt_counter,
+                     .poll = kj_poll};
+    for (int i = 0; i < t.nregs; i++)
+        if (t.livein[i] == 2)
+            k->env.regs[i] = t.constv[i];
     if (kj_log) {
         char where[256];
         kj_where(ctx, b, where, sizeof where);
@@ -1252,7 +1243,7 @@ static int kj_take_array(kjfunc *k, int s, JSValueConst v)
     if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(v)->class_id != k->arr_cls[s])
         return 0;
     JSObject *a = JS_VALUE_GET_OBJ(v);
-    k->arrays[s] = (irarr){a->u.array.u.float_ptr, a->u.array.count};
+    k->env.arrays[s] = (irarr){a->u.array.u.float_ptr, a->u.array.count};
     k->arrobj[s] = a;
     return 1;
 }
@@ -1262,7 +1253,7 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
 {
     if (argc < k->nparams)
         return 0;
-    double *regs = k->regs;
+    double *regs = k->env.regs;
     for (int i = 0; i < k->nparams; i++) {
         if (k->param_kind[i] == V_NUM ? !kj_number(argv[i], &regs[k->param_r[i]])
                                       : !kj_take_array(k, k->param_r[i], argv[i]))
@@ -1294,14 +1285,12 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
     for (int i = 0; i < k->nprops; i++)
         if (!kj_prop_ok(&k->props[i]))
             return 0;
-    double r = k->fn(regs, k->arrays);
-    if (k->poll.stopped) {
+    if (k->fn(&k->env) == IR_STOP) {
         /* The interrupt handler stopped the code: its error is pending. */
-        k->poll.stopped = 0;
         *ret = JS_EXCEPTION;
         return 1;
     }
-    *ret = k->ret_undef ? JS_UNDEFINED : js_number(r);
+    *ret = k->ret_undef ? JS_UNDEFINED : js_number(k->env.ret);
     return 1;
 }
 
@@ -1311,17 +1300,16 @@ static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b)
     if (!k)
         return;
     b->kvik_jit = NULL;
-    kj_free_code(k->code);
+    kj_free_code(k->fn);
     atomic_fetch_sub(&kj_code_bytes, k->code_size);
-    for (int i = 0; i < k->nprops; i++)
-        if (k->props[i].expect)
-            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, k->props[i].expect));
-    for (int i = 0; i < k->ncaps; i++)
-        if (k->caps[i].kind == V_FUNC)
-            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, k->caps[i].b));
+    for (int i = 0; i < k->nrefs; i++)
+        JS_FreeValueRT(rt, k->refs[i]);
     if (k->fills)
         JS_FreeAtomRT(rt, k->fill);
-    free(k->regs);
+    free(k->refs);
+    free(k->caps);
+    free(k->props);
+    free(k->env.regs);
     free(k);
 }
 
@@ -1329,29 +1317,23 @@ static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b)
 static void kvik_jit_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mark_func)
 {
     kjfunc *k = b->kvik_jit;
-    for (int i = 0; k && i < k->ncaps; i++)
-        if (k->caps[i].kind == V_FUNC)
-            mark_func(rt, &k->caps[i].b->header);
-    for (int i = 0; k && i < k->nprops; i++)
-        if (k->props[i].expect)
-            mark_func(rt, &k->props[i].expect->header);
+    for (int i = 0; k && i < k->nrefs; i++)
+        JS_MarkValue(rt, k->refs[i], mark_func);
 }
 
 /* Called by JS_CallInternal for each call of a bytecode function that is not a constructor call. */
-static int kvik_jit_call(JSContext *caller, JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv,
-                            JSValue *ret)
+static int kvik_jit_call(JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv, JSValue *ret)
 {
     /* The function looks up Math in its own realm. */
     JSContext *ctx = b->realm;
-    (void)caller;
     if (b->kvik_jit_state == KS_READY) {
         kjfunc *k = b->kvik_jit;
         if (kj_enter(k, p, argc, argv, ret)) {
-            k->hits++;
+            k->hits += k->hits < UINT32_MAX;
             return 1;
         }
         /* Compiled code whose guards keep failing costs each call a check: drop it. */
-        if (++k->misses > 256 && k->misses > k->hits) {
+        if (++k->misses > KJ_DROP_MISSES && k->misses > k->hits) {
             if (kj_log) {
                 char where[256];
                 kj_where(ctx, b, where, sizeof where);
@@ -1370,7 +1352,7 @@ static int kvik_jit_call(JSContext *caller, JSObject *p, JSFunctionBytecode *b, 
         b->kvik_jit_state = KS_NEVER;
         return 0;
     }
-    if (++b->kvik_jit_calls < (uint32_t)kj_threshold)
+    if (++b->kvik_jit_calls < KJ_THRESHOLD)
         return 0;
     char err[200];
     kjfunc *k = kj_compile(ctx, p, argc, argv, err, sizeof err);

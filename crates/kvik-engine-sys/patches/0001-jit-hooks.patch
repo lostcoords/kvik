@@ -11,19 +11,18 @@
  } JSFunctionBytecode;
  
  typedef struct JSBoundFunction {
-@@ -1296,6 +1300,11 @@
+@@ -1296,6 +1300,10 @@
                                 int atom_type);
  static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p);
  static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b);
 +/* kvik: the JIT, jit/compile.c */
-+static int kvik_jit_call(JSContext *ctx, JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv,
-+                         JSValue *ret);
++static int kvik_jit_call(JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv, JSValue *ret);
 +static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b);
 +static void kvik_jit_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mark_func);
  static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
                                    JSValueConst this_obj,
                                    int argc, JSValueConst *argv, int flags);
-@@ -7556,6 +7565,7 @@
+@@ -7556,6 +7564,7 @@
              }
              if (b->realm)
                  mark_func(rt, &b->realm->header);
@@ -31,21 +30,21 @@
          }
          break;
      case JS_GC_OBJ_TYPE_VAR_REF:
-@@ -18382,6 +18392,13 @@
+@@ -18382,6 +18391,13 @@
      }
      b = p->u.func.function_bytecode;
  
 +    /* kvik: run the machine code of the function when it has some and its guards hold */
 +    if (b->kvik_jit_state != 2 && !(flags & JS_CALL_FLAG_CONSTRUCTOR)) {
 +        JSValue jit_ret;
-+        if (kvik_jit_call(caller_ctx, p, b, argc, argv, &jit_ret))
++        if (kvik_jit_call(p, b, argc, argv, &jit_ret))
 +            return jit_ret;
 +    }
 +
      if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
          arg_allocated_size = b->arg_count;
      } else {
-@@ -37631,6 +37648,7 @@
+@@ -37631,6 +37647,7 @@
  
  static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
  {

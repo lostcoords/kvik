@@ -33,22 +33,28 @@ typedef struct {
 /* The code may use regs[nregs .. nregs + IR_SAVE_SLOTS) to save its scratch registers around the interrupt poll. */
 #define IR_SAVE_SLOTS 32
 
-typedef double (*irfn)(double *regs, irarr *arrays);
-
 /* The element type of an array slot. */
 enum { IRA_F32, IRA_I32, IRA_F64 };
 
-/* The interrupt poll of the code: each loop head decrements *counter, and calls poll(this) when it reaches 0; a
-   non-zero result ends the code. It sits at `offset` bytes from the arrays that the code gets. */
-typedef struct irpoll {
+/* How a run of the code ends: it returned `ret`, or an interrupt stopped it (its error is pending). */
+enum { IR_OK, IR_STOP };
+
+/* What the code reads and writes: its registers, its return value, the interrupt counter of the context and the poll
+   that each loop head calls when the counter runs out (non-zero: stop), and its arrays. */
+typedef struct irenv {
+    double *regs;
+    double ret;
     int *counter;
-    int (*poll)(struct irpoll *);
-} irpoll;
+    int (*poll)(struct irenv *);
+    irarr arrays[IR_MAX_ARRAYS];
+} irenv;
+
+/* Run the code: one of IR_OK, IR_STOP. */
+typedef int (*irfn)(irenv *env);
 
 /* Compile ops into machine code; NULL when SLJIT failed (no executable memory). `*size` is the size of the code. */
-irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type,
-                ptrdiff_t poll_offset, void **code, size_t *size);
-void kj_free_code(void *code);
+irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type, size_t *size);
+void kj_free_code(irfn code);
 /* Give back the executable memory that freed code left. */
 void kj_free_unused(void);
 
