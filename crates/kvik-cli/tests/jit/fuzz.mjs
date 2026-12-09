@@ -60,7 +60,7 @@ function generateCase(k, r) {
   const pick = (list) => list[Math.floor(r() * list.length)]
 
   /** The names that an expression may read, the locals it may write, the arrays, and the loop variables. */
-  const scope = { reads: [], writes: [], bools: [], arrays: [], loops: [], helper: null }
+  const scope = { reads: [], writes: [], bools: [], arrays: [], plain: [], loops: [], helper: null }
 
   /**
    * A number constant, in parentheses when it is negative.
@@ -105,6 +105,10 @@ function generateCase(k, r) {
       const args = []
       for (let n = 1 + Math.floor(r() * 3); n > 0; n--) args.push(expr(depth - 1))
       return `Math.${pick(['min', 'max'])}(${args.join(', ')})`
+    }
+    if (roll < 0.83 && scope.plain.length) {
+      const read = `${pick(scope.plain)}[${index(depth - 1)}]`
+      return r() < 0.5 ? read : `(${read} ?? ${constant(SMALL)})`
     }
     if (roll < 0.88 && scope.arrays.length) return `(${pick(scope.arrays)}[${index(depth - 1)}] ?? ${constant(SMALL)})`
     if (roll < 0.94 && scope.helper) {
@@ -156,8 +160,8 @@ function generateCase(k, r) {
       const no = r() < 0.5 ? ` else {\n${block(depth - 1, `${pad}  `, 1)}${pad}}` : ''
       return `${pad}if (${cond(2)}) {\n${yes}${pad}}${no}\n`
     }
-    if (roll < 0.4 && scope.arrays.length) return `${pad}${pick(scope.arrays)}[${index(2)}] = ${expr(3)};\n`
-    if (roll < 0.42 && scope.arrays.length) return `${pad}${pick(scope.arrays)}.fill(${expr(2)});\n`
+    if (roll < 0.4 && scope.arrays.length && !scope.pure) return `${pad}${pick(scope.arrays)}[${index(2)}] = ${expr(3)};\n`
+    if (roll < 0.42 && scope.arrays.length && !scope.pure) return `${pad}${pick(scope.arrays)}.fill(${expr(2)});\n`
     if (roll < 0.47 && scope.loops.length) return `${pad}if (${cond(1)}) ${pick(['break', 'continue'])};\n`
     if (roll < 0.55) return `${pad}${pick(scope.writes)}${pick(['++', '++', '--'])};\n`
     if (roll < 0.6 && scope.bools.length) return `${pad}${pick(scope.bools)} = ${cond(2)};\n`
@@ -180,6 +184,15 @@ function generateCase(k, r) {
   const kind = pick(ARRAYS)
   const captured = pick(ARRAYS)
   let source = `// case ${k}\n{\n`
+  /** A plain array that the code reads, sometimes with an element that is not a number, or a hole. */
+  const plain = r() < 0.35
+  if (plain) {
+    const elements = []
+    for (let n = 0; n < 8; n++) elements.push(constant(CONSTANTS))
+    if (r() < 0.3) elements[Math.floor(r() * 8)] = pick(['"s"', 'undefined', 'null', 'true', '{}'])
+    source += `  let pa = [${elements.join(', ')}];\n`
+    if (r() < 0.1) source += '  pa[12] = 1;\n'
+  }
   source += `  let c0 = ${constant(SMALL)};\n  let c1 = ${constant(CONSTANTS)};\n`
   source += `  let t0 = new ${captured}(8);\n  for (let n = 0; n < 8; n++) t0[n] = n * 0.75 - 2;\n`
 
@@ -196,6 +209,9 @@ function generateCase(k, r) {
   const withDefault = r() < 0.3
   scope.reads = withDefault ? ['p0', 'p1', 'p2', 'c0', 'c1', 'd'] : ['p0', 'p1', 'p2', 'c0', 'c1']
   scope.arrays = ['a', 't0']
+  scope.plain = plain ? ['pa'] : []
+  /** Code that reads a plain array compiles only when it writes no array: mostly none. */
+  scope.pure = plain && r() < 0.8
   scope.writes = r() < 0.3 ? ['p1'] : []
   let body = ''
   for (let n = 0, locals = 1 + Math.floor(r() * 3); n < locals; n++) {

@@ -19,6 +19,12 @@
 
 #include "ir.h"
 
+_Static_assert(sizeof(JSValue) == 1 << IR_JSV_SHIFT && offsetof(JSValue, tag) == IR_JSV_TAG,
+               "the code reads the elements of a plain array as ir.h says");
+_Static_assert(JS_TAG_INT == IR_TAG_INT && JS_TAG_FLOAT64 == IR_TAG_FLOAT64 && JS_TAG_NULL == IR_TAG_NULL &&
+                   JS_TAG_UNDEFINED == IR_TAG_UNDEFINED,
+               "the tags of ir.h");
+
 #define KJ_MAX_STACK 64
 #define KJ_MAX_ARRAYS IR_MAX_ARRAYS
 #define KJ_MAX_DEPTH 4
@@ -267,11 +273,12 @@ static int kj_array_type(JSObject *p)
     case JS_CLASS_INT16_ARRAY: return IRA_I16;
     case JS_CLASS_UINT32_ARRAY: return IRA_U32;
     case JS_CLASS_UINT8C_ARRAY: return IRA_U8C;
+    case JS_CLASS_ARRAY: return p->fast_array ? IRA_JSV : -1;
     default: return -1;
     }
 }
 
-/* A typed array: v when it is one of the subset, else NULL. */
+/* A typed array, or a plain array in its fast form (no holes): v when it is one of the subset, else NULL. */
 static JSObject *kj_array(JSValueConst v)
 {
     return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && kj_array_type(JS_VALUE_GET_OBJ(v)) >= 0 ? JS_VALUE_GET_OBJ(v) : NULL;
@@ -875,7 +882,7 @@ static int kj_body(T *t, F *f)
                 } else {
                     return kj_fail(t, "a Math property outside the subset, at %d", pos);
                 }
-            } else if (o.k == V_ARR && op == OP_get_field2) {
+            } else if (o.k == V_ARR && op == OP_get_field2 && t->arr_type[o.r] != IRA_JSV) {
                 /* a.fill: kj_fill_ok checks the lookup at each entry */
                 if (!kj_fill_ok(t->k.arrobj[o.r], atom))
                     return kj_fail(t, "an array method other than fill, at %d", pos);
@@ -998,7 +1005,8 @@ static int kj_body(T *t, F *f)
             /* a[true] reads the property "true", not a[1] */
             if (a.k != V_ARR || i.k != V_NUM || i.isbool)
                 return kj_fail(t, "an element read outside the subset, at %d", pos);
-            /* Only `a[i] ?? <constant>`: dup, is_undefined_or_null, if_false L, drop, push, L: */
+            int plain = t->arr_type[a.r] == IRA_JSV;
+            /* `a[i] ?? <constant>`: dup, is_undefined_or_null, if_false L, drop, push, L: */
             int p = next, l = -1;
             sv dflt;
             if (code[p] == OP_dup && code[p + 1] == OP_is_undefined_or_null &&
@@ -1006,20 +1014,23 @@ static int kj_body(T *t, F *f)
                 l = kj_target(code, p + 2);
                 p += 2 + short_opcode_info(code[p + 2]).size;
             }
-            if (l < 0 || code[p] != OP_drop || !kj_push_num(t, b, code + p + 1, &dflt) ||
-                p + 1 + short_opcode_info(code[p + 1]).size != l)
+            int with_default = l >= 0 && code[p] == OP_drop && kj_push_num(t, b, code + p + 1, &dflt) &&
+                               p + 1 + short_opcode_info(code[p + 1]).size == l;
+            /* a typed array gives undefined past its end; a plain array bails instead, so a read needs no default */
+            if (!with_default && !plain)
                 return kj_fail(t, "an element read without a constant ?? default, at %d", pos);
             uint16_t d = kj_reg(t);
-            irop o = kj_op(IR_LOADI, d, i.r, dflt.r);
+            irop o = kj_op(plain ? IR_LOADJ : IR_LOADI, d, i.r, with_default ? dflt.r : IR_NONE);
             o.c = a.r;
             kj_emit(t, o);
             PUSH(kj_num(d));
-            next = l;
+            if (with_default)
+                next = l;
             break;
         }
         case OP_put_array_el: {
             sv v = kj_value(t, POP()), i = POP(), a = POP();
-            if (a.k != V_ARR || i.k != V_NUM || i.isbool || v.k != V_NUM)
+            if (a.k != V_ARR || i.k != V_NUM || i.isbool || v.k != V_NUM || t->arr_type[a.r] == IRA_JSV)
                 return kj_fail(t, "an element write outside the subset, at %d", pos);
             irop o = kj_op(IR_STOREI, 0, i.r, v.r);
             o.c = a.r;
@@ -1251,6 +1262,16 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     }
     if (kj_translate(&t, p, -1, args, nparams, 0, NULL, &t.k.ret_undef))
         goto out;
+    /* a bail runs the call again in the interpreter: only exact when the code wrote nothing before it */
+    int reads = 0, writes = 0;
+    for (int i = 0; i < t.nops; i++) {
+        reads |= t.ops[i].kind == IR_LOADJ;
+        writes |= t.ops[i].kind == IR_STOREI || t.ops[i].kind == IR_FILL;
+    }
+    if (reads && writes) {
+        kj_fail(&t, "a read of a plain array in a function that writes an array");
+        goto out;
+    }
     int loop = 0;
     for (int i = 0; i < t.nops; i++) {
         uint32_t kd = t.ops[i].kind;
@@ -1361,10 +1382,14 @@ static int kj_take_array(kjfunc *k, int s, JSValueConst v)
     if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(v)->class_id != k->arr_cls[s])
         return 0;
     JSObject *a = JS_VALUE_GET_OBJ(v);
+    /* a plain array that left its fast form has holes or a length past its elements */
+    if (a->class_id == JS_CLASS_ARRAY && !a->fast_array)
+        return 0;
     /* the interpreter ignores a store to an immutable buffer, and fill throws */
     if ((k->written >> s & 1) && typed_array_is_immutable(a))
         return 0;
-    k->env.arrays[s] = (irarr){a->u.array.u.float_ptr, a->u.array.count};
+    float *elements = a->class_id == JS_CLASS_ARRAY ? (float *)a->u.array.u.values : a->u.array.u.float_ptr;
+    k->env.arrays[s] = (irarr){elements, a->u.array.count};
     k->arrobj[s] = a;
     return 1;
 }
@@ -1407,7 +1432,10 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
     for (int i = 0; i < k->nprops; i++)
         if (!kj_prop_ok(&k->props[i]))
             return 0;
-    if (k->fn(&k->env) == IR_STOP) {
+    int status = k->fn(&k->env);
+    if (status == IR_BAIL)
+        return 0; /* the interpreter runs the call: the code wrote nothing */
+    if (status == IR_STOP) {
         /* The interrupt handler stopped the code: its error is pending. */
         *ret = JS_EXCEPTION;
         return 1;

@@ -11,8 +11,12 @@ enum {
     IR_JMP, IR_JFALSE, IR_RET,
     IR_MIN, IR_MAX, IR_AND, IR_OR, IR_SHL,
     IR_XOR, IR_SAR, IR_SHR, IR_IMUL,
-    IR_JNOT, /* jump when !(a <cond c> b) */
+    IR_JNOT,  /* jump when !(a <cond c> b) */
+    IR_LOADJ, /* d = element a of the plain array of slot c, or b (IR_NONE: none) for undefined and null; else bail */
 };
+
+/* No register: IR_LOADJ with no default. */
+#define IR_NONE 0xffff
 
 /* The conditions of IR_JNOT, in the c field. */
 enum { IRC_LT, IRC_LE, IRC_GT, IRC_GE, IRC_EQ, IRC_NE };
@@ -34,10 +38,16 @@ typedef struct {
 #define IR_SAVE_SLOTS 32
 
 /* The element type of an array slot. */
-enum { IRA_F32, IRA_I32, IRA_F64, IRA_U8, IRA_I8, IRA_U16, IRA_I16, IRA_U32, IRA_U8C };
+enum { IRA_F32, IRA_I32, IRA_F64, IRA_U8, IRA_I8, IRA_U16, IRA_I16, IRA_U32, IRA_U8C, IRA_JSV };
 
-/* How a run of the code ends: it returned `ret`, or an interrupt stopped it (its error is pending). */
-enum { IR_OK, IR_STOP };
+/* The JSValue of QuickJS-NG on a 64-bit target, the element of a plain array (IRA_JSV): 16 bytes, the tag at 8. */
+#define IR_JSV_SHIFT 4
+#define IR_JSV_TAG 8
+enum { IR_TAG_INT = 0, IR_TAG_NULL = 2, IR_TAG_UNDEFINED = 3, IR_TAG_FLOAT64 = 8 };
+
+/* How a run of the code ends: it returned `ret`, an interrupt stopped it (its error is pending), or a value outside
+   the subset sent the call back to the interpreter, which runs it from the start (the code wrote nothing). */
+enum { IR_OK, IR_STOP, IR_BAIL };
 
 /* What the code reads and writes: its registers, its return value, the interrupt counter of the context and the poll
    that each loop head calls when the counter runs out (non-zero: stop), and its arrays. */
@@ -50,7 +60,7 @@ typedef struct irenv {
     irarr arrays[IR_MAX_ARRAYS];
 } irenv;
 
-/* Run the code: one of IR_OK, IR_STOP. */
+/* Run the code: one of IR_OK, IR_STOP, IR_BAIL. */
 typedef int (*irfn)(irenv *env);
 
 /* How a compile ends: IR_OK with the code in *fn and its size in *size, or a failed allocation of memory or of

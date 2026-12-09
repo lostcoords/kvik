@@ -30,6 +30,8 @@ typedef struct {
     int nstops;
     struct sljit_jump **slows; /* the fast calls of the slow path of ToInt32 */
     int nslows;
+    struct sljit_jump **bails; /* the jumps to the exit with IR_BAIL */
+    int nbails;
     int oom;
 } ctx;
 
@@ -47,6 +49,8 @@ static void push_jump(ctx *x, struct sljit_jump ***list, int *n, struct sljit_ju
 
 static opnd V(ctx *x, uint16_t v)
 {
+    if (v == IR_NONE)
+        return (opnd){0, 0};
     if (x->loc[v])
         return (opnd){x->loc[v], 0};
     return (opnd){SLJIT_MEM1(SLJIT_S1), (sljit_sw)v * 8};
@@ -91,6 +95,7 @@ static int uses(const irop *o, uint16_t *out)
     case IR_XOR: case IR_SAR: case IR_SHR: case IR_IMUL:
         out[0] = o->d; out[1] = o->a; out[2] = o->b; return 3;
     case IR_LOADI: out[0] = o->d; out[1] = o->a; out[2] = o->b; return 3;
+    case IR_LOADJ: out[0] = o->d; out[1] = o->a; out[2] = o->b; return o->b == IR_NONE ? 2 : 3;
     case IR_STOREI: out[0] = o->a; out[1] = o->b; return 2;
     case IR_FILL: out[0] = o->a; return 1;
     case IR_JNOT: out[0] = o->a; out[1] = o->b; return 2;
@@ -477,6 +482,45 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             sljit_set_label(done, sljit_emit_label(c));
             break;
         }
+        case IR_LOADJ: {
+            /* d = the number in element a of a plain array; a fraction, an index out of range, or another value bails:
+               the prototype chain, a getter, or a string would need the interpreter */
+            array(&x, o->c);
+            sljit_emit_fop1(c, SLJIT_CONV_SW_FROM_F64, SLJIT_R0, 0, O(a));
+            sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, SLJIT_FR1, 0, SLJIT_R0, 0);
+            push_jump(&x, &x.bails, &x.nbails, sljit_emit_fcmp(c, SLJIT_UNORDERED_OR_NOT_EQUAL, SLJIT_FR1, 0, O(a)));
+            push_jump(&x, &x.bails, &x.nbails, sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_R2, 0));
+            sljit_emit_op2(c, SLJIT_SHL, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, IR_JSV_SHIFT);
+            sljit_emit_op2(c, SLJIT_ADD, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R0, 0);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R1), IR_JSV_TAG);
+            struct sljit_jump *is_int = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, IR_TAG_INT);
+            struct sljit_jump *is_float = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, IR_TAG_FLOAT64);
+            struct sljit_jump *is_undef = NULL, *is_null = NULL;
+            if (o->b != IR_NONE) {
+                is_undef = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, IR_TAG_UNDEFINED);
+                is_null = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, IR_TAG_NULL);
+            }
+            push_jump(&x, &x.bails, &x.nbails, sljit_emit_jump(c, SLJIT_JUMP));
+            sljit_set_label(is_int, sljit_emit_label(c));
+            sljit_emit_op1(c, SLJIT_MOV_S32, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R1), 0);
+            sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_S32, O(d), SLJIT_R0, 0);
+            struct sljit_jump *done1 = sljit_emit_jump(c, SLJIT_JUMP);
+            sljit_set_label(is_float, sljit_emit_label(c));
+            sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), SLJIT_MEM1(SLJIT_R1), 0);
+            struct sljit_jump *done2 = NULL;
+            if (o->b != IR_NONE) {
+                done2 = sljit_emit_jump(c, SLJIT_JUMP);
+                struct sljit_label *dflt = sljit_emit_label(c);
+                sljit_set_label(is_undef, dflt);
+                sljit_set_label(is_null, dflt);
+                sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), O(b));
+            }
+            struct sljit_label *done = sljit_emit_label(c);
+            sljit_set_label(done1, done);
+            if (done2)
+                sljit_set_label(done2, done);
+            break;
+        }
         case IR_STOREI: {
             /* arrays[c][a] = regs[b]: an integer array stores the low bits of ToInt32, a Uint8ClampedArray clamps */
             int ty = arr_type[o->c];
@@ -547,6 +591,12 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             sljit_set_label(x.stops[i], stop);
         sljit_emit_return(c, SLJIT_MOV32, SLJIT_IMM, IR_STOP);
     }
+    if (x.nbails) {
+        struct sljit_label *bail = sljit_emit_label(c);
+        for (int i = 0; i < x.nbails; i++)
+            sljit_set_label(x.bails[i], bail);
+        sljit_emit_return(c, SLJIT_MOV32, SLJIT_IMM, IR_BAIL);
+    }
     if (x.nslows)
         to_int32_slow(&x);
 
@@ -567,6 +617,7 @@ out:
     free(lw);
     free(x.stops);
     free(x.slows);
+    free(x.bails);
     free(labels);
     free(jumps);
     free(target);
