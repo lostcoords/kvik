@@ -2,10 +2,10 @@
 layout: home
 title: A small, fast JavaScript & TypeScript runtime
 titleTemplate: ':title | kvik'
-description: kvik is a small, fast JavaScript and TypeScript runtime for scripts, CLIs, and terminal apps. Run, test, and compile.
+description: kvik is a small, fast JavaScript and TypeScript runtime. It runs your scripts and command-line tools, tests them, and compiles them into one executable.
 hero:
   text: A small, fast JavaScript & TypeScript runtime.
-  tagline: For scripts, CLIs, and terminal apps. Run, test, and compile.
+  tagline: kvik runs your scripts and command-line tools, tests them, and compiles them into one executable.
   image:
     src: /logo.svg
     alt: The kvik cat
@@ -18,15 +18,15 @@ hero:
       link: https://github.com/lostcoords/kvik
 ---
 
-## Start fast. Stay small.
+## Benchmarks
 
 <Benchmarks />
 
-## Three tools, one binary.
+## Commands
 
 <ToolCards />
 
-## See it work.
+## Example
 
 ::: code-group
 
@@ -61,9 +61,9 @@ file  paths.test.ts
 
 :::
 
-## Terminal apps, included.
+## Terminal apps
 
-Draw, read keys, and redraw with `kvik:tui`. No extra package.
+`kvik:tui` is built in. It draws to the terminal and reads keys.
 
 <div class="tui-demo">
 

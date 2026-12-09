@@ -83,5 +83,5 @@ export const runtimes = Object.keys(benchmark.versions);
 export const metrics = {
   elapsed: { label: "Elapsed time", unit: "ms", column: 0 },
   memory: { label: "Peak memory", unit: "MiB", column: 2 },
-  size: { label: "Binary size", unit: "MiB" },
+  size: { label: "Size on disk", unit: "MiB" },
 };

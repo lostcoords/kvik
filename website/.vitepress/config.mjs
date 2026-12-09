@@ -5,9 +5,9 @@ const website = fileURLToPath(new URL("..", import.meta.url));
 const repository = "https://github.com/lostcoords/kvik";
 const site = "https://kvik.lostcoords.com";
 const siteDescription =
-  "kvik is a small, fast JavaScript and TypeScript runtime for scripts, CLIs, and terminal apps. Run, test, and compile.";
+  "kvik is a small, fast JavaScript and TypeScript runtime. It runs your scripts and command-line tools, tests them, and compiles them into one executable.";
 const socialAlt =
-  "The kvik cat. A small, fast JavaScript & TypeScript runtime. For scripts, CLIs, and terminal apps. Run, test, and compile.";
+  "The kvik cat. A small, fast JavaScript & TypeScript runtime. kvik runs your scripts and command-line tools, tests them, and compiles them into one executable.";
 
 export default defineConfig({
   srcDir: "../docs",

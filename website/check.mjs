@@ -211,10 +211,7 @@ for (const [, metric, workload, figure] of [...homeCharts, ...detailCharts]) {
     measured.map((value) => (value === null ? "Not measured" : `${value.toFixed(1)} ${measurement.unit}`)),
     `${title}: chart values match its workload and metric; missing data is not zero`,
   );
-  assert.ok(
-    figure.includes(`${measurement.label} · ${measurement.unit}`),
-    `${title}: measurement and unit are explicit`,
-  );
+  assert.ok(figure.includes(`${measurement.label} · lower is better`), `${title}: measurement is explicit`);
   assert.equal(
     (figure.match(/class="benchmark-bar"/g) ?? []).length,
     measured.filter((value) => value !== null).length,

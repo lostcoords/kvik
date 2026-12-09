@@ -18,7 +18,7 @@ const measurement = computed(() => metrics[props.metric]);
   <figure class="benchmark-chart" :data-metric="props.metric" :data-workload="props.workload">
     <figcaption>
       <strong>{{ props.title }}</strong>
-      <span>{{ measurement.label }} · {{ measurement.unit }} · lower is better</span>
+      <span>{{ measurement.label }} · lower is better</span>
     </figcaption>
     <p v-if="props.lead" class="benchmark-lead">
       {{ props.values[0].toFixed(1) }} <span>{{ measurement.unit }}</span>

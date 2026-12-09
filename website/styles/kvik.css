@@ -70,8 +70,7 @@
 }
 
 .VPHero .image-bg {
-  background-image: radial-gradient(circle, var(--vp-c-brand-soft) 0%, transparent 70%);
-  filter: none;
+  display: none;
 }
 
 @media (min-width: 960px) {
@@ -335,47 +334,21 @@ a.tool-card:hover {
   margin: 0;
 }
 
-.tool-card .tool-name {
-  color: var(--vp-c-brand-1);
-  font-family: var(--vp-font-family-mono);
-  font-size: 13px;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-.tool-card .tool-claim {
-  margin-top: 8px;
-  font-size: 24px;
-  font-weight: 700;
-  line-height: 1.25;
-  letter-spacing: -0.03em;
-}
-
 .tool-card .tool-text {
-  margin-top: 8px;
+  margin-top: 12px;
   color: var(--vp-c-text-2);
   font-size: 14px;
   line-height: 1.6;
 }
 
 .tool-card .tool-command {
-  margin-top: 20px;
-  padding: 10px 14px;
-  border-radius: 8px;
-  background: var(--vp-c-bg);
   font-family: var(--vp-font-family-mono);
-  font-size: 13px;
+  font-size: 16px;
+  font-weight: 600;
 }
 
 p.tool-command span {
   color: var(--vp-c-text-3);
-}
-
-.vp-doc .tool-command code {
-  padding: 0;
-  background: none;
-  color: var(--vp-c-text-1);
 }
 
 .tool-card ul {
