@@ -297,6 +297,33 @@ static void min_max(ctx *x, opnd d, opnd a, opnd b, int is_max)
     sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), SLJIT_FR0, 0);
 }
 
+/* log2 of the size of an element of each IRA_ type. */
+static const uint8_t elem_shift[] = {
+    [IRA_F32] = 2, [IRA_I32] = 2, [IRA_F64] = 3, [IRA_U8] = 0, [IRA_I8] = 0,
+    [IRA_U16] = 1, [IRA_I16] = 1, [IRA_U32] = 2, [IRA_U8C] = 0,
+};
+
+/* ToUint8Clamp of `src` into R3, as JS_ToUint8ClampFree: NaN and below 0 give 0, above 255 gives 255, else the
+   nearest integer, ties to even: x + 2^52 - 2^52 rounds so below 2^52. Uses FR0 and FR1. */
+static void to_uint8_clamp(ctx *x, opnd src)
+{
+    struct sljit_compiler *c = x->c;
+    sljit_emit_op1(c, SLJIT_MOV, SLJIT_R3, 0, SLJIT_IMM, 0);
+    sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR0, 0, O(src));
+    sljit_emit_fset64(c, SLJIT_FR1, 0.0);
+    struct sljit_jump *low = sljit_emit_fcmp(c, SLJIT_UNORDERED_OR_LESS_EQUAL, SLJIT_FR0, 0, SLJIT_FR1, 0);
+    sljit_emit_op1(c, SLJIT_MOV, SLJIT_R3, 0, SLJIT_IMM, 255);
+    sljit_emit_fset64(c, SLJIT_FR1, 255.0);
+    struct sljit_jump *high = sljit_emit_fcmp(c, SLJIT_ORDERED_GREATER, SLJIT_FR0, 0, SLJIT_FR1, 0);
+    sljit_emit_fset64(c, SLJIT_FR1, 4503599627370496.0);
+    sljit_emit_fop2(c, SLJIT_ADD_F64, SLJIT_FR0, 0, SLJIT_FR0, 0, SLJIT_FR1, 0);
+    sljit_emit_fop2(c, SLJIT_SUB_F64, SLJIT_FR0, 0, SLJIT_FR0, 0, SLJIT_FR1, 0);
+    sljit_emit_fop1(c, SLJIT_CONV_S32_FROM_F64, SLJIT_R3, 0, SLJIT_FR0, 0);
+    struct sljit_label *done = sljit_emit_label(c);
+    sljit_set_label(low, done);
+    sljit_set_label(high, done);
+}
+
 /* The pointer and the length of an array into R1 and R2. */
 static void array(ctx *x, uint16_t slot)
 {
@@ -417,18 +444,30 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, SLJIT_FR1, 0, SLJIT_R0, 0);
             struct sljit_jump *frac = sljit_emit_fcmp(c, SLJIT_UNORDERED_OR_NOT_EQUAL, SLJIT_FR1, 0, O(a));
             struct sljit_jump *out = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_R2, 0);
+            sljit_s32 at = SLJIT_MEM2(SLJIT_R1, SLJIT_R0);
+            sljit_sw shift = elem_shift[arr_type[o->c]];
             switch (arr_type[o->c]) {
             case IRA_F32:
-                sljit_emit_fop1(c, SLJIT_MOV_F32, SLJIT_FR0, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 2);
+                sljit_emit_fop1(c, SLJIT_MOV_F32, SLJIT_FR0, 0, at, shift);
                 sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_F32, O(d), SLJIT_FR0, 0);
                 break;
-            case IRA_I32:
-                sljit_emit_op1(c, SLJIT_MOV_S32, SLJIT_R3, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 2);
+            case IRA_F64:
+                sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), at, shift);
+                break;
+            case IRA_U32:
+                /* above 2^31 a Uint32 element is a positive double */
+                sljit_emit_op1(c, SLJIT_MOV_U32, SLJIT_R3, 0, at, shift);
+                sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, O(d), SLJIT_R3, 0);
+                break;
+            default: {
+                static const sljit_s32 load[] = {
+                    [IRA_I32] = SLJIT_MOV_S32, [IRA_U8] = SLJIT_MOV_U8, [IRA_I8] = SLJIT_MOV_S8,
+                    [IRA_U16] = SLJIT_MOV_U16, [IRA_I16] = SLJIT_MOV_S16, [IRA_U8C] = SLJIT_MOV_U8,
+                };
+                sljit_emit_op1(c, load[arr_type[o->c]], SLJIT_R3, 0, at, shift);
                 sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_S32, O(d), SLJIT_R3, 0);
                 break;
-            default:
-                sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 3);
-                break;
+            }
             }
             struct sljit_jump *done = sljit_emit_jump(c, SLJIT_JUMP);
             struct sljit_label *dflt = sljit_emit_label(c);
@@ -439,8 +478,11 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             break;
         }
         case IR_STOREI: {
-            /* arrays[c][a] = regs[b]: an Int32Array stores ToInt32 of the value */
-            if (arr_type[o->c] == IRA_I32) {
+            /* arrays[c][a] = regs[b]: an integer array stores the low bits of ToInt32, a Uint8ClampedArray clamps */
+            int ty = arr_type[o->c];
+            if (ty == IRA_U8C) {
+                to_uint8_clamp(&x, b);
+            } else if (ty != IRA_F32 && ty != IRA_F64) {
                 to_int32(&x, b);
                 sljit_emit_op1(c, SLJIT_MOV, SLJIT_R3, 0, SLJIT_R0, 0);
             }
@@ -449,17 +491,16 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, SLJIT_FR1, 0, SLJIT_R0, 0);
             struct sljit_jump *frac = sljit_emit_fcmp(c, SLJIT_UNORDERED_OR_NOT_EQUAL, SLJIT_FR1, 0, O(a));
             struct sljit_jump *out = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_R2, 0);
-            switch (arr_type[o->c]) {
-            case IRA_F32:
+            sljit_s32 at = SLJIT_MEM2(SLJIT_R1, SLJIT_R0);
+            sljit_sw shift = elem_shift[ty];
+            if (ty == IRA_F32) {
                 sljit_emit_fop1(c, SLJIT_CONV_F32_FROM_F64, SLJIT_FR0, 0, O(b));
-                sljit_emit_fop1(c, SLJIT_MOV_F32, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 2, SLJIT_FR0, 0);
-                break;
-            case IRA_I32:
-                sljit_emit_op1(c, SLJIT_MOV32, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 2, SLJIT_R3, 0);
-                break;
-            default:
-                sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 3, O(b));
-                break;
+                sljit_emit_fop1(c, SLJIT_MOV_F32, at, shift, SLJIT_FR0, 0);
+            } else if (ty == IRA_F64) {
+                sljit_emit_fop1(c, SLJIT_MOV_F64, at, shift, O(b));
+            } else {
+                sljit_s32 store = shift == 0 ? SLJIT_MOV_U8 : shift == 1 ? SLJIT_MOV_U16 : SLJIT_MOV32;
+                sljit_emit_op1(c, store, at, shift, SLJIT_R3, 0);
             }
             struct sljit_label *skip = sljit_emit_label(c);
             sljit_set_label(out, skip);

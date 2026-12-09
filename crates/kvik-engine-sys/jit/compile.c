@@ -6,10 +6,10 @@
    the machine code when the guards hold: the argument kinds, the captured variables (read at each entry), and the
    Math functions it calls. Anything else, and every function outside the subset, runs in the interpreter as before.
 
-   The subset: numbers and booleans, Float32Array, Int32Array, and Float64Array elements read as `a[i] ?? constant`
-   and written as `a[i] = v`, Math functions, `.fill(v)` of a typed array, loops, calls to other functions of the
-   subset (inlined), and captured variables that hold numbers, typed arrays, or functions, read but not written. No
-   objects, strings, closures, exceptions, or `this`.
+   The subset: numbers and booleans, default parameters, elements of typed arrays (each class but the BigInt and
+   Float16 ones) read as `a[i] ?? constant` and written as `a[i] = v`, Math functions, `.fill(v)` of a typed array,
+   loops, calls to other functions of the subset (inlined), and captured variables that hold numbers, typed arrays, or
+   functions, read but not written. No objects, strings, closures, exceptions, or `this`.
 
    KVIK_JIT=0 turns the JIT off. KVIK_JIT_LOG=1 prints each decision to stderr. */
 
@@ -261,6 +261,12 @@ static int kj_array_type(JSObject *p)
     case JS_CLASS_FLOAT32_ARRAY: return IRA_F32;
     case JS_CLASS_INT32_ARRAY: return IRA_I32;
     case JS_CLASS_FLOAT64_ARRAY: return IRA_F64;
+    case JS_CLASS_UINT8_ARRAY: return IRA_U8;
+    case JS_CLASS_INT8_ARRAY: return IRA_I8;
+    case JS_CLASS_UINT16_ARRAY: return IRA_U16;
+    case JS_CLASS_INT16_ARRAY: return IRA_I16;
+    case JS_CLASS_UINT32_ARRAY: return IRA_U32;
+    case JS_CLASS_UINT8C_ARRAY: return IRA_U8C;
     default: return -1;
     }
 }
@@ -545,19 +551,40 @@ static void kj_fill_f32(const irarr *a, double v)
         a->ptr[i] = x;
 }
 
+/* ToUint32 of v, as JS_ToUint32 gives it to fill. */
+static uint32_t kj_uint32(double v)
+{
+    if (!isfinite(v))
+        return 0;
+    double m = fmod(trunc(v), 4294967296.0);
+    if (m < 0)
+        m += 4294967296.0;
+    return (uint32_t)m;
+}
+
 static void kj_fill_i32(const irarr *a, double v)
 {
-    int32_t x;
-    if (!isfinite(v))
-        x = 0;
-    else {
-        double m = fmod(trunc(v), 4294967296.0);
-        if (m < 0)
-            m += 4294967296.0;
-        x = (int32_t)(uint32_t)m;
-    }
+    uint32_t x = kj_uint32(v);
     for (size_t i = 0; i < a->len; i++)
-        ((int32_t *)a->ptr)[i] = x;
+        ((uint32_t *)a->ptr)[i] = x;
+}
+
+static void kj_fill_i16(const irarr *a, double v)
+{
+    uint16_t x = (uint16_t)kj_uint32(v);
+    for (size_t i = 0; i < a->len; i++)
+        ((uint16_t *)a->ptr)[i] = x;
+}
+
+static void kj_fill_i8(const irarr *a, double v)
+{
+    memset(a->ptr, (uint8_t)kj_uint32(v), a->len);
+}
+
+/* ToUint8Clamp, as JS_ToUint8ClampFree: NaN and below 0 give 0, above 255 gives 255, else the nearest, ties to even */
+static void kj_fill_u8c(const irarr *a, double v)
+{
+    memset(a->ptr, isnan(v) || v < 0 ? 0 : v > 255 ? 255 : (int)lrint(v), a->len);
 }
 
 static void kj_fill_f64(const irarr *a, double v)
@@ -1013,8 +1040,14 @@ static int kj_body(T *t, F *f)
             } else if (fnv.k == V_FILL && n == 1 && a[0].k == V_NUM) {
                 irop o = kj_op(IR_FILL, 0, a[0].r, 0);
                 o.c = fnv.r;
-                uint8_t ty = t->arr_type[fnv.r];
-                o.fn = ty == IRA_F32 ? (void *)kj_fill_f32 : ty == IRA_I32 ? (void *)kj_fill_i32 : (void *)kj_fill_f64;
+                switch (t->arr_type[fnv.r]) {
+                case IRA_F32: o.fn = (void *)kj_fill_f32; break;
+                case IRA_F64: o.fn = (void *)kj_fill_f64; break;
+                case IRA_I32: case IRA_U32: o.fn = (void *)kj_fill_i32; break;
+                case IRA_I16: case IRA_U16: o.fn = (void *)kj_fill_i16; break;
+                case IRA_U8C: o.fn = (void *)kj_fill_u8c; break;
+                default: o.fn = (void *)kj_fill_i8; break;
+                }
                 kj_emit(t, o);
                 res = (sv){.k = V_ARR, .r = fnv.r};
             } else {

@@ -34,7 +34,7 @@ typedef struct {
 #define IR_SAVE_SLOTS 32
 
 /* The element type of an array slot. */
-enum { IRA_F32, IRA_I32, IRA_F64 };
+enum { IRA_F32, IRA_I32, IRA_F64, IRA_U8, IRA_I8, IRA_U16, IRA_I16, IRA_U32, IRA_U8C };
 
 /* How a run of the code ends: it returned `ret`, or an interrupt stopped it (its error is pending). */
 enum { IR_OK, IR_STOP };

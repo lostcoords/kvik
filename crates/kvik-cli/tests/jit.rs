@@ -314,3 +314,19 @@ fn compiled_code_that_writes_an_array_does_not_take_an_immutable_one() {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }
 }
+
+/// Each typed-array class through compiled stores, loads, and fill gives what Node gives on the edge values: `ToUint8Clamp`
+/// rounds ties to even, the integer classes wrap, `Uint32Array` elements above 2^31 stay positive. The functions are fresh
+/// for each class, so each class runs its own compiled code.
+#[test]
+fn every_typed_array_class_converts_as_the_interpreter_does() {
+    let on = on_and_off("classes", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in ["put", "get", "fill"] {
+        let compiled = on
+            .stderr
+            .lines()
+            .filter(|line| line.starts_with(&format!("kvik jit: compiled {function} (")))
+            .count();
+        assert_eq!(compiled, 9, "{function}:\n{}", on.stderr);
+    }
+}

@@ -28,7 +28,10 @@ const MATH1 = [
   'cbrt', 'log2', 'log10', 'expm1', 'log1p', 'sinh', 'cosh', 'tanh', 'fround',
 ]
 const MATH2 = ['atan2', 'pow', 'imul', 'hypot']
-const ARRAYS = ['Float64Array', 'Float32Array', 'Int32Array']
+const ARRAYS = [
+  'Float64Array', 'Float32Array', 'Int32Array', 'Uint32Array', 'Int16Array', 'Uint16Array', 'Int8Array', 'Uint8Array',
+  'Uint8ClampedArray',
+]
 
 /**
  * The generator of mulberry32: a float in [0, 1) at each call.
