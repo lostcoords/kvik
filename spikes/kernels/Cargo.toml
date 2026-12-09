@@ -1,0 +1,18 @@
+[package]
+name = "kernel-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+
+[build-dependencies]
+cc = "1"
+
+[workspace]
