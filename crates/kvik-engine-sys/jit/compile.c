@@ -2,7 +2,7 @@
 
    kvik.c includes this file after quickjs.c, so the internals of QuickJS are plain C structs here. JS_CallInternal
    calls kvik_jit_call for each call of a bytecode function (patches/0001-jit-hooks.patch). After a few calls,
-   the function is translated from its bytecode into the IR of irop.h and compiled by jit.c with SLJIT. Later calls run
+   the function is translated from its bytecode into the IR of ir.h and compiled by codegen.c with SLJIT. Later calls run
    the machine code when the guards hold: the argument kinds, the captured variables (read at each entry), and the
    Math functions it calls. Anything else, and every function outside the subset, runs in the interpreter as before.
 
@@ -600,6 +600,16 @@ static int kj_loc(int op, const uint8_t *arg)
     return get_u16(arg);
 }
 
+/* The parameter that a put_arg or set_arg writes. */
+static int kj_arg(int op, const uint8_t *arg)
+{
+    if (op >= OP_put_arg0 && op <= OP_put_arg3)
+        return op - OP_put_arg0;
+    if (op >= OP_set_arg0 && op <= OP_set_arg3)
+        return op - OP_set_arg0;
+    return get_u16(arg);
+}
+
 /* The push of a number constant at p: 1 with *out set, or 0 when the opcode is not one. */
 static int kj_push_num(T *t, JSFunctionBytecode *b, const uint8_t *p, sv *out)
 {
@@ -713,6 +723,22 @@ static int kj_body(T *t, F *f)
             PUSH(f->args[idx]);
             break;
         }
+        case OP_put_arg: case OP_put_arg0: case OP_put_arg1: case OP_put_arg2: case OP_put_arg3:
+        case OP_set_arg: case OP_set_arg0: case OP_set_arg1: case OP_set_arg2: case OP_set_arg3: {
+            int idx = kj_arg(op, arg);
+            sv v = POP();
+            /* kj_translate gave each written parameter a register of its own */
+            sv *p = &f->args[idx];
+            if (idx >= f->argc || p->k != V_NUM || v.k != V_NUM || v.isbool != p->isbool)
+                return kj_fail(t, "a parameter written with another kind, at %d", pos);
+            kj_unalias(t, st, sp, p->r);
+            if (v.r != p->r)
+                kj_emit(t, kj_op(IR_MOV, p->r, v.r, 0));
+            v.r = p->r;
+            if (op == OP_set_arg || (op >= OP_set_arg0 && op <= OP_set_arg3))
+                PUSH(v);
+            break;
+        }
 
         case OP_get_var_ref: case OP_get_var_ref_check:
         case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3: {
@@ -814,14 +840,15 @@ static int kj_body(T *t, F *f)
             PUSH(kj_num(d));
             break;
         }
-        case OP_post_inc: case OP_inc: {
+        case OP_post_inc: case OP_inc: case OP_post_dec: case OP_dec: {
             sv x = POP();
             /* x++ gives ToNumber(x): a boolean stays in the interpreter */
             if (x.k != V_NUM || x.isbool)
-                return kj_fail(t, "++ of a value that is not a number", 0);
+                return kj_fail(t, "++ or -- of a value that is not a number", 0);
             uint16_t d = kj_reg(t);
-            kj_emit(t, kj_op(IR_ADD, d, x.r, kj_const(t, 1)));
-            if (op == OP_post_inc)
+            int up = op == OP_post_inc || op == OP_inc;
+            kj_emit(t, kj_op(up ? IR_ADD : IR_SUB, d, x.r, kj_const(t, 1)));
+            if (op == OP_post_inc || op == OP_post_dec)
                 PUSH(x);
             PUSH(kj_num(d));
             break;
@@ -995,6 +1022,19 @@ static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
     memcpy(f.args, args, argc * sizeof(sv));
     for (int i = 0; i < b->var_count; i++)
         f.loc[i] = kj_reg(t);
+    /* A written parameter gets a register of its own: the caller may pass the register of one of its locals. */
+    for (int pos = 0; pos < len; pos += short_opcode_info(b->byte_code_buf[pos]).size) {
+        int op = b->byte_code_buf[pos];
+        if ((op >= OP_put_arg0 && op <= OP_put_arg3) || (op >= OP_set_arg0 && op <= OP_set_arg3) || op == OP_put_arg ||
+            op == OP_set_arg) {
+            int idx = kj_arg(op, b->byte_code_buf + pos + 1);
+            if (idx < argc && f.args[idx].k == V_NUM && f.args[idx].r == args[idx].r) {
+                uint16_t r = kj_reg(t);
+                kj_emit(t, kj_op(IR_MOV, r, args[idx].r, 0));
+                f.args[idx].r = r;
+            }
+        }
+    }
     f.posmap = malloc((len + 1) * sizeof(int));
     for (int i = 0; i <= len; i++)
         f.posmap[i] = -1;

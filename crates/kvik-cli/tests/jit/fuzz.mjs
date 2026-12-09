@@ -1,0 +1,323 @@
+/**
+ * A differential fuzzer of the JIT (KVIK-61): random functions of the numeric subset, each run with the JIT on and
+ * off. Both outputs must be the same, bit for bit.
+ *
+ *   kvik run fuzz.mjs generate <seed> <count>              print a program of <count> cases
+ *   kvik run fuzz.mjs run <seed|random> <rounds> <count>   generate, run on and off, and compare
+ *
+ * `run` writes the programs to target/jit-fuzz in the current folder. On a difference, it saves the failing case alone
+ * as a reproducer there and exits with 1. It also fails when too few functions compiled: a fuzzer that the JIT
+ * rejects tests nothing.
+ */
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import path from 'node:path'
+
+const CONSTANTS = [
+  '0', '-0', '1', '-1', '2', '3', '0.5', '-1.5', '7', '31', '32', '255', '1e-7', '1e21', '2147483647', '-2147483648',
+  '2147483648', '4294967295', '4294967296', 'NaN', 'Infinity', '-Infinity', '1.7976931348623157e308', '5e-324',
+]
+const SMALL = ['0', '1', '2', '3', '5', '-1', '0.5', '1.5']
+const INDEXES = ['0', '1', '7', '8', '-1', '1.5', '-0', 'Infinity']
+const BINARY = ['+', '-', '*', '/', '%', '**', '&', '|', '^', '<<', '>>', '>>>']
+const COMPARE = ['<', '<=', '>', '>=', '===', '!==', '==', '!=']
+const ASSIGN = ['=', '=', '+=', '-=', '*=', '|=', '^=']
+const MATH1 = [
+  'sin', 'cos', 'tan', 'exp', 'log', 'sqrt', 'abs', 'floor', 'ceil', 'round', 'trunc', 'sign', 'atan', 'asin', 'acos',
+  'cbrt', 'log2', 'log10', 'expm1', 'log1p', 'sinh', 'cosh', 'tanh', 'fround',
+]
+const MATH2 = ['atan2', 'pow', 'imul', 'hypot']
+const ARRAYS = ['Float64Array', 'Float32Array', 'Int32Array']
+
+/**
+ * The generator of mulberry32: a float in [0, 1) at each call.
+ * @param {number} seed
+ * @returns {() => number}
+ */
+function random(seed) {
+  let state = seed >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/**
+ * The source of case k: a helper, a function that may inline it, and its calls, in a block of their own.
+ * @param {number} k
+ * @param {() => number} r
+ * @returns {string}
+ */
+function generateCase(k, r) {
+  /** @type {<T>(list: T[]) => T} */
+  const pick = (list) => list[Math.floor(r() * list.length)]
+
+  /** The names that an expression may read, the locals it may write, the arrays, and the loop variables. */
+  const scope = { reads: [], writes: [], arrays: [], loops: [], helper: null }
+
+  /**
+   * A number constant, in parentheses when it is negative.
+   * @param {string[]} list
+   * @returns {string}
+   */
+  const constant = (list) => {
+    const c = pick(list)
+    return c.startsWith('-') ? `(${c})` : c
+  }
+
+  /**
+   * An index: a loop variable, an integer of an expression, or a constant at or past the edges. A store never takes
+   * NaN: QuickJS-NG gives a typed array a property "NaN", which the spec and the JIT do not.
+   * @param {number} depth
+   * @param {boolean} store
+   * @returns {string}
+   */
+  const index = (depth, store) => {
+    const roll = r()
+    if (!store && roll < 0.05) return 'NaN'
+    if (scope.loops.length && roll < 0.4) return roll < 0.25 ? pick(scope.loops) : `(${pick(scope.loops)} + 1)`
+    if (roll < 0.6) return `(${expr(depth)} & 7)`
+    if (roll < 0.75) return `(${expr(depth)} | 0)`
+    return constant(INDEXES)
+  }
+
+  /**
+   * A number expression.
+   * @param {number} depth
+   * @returns {string}
+   */
+  const expr = (depth) => {
+    const roll = r()
+    if (depth <= 0 || roll < 0.25) return r() < 0.6 && scope.reads.length ? pick(scope.reads) : constant(CONSTANTS)
+    if (roll < 0.52) return `(${expr(depth - 1)} ${pick(BINARY)} ${expr(depth - 1)})`
+    if (roll < 0.57) return `(-${expr(depth - 1)})`
+    if (roll < 0.67) return `Math.${pick(MATH1)}(${expr(depth - 1)})`
+    if (roll < 0.72) return `Math.${pick(MATH2)}(${expr(depth - 1)}, ${expr(depth - 1)})`
+    if (roll < 0.78) {
+      const args = []
+      for (let n = 1 + Math.floor(r() * 3); n > 0; n--) args.push(expr(depth - 1))
+      return `Math.${pick(['min', 'max'])}(${args.join(', ')})`
+    }
+    if (roll < 0.88 && scope.arrays.length) return `(${pick(scope.arrays)}[${index(depth - 1, false)}] ?? ${constant(SMALL)})`
+    if (roll < 0.94 && scope.helper) return `${scope.helper}(${expr(depth - 1)}, ${expr(depth - 1)})`
+    if (roll < 0.97 && scope.writes.length) {
+      const name = pick(scope.writes)
+      const form = r()
+      if (form < 0.4) return `(${name} ${pick(ASSIGN)} ${expr(depth - 1)})`
+      return form < 0.8 ? `(${name}${pick(['++', '--'])})` : `(${pick(['++', '--'])}${name})`
+    }
+    return `(${cond(depth - 1)} ? ${expr(depth - 1)} : ${expr(depth - 1)})`
+  }
+
+  /**
+   * A condition.
+   * @param {number} depth
+   * @returns {string}
+   */
+  const cond = (depth) => {
+    const roll = r()
+    if (depth > 0 && roll < 0.15) return `(${cond(depth - 1)} ${pick(['&&', '||'])} ${cond(depth - 1)})`
+    return `(${expr(depth)} ${pick(COMPARE)} ${expr(depth)})`
+  }
+
+  /**
+   * A statement, indented by pad.
+   * @param {number} depth
+   * @param {string} pad
+   * @returns {string}
+   */
+  const statement = (depth, pad) => {
+    const roll = r()
+    if (depth > 0 && roll < 0.15 && scope.loops.length < 2) {
+      const name = scope.loops.length ? 'j' : 'i'
+      const end = pick(['0', '1', '3', '5'])
+      scope.loops.push(name)
+      scope.reads.push(name)
+      const body = block(depth - 1, `${pad}  `, 1 + Math.floor(r() * 3))
+      scope.loops.pop()
+      scope.reads.pop()
+      return `${pad}for (let ${name} = 0; ${name} < ${end}; ${name}++) {\n${body}${pad}}\n`
+    }
+    if (depth > 0 && roll < 0.3) {
+      const yes = block(depth - 1, `${pad}  `, 1 + Math.floor(r() * 2))
+      const no = r() < 0.5 ? ` else {\n${block(depth - 1, `${pad}  `, 1)}${pad}}` : ''
+      return `${pad}if (${cond(2)}) {\n${yes}${pad}}${no}\n`
+    }
+    if (roll < 0.4 && scope.arrays.length) return `${pad}${pick(scope.arrays)}[${index(2, true)}] = ${expr(3)};\n`
+    if (roll < 0.42 && scope.arrays.length) return `${pad}${pick(scope.arrays)}.fill(${expr(2)});\n`
+    if (roll < 0.47 && scope.loops.length) return `${pad}if (${cond(1)}) ${pick(['break', 'continue'])};\n`
+    if (roll < 0.55) return `${pad}${pick(scope.writes)}${pick(['++', '++', '--'])};\n`
+    return `${pad}${pick(scope.writes)} ${pick(ASSIGN)} ${expr(3)};\n`
+  }
+
+  /**
+   * Count statements, indented by pad.
+   * @param {number} depth
+   * @param {string} pad
+   * @param {number} count
+   * @returns {string}
+   */
+  const block = (depth, pad, count) => {
+    let text = ''
+    for (let n = 0; n < count; n++) text += statement(depth, pad)
+    return text
+  }
+
+  const kind = pick(ARRAYS)
+  const captured = pick(ARRAYS)
+  let source = `// case ${k}\n{\n`
+  source += `  let c0 = ${constant(SMALL)};\n  let c1 = ${constant(CONSTANTS)};\n`
+  source += `  let t0 = new ${captured}(8);\n  for (let n = 0; n < 8; n++) t0[n] = n * 0.75 - 2;\n`
+
+  if (r() < 0.5) {
+    scope.reads = ['x', 'y', 'c0', 'c1']
+    scope.arrays = r() < 0.5 ? ['t0'] : []
+    scope.writes = ['x']
+    source += `  function h${k}(x, y) {\n${r() < 0.3 ? block(1, '    ', 1) : ''}    return ${expr(3)};\n  }\n`
+    scope.helper = `h${k}`
+  }
+
+  scope.reads = ['p0', 'p1', 'p2', 'c0', 'c1']
+  scope.arrays = ['a', 't0']
+  scope.writes = r() < 0.3 ? ['p1'] : []
+  let body = ''
+  for (let n = 0, locals = 1 + Math.floor(r() * 3); n < locals; n++) {
+    body += `    let v${n} = ${expr(2)};\n`
+    scope.reads.push(`v${n}`)
+    scope.writes.push(`v${n}`)
+  }
+  body += block(3, '    ', 2 + Math.floor(r() * 4))
+  const end = r() < 0.1 ? '' : `    return ${r() < 0.5 ? pick(scope.writes) : expr(3)};\n`
+  source += `  function f${k}(p0, p1, p2, a) {\n${body}${end}  }\n`
+  source += `  const a = new ${kind}(8);\n  for (let n = 0; n < 8; n++) a[n] = 3 - n * 1.25;\n`
+
+  /** The arguments of each call: the first two compile the function, the others reach its guards and edges. */
+  const first = [constant(SMALL), constant(SMALL), constant(SMALL)]
+  for (let n = 0; n < 6; n++) {
+    const args = n < 2 ? first : [constant(CONSTANTS), constant(SMALL), constant(CONSTANTS)]
+    let array = 'a'
+    if (n >= 2 && r() < 0.1) args[Math.floor(r() * 3)] = pick(['"7"', 'undefined', 'true', 'null'])
+    if (n >= 2 && r() < 0.08) array = pick(['new Float32Array(8)', 'new Float64Array(3)', '[1, 2]'])
+    source += `  call("${k} ${n}", () => f${k}(${args.join(', ')}, ${array}), a, t0);\n`
+    if (n >= 2 && r() < 0.3) source += `  c0 = ${r() < 0.1 ? '"s"' : constant(CONSTANTS)};\n`
+    if (n >= 2 && r() < 0.05) source += `  t0 = new ${pick(ARRAYS)}(${pick(['8', '2'])});\n`
+  }
+  return `${source}}\n// end ${k}\n`
+}
+
+/** The functions that every program starts with: they print the bits of each value. */
+const PRELUDE = `const bits = new Float64Array(1);
+const words = new Uint32Array(bits.buffer);
+function show(v) {
+  if (typeof v !== "number") return typeof v + ":" + String(v);
+  bits[0] = v;
+  return words[1].toString(16) + "." + words[0].toString(16);
+}
+function dump(a) {
+  let s = "";
+  for (let n = 0; n < a.length; n++) s += show(a[n]) + ",";
+  return s;
+}
+function call(id, run, a, t0) {
+  try {
+    const r = run();
+    console.log(id, show(r), dump(a), dump(t0));
+  } catch (e) {
+    console.log(id, "E", e.name);
+  }
+}
+`
+
+/**
+ * A program of count cases from seed.
+ * @param {number} seed
+ * @param {number} count
+ * @returns {string}
+ */
+function generate(seed, count) {
+  const r = random(seed)
+  let program = `// kvik jit fuzz, seed ${seed}\n${PRELUDE}`
+  for (let k = 0; k < count; k++) program += generateCase(k, r)
+  return program
+}
+
+/**
+ * Run file with kvik and the JIT on or off.
+ * @param {string} kvik
+ * @param {string} file
+ * @param {boolean} jit
+ * @returns {{ status: number | null, signal: string | null, stdout: string, stderr: string }}
+ */
+function execute(kvik, file, jit) {
+  const env = { ...process.env, KVIK_JIT: jit ? '1' : '0', KVIK_JIT_MIN_OPS: '0', KVIK_JIT_LOG: '1' }
+  return spawnSync(kvik, ['run', file], { env, encoding: 'utf8', maxBuffer: 1 << 28 })
+}
+
+/**
+ * Generate rounds programs, from seed on, and compare their outputs with the JIT on and off.
+ * @param {number} seed
+ * @param {number} rounds
+ * @param {number} count
+ */
+function run(seed, rounds, count) {
+  const kvik = process.env.KVIK ?? process.execPath
+  const folder = path.join('target', 'jit-fuzz')
+  fs.mkdirSync(folder, { recursive: true })
+  let compiled = 0
+  let functions = 0
+
+  for (let round = 0; round < rounds; round++) {
+    const current = (seed + round) >>> 0
+    const program = generate(current, count)
+    const file = path.join(folder, `seed-${current}.mjs`)
+    fs.writeFileSync(file, program)
+    const on = execute(kvik, file, true)
+    const off = execute(kvik, file, false)
+    if (on.status !== 0 || off.status !== 0) {
+      console.error(`seed ${current}: kvik failed, on ${on.status ?? on.signal}, off ${off.status ?? off.signal}`)
+      console.error(on.stderr.split('\n').filter((line) => !line.startsWith('kvik jit:')).join('\n'))
+      process.exit(1)
+    }
+
+    const names = new Set(on.stderr.match(/kvik jit: compiled f\d+ /g))
+    compiled += names.size
+    functions += count
+
+    const left = on.stdout.split('\n')
+    const right = off.stdout.split('\n')
+    const line = left.findIndex((text, n) => text !== right[n])
+    if (line >= 0 || left.length !== right.length) {
+      const at = line >= 0 ? line : Math.min(left.length, right.length)
+      const k = Number((right[at] ?? left[at]).split(' ')[0])
+      const start = program.indexOf(`// case ${k}\n`)
+      const end = program.indexOf(`// end ${k}\n`)
+      const reproducer = path.join(folder, `case-${current}-${k}.mjs`)
+      fs.writeFileSync(reproducer, PRELUDE + program.slice(start, end))
+      console.error(`seed ${current}, case ${k}: the JIT differs from the interpreter`)
+      console.error(`  on:  ${left[at]}\n  off: ${right[at]}`)
+      console.error(`  reproducer: ${reproducer}`)
+      process.exit(1)
+    }
+    fs.unlinkSync(file)
+  }
+
+  console.log(`${rounds} rounds from seed ${seed}: ${compiled} of ${functions} functions compiled, all equal`)
+  if (compiled < functions * 0.4) {
+    console.error('fewer than 40% of the functions compiled: the fuzzer no longer reaches the JIT')
+    process.exit(1)
+  }
+}
+
+const mode = process.argv[2]
+if (mode === 'generate') {
+  process.stdout.write(generate(Number(process.argv[3]), Number(process.argv[4])))
+} else if (mode === 'run') {
+  const seed = process.argv[3] === 'random' ? Math.floor(Math.random() * 2 ** 32) : Number(process.argv[3])
+  run(seed, Number(process.argv[4] ?? 10), Number(process.argv[5] ?? 200))
+} else {
+  console.error('usage: fuzz.mjs generate <seed> <count> | run <seed|random> <rounds> <count>')
+  process.exit(2)
+}

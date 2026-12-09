@@ -38,6 +38,13 @@ run = [
 description = "Test the umbrella crate kvik with only its default features"
 run = "cargo test --package kvik"
 
+[tasks.fuzz-jit]
+description = "Compare random functions with the JIT on and off. Arguments: seed (or random), rounds, functions per round"
+run = [
+  "cargo build --release -p kvik-cli",
+  'KVIK=$PWD/target/release/kvik target/release/kvik run crates/kvik-cli/tests/jit/fuzz.mjs run {{arg(name="seed", default="random")}} {{arg(name="rounds", default="1000")}} {{arg(name="count", default="200")}}',
+]
+
 [tasks.bindgen]
 description = "Generate the bindings of kvik-engine-sys from quickjs.h, with stub C headers, so one file serves each 64-bit Unix target"
 dir = "crates/kvik-engine-sys"

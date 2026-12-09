@@ -212,3 +212,30 @@ fn the_interrupt_poll_keeps_the_values_of_the_compiled_code() {
     let on = on_and_off("poll", &[]);
     assert!(logged(&on, "compiled", "torus"), "{}", on.stderr);
 }
+
+/// 2000 random functions of the subset (`tests/jit/fuzz.mjs`, seed 1) give the same bits with the JIT on and off, and
+/// most of them compile, so the comparison reaches the JIT. `mise run fuzz-jit` runs more seeds.
+#[test]
+fn random_functions_give_the_same_bits_with_the_jit_on_and_off() {
+    let folder = kvik_core::testing::folder("kvik-cli-jit-fuzz");
+    let output = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .args([
+            "run",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/jit/fuzz.mjs"),
+            "run",
+            "1",
+            "10",
+            "200",
+        ])
+        .current_dir(&folder)
+        .env("KVIK", env!("CARGO_BIN_EXE_kvik"))
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
