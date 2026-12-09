@@ -94,6 +94,7 @@ typedef struct kjfunc {
     uint16_t arr_cls[KJ_MAX_ARRAYS];
     uint32_t fills;   /* the slots whose fill the code calls */
     uint32_t written; /* the slots that the code stores to or fills: their buffer must be mutable */
+    uint32_t lengths; /* the slots whose length the code reads */
     JSAtom fill;
     kcap *caps;
     int ncaps;
@@ -400,6 +401,30 @@ static int kj_fill_ok(JSObject *a, JSAtom fill)
         return (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT &&
                JS_VALUE_GET_OBJ(v)->class_id == JS_CLASS_C_FUNCTION &&
                JS_VALUE_GET_OBJ(v)->u.cfunc.c_function.generic == js_typed_array_fill;
+    }
+    return 0;
+}
+
+/* a.length is the count of its elements: the own length of a plain array, or the native getter of typed arrays. Runs
+   no JS. */
+static int kj_length_ok(JSObject *a)
+{
+    if (a->class_id == JS_CLASS_ARRAY) {
+        /* `a.length = n` past the elements keeps a fast array */
+        JSValue len = a->prop[0].u.value;
+        return JS_VALUE_GET_TAG(len) == JS_TAG_INT && (uint32_t)JS_VALUE_GET_INT(len) == a->u.array.count;
+    }
+    if (typed_array_is_oob(a))
+        return 0;
+    for (JSObject *o = a; o; o = o->shape->proto) {
+        if (o->is_exotic && !o->fast_array)
+            return 0;
+        JSProperty *pr;
+        JSShapeProperty *prs = find_own_property(&pr, o, JS_ATOM_length);
+        if (!prs)
+            continue;
+        JSObject *g = (prs->flags & JS_PROP_TMASK) == JS_PROP_GETSET ? pr->u.getset.getter : NULL;
+        return g && g->class_id == JS_CLASS_C_FUNCTION && g->u.cfunc.c_function.getter == js_typed_array_get_length;
     }
     return 0;
 }
@@ -1057,6 +1082,18 @@ static int kj_body(T *t, F *f)
                 next = l;
             break;
         }
+        case OP_get_length: {
+            sv a = POP();
+            if (a.k != V_ARR || !kj_length_ok(t->k.arrobj[a.r]))
+                return kj_fail(t, "a length that is not the one of an array, at %d", pos);
+            t->k.lengths |= 1u << a.r;
+            uint16_t d = kj_reg(t);
+            irop o = kj_op(IR_LEN, d, 0, 0);
+            o.c = a.r;
+            kj_emit(t, o);
+            PUSH(kj_num(d));
+            break;
+        }
         case OP_put_array_el: {
             sv v = kj_value(t, POP()), i = POP(), a = POP();
             if (a.k != V_ARR || i.k != V_NUM || i.isbool || v.k != V_NUM || t->arr_type[a.r] == IRA_JSV)
@@ -1455,9 +1492,12 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
             srcs[i] = fo->u.func.var_refs;
         }
     }
-    for (int s = 0; s < KJ_MAX_ARRAYS; s++)
+    for (int s = 0; s < KJ_MAX_ARRAYS; s++) {
         if ((k->fills >> s & 1) && !kj_fill_ok(k->arrobj[s], k->fill))
             return 0;
+        if ((k->lengths >> s & 1) && !kj_length_ok(k->arrobj[s]))
+            return 0;
+    }
     for (int i = 0; i < k->nprops; i++)
         if (!kj_prop_ok(&k->props[i]))
             return 0;

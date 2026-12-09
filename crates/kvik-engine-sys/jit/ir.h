@@ -13,6 +13,7 @@ enum {
     IR_XOR, IR_SAR, IR_SHR, IR_IMUL,
     IR_JNOT,  /* jump when !(a <cond c> b) */
     IR_LOADJ, /* d = element a of the plain array of slot c, or b (IR_NONE: none) for undefined and null; else bail */
+    IR_LEN,   /* d = the length of the array of slot c */
 };
 
 /* No register: IR_LOADJ with no default. */

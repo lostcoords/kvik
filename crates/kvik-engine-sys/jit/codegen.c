@@ -96,6 +96,7 @@ static int uses(const irop *o, uint16_t *out)
         out[0] = o->d; out[1] = o->a; out[2] = o->b; return 3;
     case IR_LOADI: out[0] = o->d; out[1] = o->a; out[2] = o->b; return 3;
     case IR_LOADJ: out[0] = o->d; out[1] = o->a; out[2] = o->b; return o->b == IR_NONE ? 2 : 3;
+    case IR_LEN: out[0] = o->d; return 1;
     case IR_STOREI: out[0] = o->a; out[1] = o->b; return 2;
     case IR_FILL: out[0] = o->a; return 1;
     case IR_JNOT: out[0] = o->a; out[1] = o->b; return 2;
@@ -482,6 +483,10 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             sljit_set_label(done, sljit_emit_label(c));
             break;
         }
+        case IR_LEN:
+            array(&x, o->c);
+            sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, O(d), SLJIT_R2, 0);
+            break;
         case IR_LOADJ: {
             /* d = the number in element a of a plain array; a fraction, an index out of range, or another value bails:
                the prototype chain, a getter, or a string would need the interpreter */

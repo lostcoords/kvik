@@ -106,6 +106,7 @@ function generateCase(k, r) {
       for (let n = 1 + Math.floor(r() * 3); n > 0; n--) args.push(expr(depth - 1))
       return `Math.${pick(['min', 'max'])}(${args.join(', ')})`
     }
+    if (roll < 0.8 && scope.arrays.length + scope.plain.length) return `${pick([...scope.arrays, ...scope.plain])}.length`
     if (roll < 0.83 && scope.plain.length) {
       const read = `${pick(scope.plain)}[${index(depth - 1)}]`
       return r() < 0.5 ? read : `(${read} ?? ${constant(SMALL)})`

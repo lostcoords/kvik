@@ -358,3 +358,13 @@ fn logical_not_and_null_checks_give_the_values_of_the_interpreter() {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }
 }
+
+/// `a.length` in compiled code is the count of the elements; a plain array whose length passed its elements, a typed
+/// array with its own length, or a replaced getter fails a guard and the interpreter reads the length.
+#[test]
+fn the_length_of_an_array_is_read_by_compiled_code_while_it_is_the_count_of_its_elements() {
+    let on = on_and_off("length", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in ["sum", "count"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+}
