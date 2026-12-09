@@ -85,7 +85,8 @@ typedef struct kjfunc {
     uint16_t param_r[KJ_MAX_PARAMS]; /* register or array slot */
     JSObject *arrobj[KJ_MAX_ARRAYS]; /* the arrays of this entry */
     uint16_t arr_cls[KJ_MAX_ARRAYS];
-    uint32_t fills; /* the slots whose fill the code calls */
+    uint32_t fills;   /* the slots whose fill the code calls */
+    uint32_t written; /* the slots that the code stores to or fills: their buffer must be mutable */
     JSAtom fill;
     kcap *caps;
     int ncaps;
@@ -1248,6 +1249,9 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
 
     k = malloc(sizeof *k);
     *k = t.k;
+    for (int i = 0; i < t.nops; i++)
+        if (t.ops[i].kind == IR_STOREI || t.ops[i].kind == IR_FILL)
+            k->written |= 1u << t.ops[i].c;
     k->fn = fn;
     k->code_size = size;
     k->ctx = ctx;
@@ -1324,6 +1328,9 @@ static int kj_take_array(kjfunc *k, int s, JSValueConst v)
     if (JS_VALUE_GET_TAG(v) != JS_TAG_OBJECT || JS_VALUE_GET_OBJ(v)->class_id != k->arr_cls[s])
         return 0;
     JSObject *a = JS_VALUE_GET_OBJ(v);
+    /* the interpreter ignores a store to an immutable buffer, and fill throws */
+    if ((k->written >> s & 1) && typed_array_is_immutable(a))
+        return 0;
     k->env.arrays[s] = (irarr){a->u.array.u.float_ptr, a->u.array.count};
     k->arrobj[s] = a;
     return 1;

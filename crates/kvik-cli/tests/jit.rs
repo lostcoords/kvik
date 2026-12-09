@@ -304,3 +304,13 @@ fn default_parameters_compile_and_a_parameter_written_after_a_branch_does_not() 
         on.stderr
     );
 }
+
+/// Compiled code that stores to or fills an array does not take one on an immutable buffer: the interpreter ignores the
+/// store, and fill throws.
+#[test]
+fn compiled_code_that_writes_an_array_does_not_take_an_immutable_one() {
+    let on = on_and_off("immutable", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in ["store", "fill"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+}
