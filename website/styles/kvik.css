@@ -394,6 +394,79 @@ p.tool-command span {
   overflow-x: auto;
 }
 
+.kvik-cat {
+  display: block;
+  background-color: var(--vp-c-text-1);
+  mask: url("/logo.svg") center / contain no-repeat;
+}
+
+.terminal-cat {
+  position: relative;
+  padding-top: 64px;
+}
+
+.terminal-cat::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  right: 32px;
+  width: 64px;
+  height: 64px;
+  background-color: var(--vp-c-text-1);
+  mask: url("/logo.svg") center bottom / contain no-repeat;
+}
+
+.vp-doc .terminal-cat .terminal-frame {
+  margin-top: 0;
+}
+
+.not-found {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 96px 24px 128px;
+  text-align: center;
+}
+
+.not-found .kvik-cat {
+  width: 160px;
+  height: 160px;
+}
+
+.not-found-code {
+  margin-top: 32px;
+  color: var(--vp-c-brand-1);
+  font-family: var(--vp-font-family-mono);
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.not-found h1 {
+  margin: 8px 0 4px;
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.not-found p:not(.not-found-code) {
+  margin-top: 12px;
+  color: var(--vp-c-text-2);
+  font-size: 18px;
+}
+
+.not-found-home {
+  margin-top: 32px;
+  padding: 10px 20px;
+  border-radius: 20px;
+  background: var(--vp-button-brand-bg);
+  color: var(--vp-button-brand-text);
+  font-weight: 600;
+}
+
+.not-found-home:hover {
+  background: var(--vp-button-brand-hover-bg);
+}
+
 @media (max-width: 959px) {
   .VPHome .vp-doc pre,
   .VPHome .vp-doc pre code {

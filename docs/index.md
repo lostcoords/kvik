@@ -40,6 +40,8 @@ hero:
 
 :::
 
+<div class="terminal-cat">
+
 <pre class="terminal-frame" aria-label="Running, testing, and compiling todocat">
 $ kvik run todocat.ts src
 cli.ts:3: // TODO: read the token from config
@@ -77,6 +79,8 @@ $ ./todocat src
        ( ^.^ )
         &gt; ♥ &lt;
 </pre>
+
+</div>
 
 </div>
 
