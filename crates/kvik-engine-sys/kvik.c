@@ -1,7 +1,9 @@
-/* A unity build of QuickJS-NG, unchanged, with the helpers of kvik that read its module records. quickjs.h has no
-   API for the status of a module; an upstream JS_GetModuleStatus would replace this file. */
+/* A unity build of QuickJS-NG with the patches of patches/, the kernel tier of kernel/, and the helpers of kvik that
+   read its module records. quickjs.h has no API for the status of a module; an upstream JS_GetModuleStatus would
+   replace those helpers. */
 
 #include "quickjs/quickjs.c"
+#include "kernel/kernel.c"
 
 /* The result of kvik_module_sync_check. */
 enum { KVIK_SYNC_OK, KVIK_SYNC_CYCLE, KVIK_SYNC_ASYNC };

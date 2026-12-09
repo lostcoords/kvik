@@ -911,6 +911,10 @@ typedef struct JSFunctionBytecode {
     int pc2line_len;
     uint8_t *pc2line_buf;
     char *source;
+    /* kvik: the machine code of this function, when it fits the kernel subset (kernel/kernel.c) */
+    struct kkernel *kvik_kernel;
+    uint32_t kvik_kernel_calls;
+    uint8_t kvik_kernel_state;
 } JSFunctionBytecode;
 
 typedef struct JSBoundFunction {
@@ -1296,6 +1300,10 @@ static JSAtom __JS_NewAtomInit(JSRuntime *rt, const char *str, int len,
                                int atom_type);
 static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p);
 static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b);
+/* kvik: kernel/kernel.c */
+static int kvik_kernel_call(JSContext *ctx, JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv,
+                            JSValue *ret);
+static void kvik_kernel_free(JSRuntime *rt, JSFunctionBytecode *b);
 static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
                                   JSValueConst this_obj,
                                   int argc, JSValueConst *argv, int flags);
@@ -18381,6 +18389,13 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
                          argv, flags);
     }
     b = p->u.func.function_bytecode;
+
+    /* kvik: run the kernel of the function when it has one and its guards hold */
+    if (b->kvik_kernel_state != 2 && !(flags & JS_CALL_FLAG_CONSTRUCTOR)) {
+        JSValue kernel_ret;
+        if (kvik_kernel_call(caller_ctx, p, b, argc, argv, &kernel_ret))
+            return kernel_ret;
+    }
 
     if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
         arg_allocated_size = b->arg_count;
@@ -37631,6 +37646,7 @@ static JSValue js_create_function(JSContext *ctx, JSFunctionDef *fd)
 
 static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
 {
+    kvik_kernel_free(rt, b);
     int i;
 
     if (b->byte_code_buf)
