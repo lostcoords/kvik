@@ -263,22 +263,23 @@ static void min_max(ctx *x, opnd d, opnd a, opnd b, int is_max)
                                                 SLJIT_FR0, 0, SLJIT_FR1, 0);
     struct sljit_jump *take_b = sljit_emit_fcmp(c, is_max ? SLJIT_ORDERED_LESS : SLJIT_ORDERED_GREATER,
                                                 SLJIT_FR0, 0, SLJIT_FR1, 0);
-    struct sljit_jump *nan = sljit_emit_fcmp(c, SLJIT_UNORDERED, SLJIT_FR0, 0, SLJIT_FR1, 0);
+    /* NaN: the first NaN, bits unchanged, as js_math_min_max. */
+    struct sljit_jump *a_nan = sljit_emit_fcmp(c, SLJIT_UNORDERED, SLJIT_FR0, 0, SLJIT_FR0, 0);
+    struct sljit_jump *b_nan = sljit_emit_fcmp(c, SLJIT_UNORDERED, SLJIT_FR1, 0, SLJIT_FR1, 0);
     /* Equal: the sign bits decide, OR for min and AND for max. */
     sljit_emit_fcopy(c, SLJIT_COPY_FROM_F64, SLJIT_FR0, SLJIT_R1);
     sljit_emit_fcopy(c, SLJIT_COPY_FROM_F64, SLJIT_FR1, SLJIT_R2);
     sljit_emit_op2(c, is_max ? SLJIT_AND : SLJIT_OR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R2, 0);
     sljit_emit_fcopy(c, SLJIT_COPY_TO_F64, SLJIT_FR0, SLJIT_R1);
     struct sljit_jump *done1 = sljit_emit_jump(c, SLJIT_JUMP);
-    sljit_set_label(nan, sljit_emit_label(c));
-    sljit_emit_fop2(c, SLJIT_ADD_F64, SLJIT_FR0, 0, SLJIT_FR0, 0, SLJIT_FR1, 0);
-    struct sljit_jump *done2 = sljit_emit_jump(c, SLJIT_JUMP);
-    sljit_set_label(take_b, sljit_emit_label(c));
+    struct sljit_label *b_label = sljit_emit_label(c);
+    sljit_set_label(take_b, b_label);
+    sljit_set_label(b_nan, b_label);
     sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_FR1, 0);
     struct sljit_label *done = sljit_emit_label(c);
     sljit_set_label(take_a, done);
+    sljit_set_label(a_nan, done);
     sljit_set_label(done1, done);
-    sljit_set_label(done2, done);
     sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), SLJIT_FR0, 0);
 }
 
