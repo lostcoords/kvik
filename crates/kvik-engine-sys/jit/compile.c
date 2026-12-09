@@ -21,9 +21,7 @@
 
 _Static_assert(sizeof(JSValue) == 1 << IR_JSV_SHIFT && offsetof(JSValue, tag) == IR_JSV_TAG,
                "the code reads the elements of a plain array as ir.h says");
-_Static_assert(JS_TAG_INT == IR_TAG_INT && JS_TAG_FLOAT64 == IR_TAG_FLOAT64 && JS_TAG_NULL == IR_TAG_NULL &&
-                   JS_TAG_UNDEFINED == IR_TAG_UNDEFINED,
-               "the tags of ir.h");
+_Static_assert(JS_TAG_INT == IR_TAG_INT && JS_TAG_FLOAT64 == IR_TAG_FLOAT64, "the tags of ir.h");
 
 #define KJ_MAX_STACK 64
 #define KJ_MAX_ARRAYS IR_MAX_ARRAYS
@@ -1074,7 +1072,8 @@ static int kj_body(T *t, F *f)
             if (!with_default && !plain)
                 return kj_fail(t, "an element read without a constant ?? default, at %d", pos);
             uint16_t d = kj_reg(t);
-            irop o = kj_op(plain ? IR_LOADJ : IR_LOADI, d, i.r, with_default ? dflt.r : IR_NONE);
+            /* a plain array bails on undefined and null, so its ?? default never applies in compiled code */
+            irop o = kj_op(plain ? IR_LOADJ : IR_LOADI, d, i.r, plain ? 0 : dflt.r);
             o.c = a.r;
             kj_emit(t, o);
             PUSH(kj_num(d));

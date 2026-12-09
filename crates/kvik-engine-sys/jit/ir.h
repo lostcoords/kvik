@@ -12,12 +12,10 @@ enum {
     IR_MIN, IR_MAX, IR_AND, IR_OR, IR_SHL,
     IR_XOR, IR_SAR, IR_SHR, IR_IMUL,
     IR_JNOT,  /* jump when !(a <cond c> b) */
-    IR_LOADJ, /* d = element a of the plain array of slot c, or b (IR_NONE: none) for undefined and null; else bail */
+    IR_LOADJ, /* d = element a of the plain array of slot c when it is a number, else bail */
     IR_LEN,   /* d = the length of the array of slot c */
 };
 
-/* No register: IR_LOADJ with no default. */
-#define IR_NONE 0xffff
 
 /* The conditions of IR_JNOT, in the c field. */
 enum { IRC_LT, IRC_LE, IRC_GT, IRC_GE, IRC_EQ, IRC_NE };
@@ -44,7 +42,7 @@ enum { IRA_F32, IRA_I32, IRA_F64, IRA_U8, IRA_I8, IRA_U16, IRA_I16, IRA_U32, IRA
 /* The JSValue of QuickJS-NG on a 64-bit target, the element of a plain array (IRA_JSV): 16 bytes, the tag at 8. */
 #define IR_JSV_SHIFT 4
 #define IR_JSV_TAG 8
-enum { IR_TAG_INT = 0, IR_TAG_NULL = 2, IR_TAG_UNDEFINED = 3, IR_TAG_FLOAT64 = 8 };
+enum { IR_TAG_INT = 0, IR_TAG_FLOAT64 = 8 };
 
 /* How a run of the code ends: it returned `ret`, an interrupt stopped it (its error is pending), or a value outside
    the subset sent the call back to the interpreter, which runs it from the start (the code wrote nothing). */
