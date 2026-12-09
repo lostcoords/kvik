@@ -16,3 +16,13 @@ const seeng = []
 for (let k = 0; k < 300; k++) { const r = g(1.5); if (k < 2) seeng.push(r) }
 console.log(seeng.join(" "))
 globalThis.Math = math
+
+// defineProperty turns Math.tan into an accessor in place: the shape and its property count stay, the guard sees it.
+function h(x) { let s = 0; for (let i = 0; i < 4; i++) s += Math.tan(x + i); return s }
+h(0.5); h(0.5)
+const tan = Math.tan
+Object.defineProperty(Math, "tan", { get() { return (x) => 7 * x }, configurable: true })
+const seenh = []
+for (let k = 0; k < 300; k++) { const r = h(0.5); if (k < 2) seenh.push(r) }
+console.log(seenh.join(" "))
+Object.defineProperty(Math, "tan", { value: tan, writable: true, configurable: true })

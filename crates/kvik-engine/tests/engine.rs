@@ -277,3 +277,19 @@ fn an_interrupt_stops_a_compiled_loop() {
     assert!(ctx.catch().is_uncatchable());
     assert!(started.elapsed() < std::time::Duration::from_secs(1));
 }
+
+/// A global `let Math` of a later script hides the Math that a compiled function saw, and the function then sees the
+/// new binding, as it does in the interpreter.
+#[test]
+fn a_global_let_math_after_the_jit_compiled_a_function_is_seen_by_it() {
+    let engine = Engine::new(STACK);
+    let ctx = engine.ctx();
+    ctx.eval(
+        "function wave(n) { let s = 0; for (let i = 0; i < n; i++) s += Math.sin(i); return s; } \
+         wave(3); wave(3);",
+        "first.js",
+    )
+    .unwrap();
+    let hidden = ctx.eval("let Math = { sin: () => 1 }; wave(3)", "second.js").unwrap();
+    assert_eq!(hidden.as_number(), Some(3.0));
+}

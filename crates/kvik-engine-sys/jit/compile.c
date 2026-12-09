@@ -55,6 +55,7 @@ typedef struct {
     JSObject *obj;
     JSAtom atom;
     JSShape *shape;
+    int count; /* the property count of the shape: an unshared shape changes in place when a property comes */
     uint32_t idx;
     JSObject *expect;
 } kprop;
@@ -330,6 +331,20 @@ static JSShapeProperty *kj_own(T *t, JSObject *obj, JSAtom atom, JSProperty **pr
 }
 
 /* A guard on obj[atom] holding the object that it holds now. */
+/* A guard that obj has no own property atom: a global let or const Math would hide the Math of the global object. */
+static int kj_absent(T *t, JSObject *obj, JSAtom atom)
+{
+    if (find_own_property1(obj, atom))
+        return kj_fail(t, "a global let or const that hides Math", 0);
+    for (int i = 0; i < t->nprops; i++)
+        if (t->props[i].obj == obj && t->props[i].atom == atom)
+            return 0;
+    if (t->nprops == KJ_MAX_MATH)
+        return kj_fail(t, "too many Math functions", 0);
+    t->props[t->nprops++] = (kprop){obj, atom, obj->shape, obj->shape->prop_count, 0, NULL};
+    return 0;
+}
+
 static int kj_prop(T *t, JSObject *obj, JSAtom atom, JSObject **out)
 {
     JSProperty *pr;
@@ -341,7 +356,7 @@ static int kj_prop(T *t, JSObject *obj, JSAtom atom, JSObject **out)
             return 0;
     if (t->nprops == KJ_MAX_MATH)
         return kj_fail(t, "too many Math functions", 0);
-    t->props[t->nprops++] = (kprop){obj, atom, obj->shape, (uint32_t)(pr - obj->prop), *out};
+    t->props[t->nprops++] = (kprop){obj, atom, obj->shape, obj->shape->prop_count, (uint32_t)(pr - obj->prop), *out};
     return 0;
 }
 
@@ -729,7 +744,8 @@ static int kj_body(T *t, F *f)
                 JSObject *math;
                 JSProperty *pr;
                 JSShapeProperty *prs;
-                if (kj_prop(t, JS_VALUE_GET_OBJ(t->ctx->global_obj), JS_ATOM_Math, &math))
+                if (kj_absent(t, JS_VALUE_GET_OBJ(t->ctx->global_var_obj), JS_ATOM_Math) ||
+                    kj_prop(t, JS_VALUE_GET_OBJ(t->ctx->global_obj), JS_ATOM_Math, &math))
                     return -1;
                 if (!(prs = kj_own(t, math, atom, &pr)))
                     return kj_fail(t, "a Math property outside the subset, at %d", pos);
@@ -1112,7 +1128,8 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     k->nprops = t.nprops;
     /* A guard holds the object it expects, so no other object takes its address. */
     for (int i = 0; i < t.nprops; i++)
-        JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, t.props[i].expect));
+        if (t.props[i].expect)
+            JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, t.props[i].expect));
     k->ret_undef = ret_void;
     if (kj_log) {
         char where[256];
@@ -1132,14 +1149,29 @@ out:
 /* A property guard: the slot still holds the object, re-found when the shape changed. */
 static int kj_prop_ok(kprop *g)
 {
-    if (g->obj->shape != g->shape) {
+    JSShape *sh = g->obj->shape;
+    if (!g->expect) {
+        /* an absent property: the same shape with the same count still lacks it */
+        if (sh != g->shape || sh->prop_count != g->count) {
+            if (find_own_property1(g->obj, g->atom))
+                return 0;
+            g->shape = sh;
+            g->count = sh->prop_count;
+        }
+        return 1;
+    }
+    if (sh != g->shape || sh->prop_count != g->count) {
         JSProperty *pr;
         JSShapeProperty *prs = find_own_property(&pr, g->obj, g->atom);
         if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
             return 0;
-        g->shape = g->obj->shape;
+        g->shape = sh;
+        g->count = sh->prop_count;
         g->idx = (uint32_t)(pr - g->obj->prop);
     }
+    /* defineProperty can make the slot an accessor in place */
+    if ((get_shape_prop(sh)[g->idx].flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
+        return 0;
     JSValue v = g->obj->prop[g->idx].u.value;
     return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(v) == g->expect;
 }
@@ -1212,7 +1244,8 @@ static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b)
     kj_free_code(k->code);
     atomic_fetch_sub(&kj_code_bytes, k->code_size);
     for (int i = 0; i < k->nprops; i++)
-        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, k->props[i].expect));
+        if (k->props[i].expect)
+            JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, k->props[i].expect));
     for (int i = 0; i < k->ncaps; i++)
         if (k->caps[i].kind == V_FUNC)
             JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, k->caps[i].b));
@@ -1230,7 +1263,8 @@ static void kvik_jit_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mar
         if (k->caps[i].kind == V_FUNC)
             mark_func(rt, &k->caps[i].b->header);
     for (int i = 0; k && i < k->nprops; i++)
-        mark_func(rt, &k->props[i].expect->header);
+        if (k->props[i].expect)
+            mark_func(rt, &k->props[i].expect->header);
 }
 
 /* Called by JS_CallInternal for each call of a bytecode function that is not a constructor call. */

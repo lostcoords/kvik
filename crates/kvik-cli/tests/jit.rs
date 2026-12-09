@@ -125,7 +125,7 @@ fn a_captured_typed_array_of_another_class_fails_the_guard() {
 /// fail a guard.
 #[test]
 fn a_replaced_math_function_fails_the_guard() {
-    guarded("math", &["f", "g"]);
+    guarded("math", &["f", "g", "h"]);
 }
 
 /// `.fill` in compiled code is the built-in method: a `fill` that the prototype, or the array, replaced fails a guard.
