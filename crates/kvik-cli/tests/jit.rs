@@ -460,3 +460,25 @@ fn an_operation_outside_the_subset_on_a_rare_path_bails_to_the_interpreter() {
         );
     }
 }
+
+/// Captured numbers and booleans that the code writes are written back as the interpreter stores them (-0, NaN, 2^31,
+/// a float 1.0), and not after a bail. A value read before a write keeps the old value. One variable through two closures is one register, and the entry checks that
+/// two closures still hold one variable, or two. A boolean written to a captured number stays in the interpreter.
+#[test]
+fn captured_variables_are_written_back_as_the_interpreter_writes_them() {
+    let on = on_and_off("capture_write", &[]);
+    for function in [
+        "bump", "find", "shade", "step", "merged", "use", "stack", "grow", "edge",
+    ] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    assert!(!logged(&on, "dropped", "shade"), "{}", on.stderr);
+    assert!(
+        on.stderr
+            .lines()
+            .any(|line| line.starts_with("kvik jit: not compiled flip (")
+                && line.contains("a write to a captured variable of another kind")),
+        "{}",
+        on.stderr
+    );
+}

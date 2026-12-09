@@ -68,7 +68,10 @@ typedef struct {
 typedef struct {
     int src;
     uint16_t idx;
-    uint8_t kind;          /* V_NUM, V_ARR, V_FUNC, V_OBJ */
+    uint8_t kind;          /* V_NUM (isbool for a boolean), V_ARR, V_FUNC, V_OBJ */
+    uint8_t isbool;
+    uint8_t written;       /* V_NUM: written back when the code ends or stops */
+    int16_t same;          /* V_NUM: an earlier capture of the same variable, whose register this one shares, or -1 */
     uint16_t r;            /* V_NUM: register; V_ARR: array slot; V_OBJ: object */
     JSFunctionBytecode *b; /* V_FUNC: the code that was inlined; the compiled code holds it */
 } kcap;
@@ -122,6 +125,7 @@ typedef struct kjfunc {
     kfield *fields;
     int nfields;
     uint32_t writes; /* the objects whose fields the code writes: no other object of the code may be one of them */
+    int cap_writes;  /* the code writes a captured variable */
     irenv env;
 } kjfunc;
 
@@ -139,6 +143,7 @@ typedef struct {
     uint8_t arr_type[KJ_MAX_ARRAYS];
     int narr;
     kcap caps[KJ_MAX_CAPS];
+    JSValue *cells[KJ_MAX_CAPS]; /* the variable of each capture in this call */
     int ncaps;
     JSObject *objs[KJ_MAX_OBJS]; /* the objects of this call */
     int nobjs;
@@ -407,21 +412,31 @@ static int kj_field(T *t, int obj, JSAtom atom, int *out)
     return 0;
 }
 
-/* A captured variable: read at each entry. Reading the same variable twice gives the same capture. */
-static int kj_capture(T *t, F *f, int idx, sv *out)
+/* The capture of variable idx of f, read at each entry: the same variable gives the same capture, also through the
+   var_refs of two closures. Returns it, or -1. */
+static int kj_capture(T *t, F *f, int idx)
 {
-    JSValue v = *f->var_refs[idx]->pvalue;
+    JSValue *cell = f->var_refs[idx]->pvalue, v = *cell;
     int i = 0;
     while (i < t->ncaps && !(t->caps[i].src == f->src && t->caps[i].idx == idx))
         i++;
     if (i == t->ncaps) {
         if (t->ncaps == KJ_MAX_CAPS)
             return kj_fail(t, "too many captured variables");
-        kcap c = {.src = f->src, .idx = (uint16_t)idx};
+        kcap c = {.src = f->src, .idx = (uint16_t)idx, .same = -1};
+        for (int j = 0; j < t->ncaps && c.same < 0; j++)
+            if (t->cells[j] == cell && t->caps[j].kind == V_NUM)
+                c.same = (int16_t)(t->caps[j].same < 0 ? j : t->caps[j].same);
+        t->cells[t->ncaps] = cell;
         JSObject *p = JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(v) : NULL;
         double d;
-        if (kj_number(v, &d)) {
+        if (c.same >= 0) {
             c.kind = V_NUM;
+            c.isbool = t->caps[c.same].isbool;
+            c.r = t->caps[c.same].r;
+        } else if (JS_VALUE_GET_TAG(v) == JS_TAG_BOOL || kj_number(v, &d)) {
+            c.kind = V_NUM;
+            c.isbool = JS_VALUE_GET_TAG(v) == JS_TAG_BOOL;
             c.r = kj_reg(t);
             t->livein[c.r] = 1;
         } else if (kj_array(v)) {
@@ -445,14 +460,7 @@ static int kj_capture(T *t, F *f, int idx, sv *out)
         }
         t->caps[t->ncaps++] = c;
     }
-    kcap *c = &t->caps[i];
-    if (c->kind == V_NUM)
-        *out = kj_num(c->r);
-    else if (c->kind == V_ARR || c->kind == V_OBJ)
-        *out = (sv){.k = c->kind, .r = c->r};
-    else
-        *out = (sv){.k = V_FUNC, .r = (uint16_t)i, .obj = JS_VALUE_GET_OBJ(v)};
-    return 0;
+    return t->caps[i].same < 0 ? i : t->caps[i].same;
 }
 
 /* The own data property obj[atom], or NULL. A lazy (autoinit) property is created first: that runs no JS. */
@@ -1020,10 +1028,41 @@ static int kj_body(T *t, F *f)
         case OP_get_var_ref: case OP_get_var_ref_check:
         case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3: {
             int idx = (op >= OP_get_var_ref0 && op <= OP_get_var_ref3) ? op - OP_get_var_ref0 : get_u16(arg);
-            sv s;
-            if (kj_capture(t, f, idx, &s))
+            int i = kj_capture(t, f, idx);
+            if (i < 0)
                 goto refused;
+            kcap *c = &t->caps[i];
+            sv s = {.k = c->kind, .r = c->r};
+            if (c->kind == V_NUM) {
+                /* a copy: a later write to the variable leaves this value alone */
+                s = kj_num(kj_reg(t));
+                s.isbool = c->isbool;
+                kj_emit(t, kj_op(IR_MOV, s.r, c->r, 0));
+            } else if (c->kind == V_FUNC) {
+                s = (sv){.k = V_FUNC, .r = (uint16_t)i, .obj = JS_VALUE_GET_OBJ(*f->var_refs[idx]->pvalue)};
+            }
             PUSH(s);
+            break;
+        }
+        case OP_put_var_ref: case OP_put_var_ref_check: case OP_set_var_ref:
+        case OP_put_var_ref0: case OP_put_var_ref1: case OP_put_var_ref2: case OP_put_var_ref3:
+        case OP_set_var_ref0: case OP_set_var_ref1: case OP_set_var_ref2: case OP_set_var_ref3: {
+            int idx = op >= OP_put_var_ref0 && op <= OP_put_var_ref3   ? op - OP_put_var_ref0
+                      : op >= OP_set_var_ref0 && op <= OP_set_var_ref3 ? op - OP_set_var_ref0
+                                                                       : get_u16(arg);
+            sv v = kj_value(t, POP());
+            int i = kj_capture(t, f, idx);
+            if (i < 0)
+                goto refused;
+            /* the variable holds a number or a boolean at each entry, so put_var_ref_check finds it initialized */
+            kcap *c = &t->caps[i];
+            if (c->kind != V_NUM || v.k != V_NUM || c->isbool != v.isbool)
+                REFUSE(kj_fail(t, "a write to a captured variable of another kind, at %d", pos));
+            kj_emit(t, kj_op(IR_MOV, c->r, v.r, 0));
+            c->written = 1;
+            t->livein[c->r] |= 4;
+            if (op == OP_set_var_ref || (op >= OP_set_var_ref0 && op <= OP_set_var_ref3))
+                PUSH(v);
             break;
         }
         case OP_get_var: {
@@ -1647,6 +1686,9 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     k->caps = ir_must(malloc(t.ncaps * sizeof(kcap) + 1));
     memcpy(k->caps, t.caps, t.ncaps * sizeof(kcap));
     k->ncaps = t.ncaps;
+    k->cap_writes = 0;
+    for (int i = 0; i < t.ncaps; i++)
+        k->cap_writes |= t.caps[i].written;
     k->props = ir_must(malloc(t.nprops * sizeof(kprop) + 1));
     memcpy(k->props, t.props, t.nprops * sizeof(kprop));
     k->nprops = t.nprops;
@@ -1771,11 +1813,20 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
     }
     /* The captures, in order: a function capture comes before the captures of its body. */
     JSVarRef **srcs[KJ_MAX_CAPS];
+    JSValue *cells[KJ_MAX_CAPS];
     for (int i = 0; i < k->ncaps; i++) {
         kcap *c = &k->caps[i];
         JSVarRef **vr = c->src < 0 ? p->u.func.var_refs : srcs[c->src];
-        JSValue v = *vr[c->idx]->pvalue;
-        if (c->kind == V_NUM) {
+        cells[i] = vr[c->idx]->pvalue;
+        JSValue v = *cells[i];
+        if (c->same >= 0) {
+            if (cells[i] != cells[c->same])
+                return 0;
+        } else if (c->kind == V_NUM && c->isbool) {
+            if (JS_VALUE_GET_TAG(v) != JS_TAG_BOOL)
+                return 0;
+            regs[c->r] = JS_VALUE_GET_BOOL(v);
+        } else if (c->kind == V_NUM) {
             if (!kj_number(v, &regs[c->r]))
                 return 0;
         } else if (c->kind == V_ARR) {
@@ -1808,6 +1859,11 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
         if (!ok)
             return 0;
     }
+    /* A captured variable that the code writes is none of its other captured variables, which would not see the writes. */
+    for (int i = 0; k->cap_writes && i < k->ncaps; i++)
+        for (int j = 0; k->caps[i].written && j < k->ncaps; j++)
+            if (j != i && k->caps[j].same != i && cells[j] == cells[i])
+                return 0;
     /* An object whose fields the code writes is none of its other objects: their fields would not see the writes. */
     for (uint32_t w = k->writes; w; w &= w - 1)
         for (int i = 0; i < k->nobjs; i++)
@@ -1824,14 +1880,19 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
             return 0;
     int status = k->fn(&k->env);
     if (status == IR_BAIL)
-        return 0; /* the interpreter runs the call: the code wrote nothing, and the fields wait in registers */
-    /* The fields that the code wrote, stored as the interpreter stores them; after an interrupt too, which stops the code
-       after its writes */
+        return 0; /* the interpreter runs the call: the code wrote nothing, and the fields and captures wait in registers */
+    /* The fields and captured variables that the code wrote, stored as the interpreter stores them; after an interrupt
+       too, which stops the code after its writes */
     for (int i = 0; k->writes && i < k->nfields; i++) {
         kfield *f = &k->fields[i];
         if (f->written)
             set_value(k->ctx, &objs[f->obj]->prop[f->slot].u.value,
                       f->isbool ? JS_NewBool(k->ctx, regs[f->r] != 0) : js_number(regs[f->r]));
+    }
+    for (int i = 0; k->cap_writes && i < k->ncaps; i++) {
+        kcap *c = &k->caps[i];
+        if (c->written)
+            set_value(k->ctx, cells[i], c->isbool ? JS_NewBool(k->ctx, regs[c->r] != 0) : js_number(regs[c->r]));
     }
     if (status == IR_STOP) {
         /* The interrupt handler stopped the code: its error is pending. */

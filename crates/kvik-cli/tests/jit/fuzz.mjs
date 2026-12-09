@@ -202,13 +202,15 @@ function generateCase(k, r) {
     source += `  let pa = [${elements.join(', ')}];\n`
     if (r() < 0.1) source += '  pa[12] = 1;\n'
   }
-  source += `  let c0 = ${constant(SMALL)};\n  let c1 = ${constant(CONSTANTS)};\n`
+  source += `  let c0 = ${constant(SMALL)};\n  let c1 = ${constant(CONSTANTS)};\n  let cb = ${pick(['true', 'false'])};\n`
+  /** The captured variables that the code writes: the helper may write c1, which the function reads. */
+  const writesCaptured = r() < 0.4
   source += `  let t0 = new ${captured}(8);\n  for (let n = 0; n < 8; n++) t0[n] = n * 0.75 - 2;\n`
 
   if (r() < 0.5) {
     scope.reads = object ? ['x', 'y', 'c0', 'c1', 'o0.x', 'o0.p.q'] : ['x', 'y', 'c0', 'c1']
     scope.arrays = r() < 0.5 ? ['t0'] : []
-    scope.writes = ['x']
+    scope.writes = writesCaptured && r() < 0.5 ? ['x', 'c1'] : ['x']
     /** A boolean parameter that a call may pass as a constant, and that the helper may write before it reads it. */
     const flag = r() < 0.3
     scope.bools = flag ? ['z'] : []
@@ -242,6 +244,10 @@ function generateCase(k, r) {
     scope.writes.push('o0.x', 'o0.y', 'o0.p.q')
     scope.bools.push('o0.f')
   }
+  if (writesCaptured) {
+    scope.writes.push('c0', 'c1')
+    scope.bools.push('cb')
+  }
   body += block(3, '    ', 2 + Math.floor(r() * 4))
   const end = r() < 0.1 ? '' : `    return ${r() < 0.5 ? pick(scope.writes) : expr(3)};\n`
   const params = withDefault ? `p0, p1, p2, a, d = ${constant(CONSTANTS)}` : 'p0, p1, p2, a'
@@ -257,13 +263,14 @@ function generateCase(k, r) {
     if (n >= 2 && r() < 0.08) array = pick(['new Float32Array(8)', 'new Float64Array(3)', '[1, 2]'])
     let extra = ''
     if (withDefault && n >= 2 && r() < 0.4) extra = `, ${r() < 0.3 ? 'undefined' : constant(CONSTANTS)}`
-    source += `  call("${k} ${n}", () => f${k}(${args.join(', ')}, ${array}${extra}), a, t0${object ? ', o0' : ''});\n`
+    source += `  call("${k} ${n}", () => f${k}(${args.join(', ')}, ${array}${extra}), a, t0, ${object ? 'o0' : 'null'}, () => show(c0) + " " + show(c1) + " " + cb);\n`
     if (object && n >= 2 && r() < 0.25) {
       // a frozen object throws on the next change: the change, not the case, fails
       source += `  try { ${pick([`o0 = ${literal()}`, 'o0.extra = 1', 'o0.x = "s"', 'o0.f = 1', 'Object.freeze(o0)',
         'Object.defineProperty(o0, "y", { get() { return 3 }, configurable: true })', 'o0.p = { q: 1, r: 2 }'])} } catch {}\n`
     }
     if (n >= 2 && r() < 0.3) source += `  c0 = ${r() < 0.1 ? '"s"' : constant(CONSTANTS)};\n`
+    if (n >= 2 && r() < 0.05) source += '  cb = 1;\n'
     if (n >= 2 && r() < 0.05) source += `  t0 = new ${pick(ARRAYS)}(${pick(['8', '2'])});\n`
   }
   return `${source}}\n// end ${k}\n`
@@ -294,12 +301,12 @@ function fields(o) {
   }
   return s;
 }
-function call(id, run, a, t0, o0) {
+function call(id, run, a, t0, o0, captured) {
   try {
     const r = run();
-    console.log(id, show(r), dump(a), dump(t0), o0 ? fields(o0) : "");
+    console.log(id, show(r), dump(a), dump(t0), o0 ? fields(o0) : "", captured());
   } catch (e) {
-    console.log(id, "E", e.name, o0 ? fields(o0) : "");
+    console.log(id, "E", e.name, o0 ? fields(o0) : "", captured());
   }
 }
 `
