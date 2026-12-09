@@ -72,6 +72,7 @@ const groups = [
         <BenchmarkChart
           v-for="result in group.results"
           :key="result.name"
+          :workload="result.name"
           :title="result.title"
           :metric="group.size ? 'size' : metric"
           :values="group.size ? result.values : result.values.map((values) => values[metrics[metric].column])"
@@ -83,7 +84,7 @@ const groups = [
       Measured {{ benchmark.date }} on {{ benchmark.machine }}.
       kvik {{ benchmark.versions.kvik }} at
       <a :href="`https://github.com/lostcoords/kvik/commit/${benchmark.commit}`">{{ benchmark.commit }}</a> (release build),
-      Bun {{ benchmark.versions.Bun }}, Deno {{ benchmark.versions.Deno }}, Node.js {{ benchmark.versions["Node.js"] }}.
+      Bun {{ benchmark.versions.Bun }}, and Node.js {{ benchmark.versions["Node.js"] }}.
       Median of {{ benchmark.runs }} runs after {{ benchmark.warmups }} warmups. System load was not recorded.
     </p>
   </div>

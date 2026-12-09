@@ -1,11 +1,14 @@
 ---
 layout: home
-title: Small, fast JavaScript and TypeScript runtime
+title: A small, fast JavaScript & TypeScript runtime
 titleTemplate: ':title | kvik'
-description: kvik is a small, fast JavaScript and TypeScript runtime for Node.js scripts, command-line tools, and terminal apps. Run, test, and compile your tools.
+description: kvik is a small, fast JavaScript and TypeScript runtime for scripts, CLIs, and terminal apps. Run, test, and compile.
 hero:
   text: A small, fast JavaScript & TypeScript runtime.
-  tagline: Built for Node.js scripts, command-line tools, and terminal apps. Fast startup. Small footprint.
+  tagline: For scripts, CLIs, and terminal apps. Run, test, and compile.
+  image:
+    src: /logo.svg
+    alt: The kvik cat
   actions:
     - theme: brand
       text: Get started
@@ -15,80 +18,64 @@ hero:
       link: https://github.com/lostcoords/kvik
 ---
 
-## Run, test, compile.
-
-<div class="command-grid">
-
-<div>
-
-### Run scripts.
-
-JavaScript and TypeScript, directly.
-
-```sh
-kvik run hello.ts
-```
-
-[Run a script →](/docs/cli#run-a-script)
-
-</div>
-
-<div>
-
-### Test your tools.
-
-Use `node:test` and `node:assert`.
-
-```sh
-kvik test
-```
-
-[Run tests →](/docs/cli#run-tests)
-
-</div>
-
-<div>
-
-### Share one executable.
-
-No runtime to install on the other end.
-
-```sh
-kvik compile -o hello hello.ts
-```
-
-[Compile a tool →](/docs/cli#compile-a-tool)
-
-</div>
-
-</div>
-
 ## Start fast. Stay small.
-
-For scripts and command-line tools, startup time and memory are part of the workload.
 
 <Benchmarks />
 
-[Full results & methodology →](/docs/benchmarks)
+## Three tools, one binary.
 
-## Start with one file.
+<ToolCards />
 
-Save this as **hello.ts**:
+## See it work.
 
-<<< @/public/examples/hello.ts
+::: code-group
 
-Run it:
+<<< @/public/examples/files.ts
 
-```sh
-kvik run hello.ts
+<<< @/public/examples/paths.test.ts
+
+```txt [terminal]
+$ kvik run files.ts .
+file  files.ts
+file  paths.test.ts
+
+$ kvik test
+✔ a relative path resolves back to its target (0.238459ms)
+ℹ tests 1
+ℹ suites 0
+ℹ pass 1
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 13.039292
+
+$ kvik compile -o files files.ts
+Compile files.ts to files
+
+$ ./files .
+file  files
+file  files.ts
+file  paths.test.ts
 ```
 
-That's it. Your script prints **Hello, kvik!**
+:::
 
-## Familiar Node.js APIs. Terminal included.
+## Terminal apps, included.
 
-Use `node:fs`, `node:child_process`, streams, and `fetch` for the work your scripts already do. Build interactive terminal apps with `kvik:tui`.
+Draw, read keys, and redraw with `kvik:tui`. No extra package.
 
-Modern JavaScript, including [ES2026 features](/docs/runtime#javascript-support). TypeScript out of the box.
+<div class="tui-demo">
 
-[Explore the standard library →](/docs/runtime)
+<<< @/public/examples/counter.ts
+
+<pre class="terminal-frame" aria-label="The counter app after three presses of the up arrow">
+
+  Count: 3
+
+  ↑ / ↓ to change · q to quit
+</pre>
+
+</div>
+
+[Build a terminal app →](/docs/tui)

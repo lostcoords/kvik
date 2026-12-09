@@ -7,7 +7,7 @@ mise run site        # http://127.0.0.1:5173
 mise run site-check  # format, example types, production build, links, and benchmark data
 ```
 
-The homepage install command is a layout preview, labelled “Installer coming soon.” There is no published installer endpoint yet.
+The homepage install command needs `install.sh` at the site root. It is not published yet.
 
 The build uses Node only as website tooling. kvik itself does not require Node.
 
@@ -30,7 +30,7 @@ When the copy is ready, change the workflow's push branch and both deployment co
 
 ## Benchmarks
 
-`benchmarks.mjs` is the dataset for both the homepage charts and the detailed benchmark page. `../docs/public/benchmarks.txt` retains the measured output; the site check compares the published numbers with it. CI builds the site but does not rerun benchmarks.
+`benchmarks.mjs` is the dataset for both the homepage charts and the detailed benchmark page. The site shows kvik, Bun, and Node.js; the raw record also has Deno. `../docs/public/benchmarks.txt` retains the measured output; the site check compares the published numbers with it. CI builds the site but does not rerun benchmarks.
 
 To refresh the data:
 
@@ -43,4 +43,11 @@ All bars start at zero. Each chart has its own scale. Size and memory are MiB, e
 
 ## Social preview
 
-`images/social.svg` is the editable source for `../docs/public/social.png`. Rasterize it at 1200×630 after changing the artwork or text. The site check verifies that the published PNG and its Open Graph dimensions agree.
+`images/social.svg` is the editable source for `../docs/public/social.png`. It repeats the homepage headline and tagline; the site check fails when they differ. Rasterize it at 1200×630 after changing the artwork or text, for example with headless Chrome:
+
+```sh
+chrome-headless-shell --headless --default-background-color=10131aff --window-size=1200,630 \
+  --screenshot=docs/public/social.png "file://$PWD/website/images/social.svg"
+```
+
+The site check verifies that the published PNG and its Open Graph dimensions agree.

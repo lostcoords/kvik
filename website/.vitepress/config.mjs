@@ -5,7 +5,9 @@ const website = fileURLToPath(new URL("..", import.meta.url));
 const repository = "https://github.com/lostcoords/kvik";
 const site = "https://kvik.lostcoords.com";
 const siteDescription =
-  "kvik is a small, fast JavaScript and TypeScript runtime for Node.js scripts, command-line tools, and terminal apps. Run, test, and compile your tools.";
+  "kvik is a small, fast JavaScript and TypeScript runtime for scripts, CLIs, and terminal apps. Run, test, and compile.";
+const socialAlt =
+  "The kvik cat. A small, fast JavaScript & TypeScript runtime. For scripts, CLIs, and terminal apps. Run, test, and compile.";
 
 export default defineConfig({
   srcDir: "../docs",
@@ -44,25 +46,12 @@ export default defineConfig({
       ["meta", { property: "og:image:type", content: "image/png" }],
       ["meta", { property: "og:image:width", content: "1200" }],
       ["meta", { property: "og:image:height", content: "630" }],
-      [
-        "meta",
-        {
-          property: "og:image:alt",
-          content: "kvik: small and fast JavaScript runtime. Built for Node.js scripts and terminal tools.",
-        },
-      ],
+      ["meta", { property: "og:image:alt", content: socialAlt }],
       ["meta", { name: "twitter:card", content: "summary_large_image" }],
       ["meta", { name: "twitter:title", content: title }],
       ["meta", { name: "twitter:description", content: description }],
       ["meta", { name: "twitter:image", content: `${site}/social.png` }],
-      [
-        "meta",
-        {
-          name: "twitter:image:alt",
-          content:
-            "The kvik cat and wordmark. Small and fast JavaScript runtime. Built for Node.js scripts and terminal tools.",
-        },
-      ],
+      ["meta", { name: "twitter:image:alt", content: socialAlt }],
     ];
     if (path === "") {
       head.push([

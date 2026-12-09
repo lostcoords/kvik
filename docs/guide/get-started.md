@@ -5,9 +5,9 @@ description: Build kvik from source, run your first TypeScript script, and compi
 
 # Get started
 
-kvik is a small, fast JavaScript and TypeScript runtime for Node.js scripts, command-line tools, and terminal apps.
+kvik is a small, fast JavaScript and TypeScript runtime for scripts, CLIs, and terminal apps.
 
-Build kvik from source to get started. Prebuilt binaries and the installer are coming soon.
+Build kvik from source to get started.
 
 ## Build from source
 

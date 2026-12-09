@@ -105,13 +105,17 @@ assert.ok(
   ),
   "the downloadable record matches the published date, commit, and machine",
 );
-assert.ok(
-  transcript.includes(
-    `kvik ${benchmark.versions.kvik}, node v${benchmark.versions["Node.js"]}, bun ${benchmark.versions.Bun}, deno ${benchmark.versions.Deno}. Median of ${benchmark.runs} runs`,
-  ),
-  "the downloadable record matches the published runtime versions and run count",
-);
-const recorded = new Map(
+const versions = transcript.match(/^kvik .*\. Median of (\d+) runs/m);
+assert.equal(Number(versions[1]), benchmark.runs, "the downloadable record matches the published run count");
+const labels = versions[0].replace(/\. Median.*/, "").split(", ");
+for (const label of [
+  `kvik ${benchmark.versions.kvik}`,
+  `node v${benchmark.versions["Node.js"]}`,
+  `bun ${benchmark.versions.Bun}`,
+]) {
+  assert.ok(labels.includes(label), `the downloadable record has ${label}`);
+}
+const table = new Map(
   transcript
     .split("\n")
     .filter((line) => line.startsWith("| "))
@@ -123,10 +127,10 @@ const recorded = new Map(
       return [cells[0], cells.slice(1)];
     }),
 );
-assert.deepEqual(
-  recorded.get("Case"),
-  runtimes.map((runtime) => (runtime === "Node.js" ? "Node" : runtime)),
-);
+const columns = runtimes.map((runtime) => table.get("Case").indexOf(runtime === "Node.js" ? "Node" : runtime));
+assert.ok(!columns.includes(-1), "the record has a column for each published runtime");
+assert.deepEqual(table.get("Size MB"), table.get("Case"), "both record tables list the runtimes in one order");
+const recorded = new Map([...table].map(([name, cells]) => [name, columns.map((column) => cells[column])]));
 for (const result of benchmark.cases) {
   assert.equal(result.values.length, runtimes.length, `${result.name}: one result per runtime`);
   assert.deepEqual(
@@ -150,25 +154,55 @@ assert.ok(
   home.includes(`<meta property="og:site_name" content="${websiteData.name}"`),
   "structured data and sharing metadata identify the same site",
 );
-assert.match(
-  home.match(/<h1[\s>][\s\S]*?<\/h1>/)[0],
-  /JavaScript[\s\S]*TypeScript/,
-  "the main heading identifies the runtime languages",
-);
+const hero = {
+  headline: home.match(/<h1[\s>][\s\S]*?<\/h1>/)[0],
+  tagline: home.match(/<p class="tagline"[^>]*>([\s\S]*?)<\/p>/)[1],
+};
+assert.match(hero.headline, /JavaScript[\s\S]*TypeScript/, "the main heading identifies the runtime languages");
+
+/** @param {string} html @returns {string} The visible text of the markup. */
+function text(html) {
+  return html
+    .replace(/<[^>]+>/g, " ")
+    .replaceAll("&amp;", "&")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const card = readFileSync(join(website, "images/social.svg"), "utf8");
+for (const name of ["headline", "tagline"]) {
+  assert.equal(
+    text(card.match(new RegExp(`<text class="${name}"[^>]*>([\\s\\S]*?)</text>`))[1]),
+    text(hero[name]),
+    `the social card and the homepage share the ${name}`,
+  );
+}
 const detailed = readFileSync(join(output, "docs/benchmarks.html"), "utf8");
-const pattern = /<figure class="benchmark-chart" data-metric="([^"]+)">([\s\S]*?)<\/figure>/g;
+const pattern = /<figure class="benchmark-chart" data-metric="([^"]+)" data-workload="([^"]+)">([\s\S]*?)<\/figure>/g;
 const homeCharts = [...home.matchAll(pattern)];
 const detailCharts = [...detailed.matchAll(pattern)];
-assert.equal(homeCharts.length, 3, "homepage charts render without client JavaScript");
 assert.deepEqual(
-  detailCharts.map((match) => match[2].match(/<strong>([^<]+)<\/strong>/)[1]).sort(),
-  [...benchmark.cases, ...benchmark.sizes].map((result) => result.title).sort(),
+  homeCharts.map((match) => `${match[2]} ${match[1]}`),
+  ["hello (JS) elapsed", "hello (JS) memory", "Runtime binary size"],
+  "homepage charts show the JavaScript hello world and the binary size, without client JavaScript",
+);
+const copy = text(
+  home
+    .replace(/<figure class="benchmark-chart"[\s\S]*?<\/figure>/g, "")
+    .replace(/<p class="benchmark-caption">[\s\S]*?<\/p>/g, ""),
+);
+for (const word of ["Node.js", "Deno", "coming soon"]) {
+  assert.ok(!copy.includes(word), `the homepage copy does not mention ${word}`);
+}
+assert.deepEqual(
+  detailCharts.map((match) => match[2]).sort(),
+  [...benchmark.cases, ...benchmark.sizes].map((result) => result.name).sort(),
   "the detailed graphs include every recorded workload and binary, including slower and unmeasured results",
 );
-for (const [, metric, figure] of [...homeCharts, ...detailCharts]) {
+for (const [, metric, workload, figure] of [...homeCharts, ...detailCharts]) {
   const title = figure.match(/<strong>([^<]+)<\/strong>/)[1];
   const measurement = metrics[metric];
-  const result = (metric === "size" ? benchmark.sizes : benchmark.cases).find((result) => result.title === title);
+  const result = (metric === "size" ? benchmark.sizes : benchmark.cases).find((result) => result.name === workload);
   assert.ok(result, `${title}: chart describes a recorded workload`);
   const measured = metric === "size" ? result.values : result.values.map((value) => value[measurement.column]);
   const values = [...figure.matchAll(/class="benchmark-value">([^<]+)</g)].map((match) => match[1]);
