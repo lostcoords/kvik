@@ -406,7 +406,8 @@ fn the_length_of_an_array_is_read_by_compiled_code_while_it_is_the_count_of_its_
 }
 
 /// A function whose code was dropped compiles again for the kinds that later calls give, and so does a function that a
-/// kind of its early calls stopped: warm-up calls do not keep it in the interpreter.
+/// kind of its early calls stopped: warm-up calls do not keep it in the interpreter. Code dropped because its runs left
+/// for the interpreter stays dropped.
 #[test]
 fn a_dropped_or_refused_function_compiles_again_for_later_calls() {
     let on = on_and_off("retry", &[]);
@@ -422,6 +423,12 @@ fn a_dropped_or_refused_function_compiles_again_for_later_calls() {
     );
     assert_eq!(
         (lines("not compiled", "delta"), lines("compiled", "delta")),
+        (1, 1),
+        "{}",
+        on.stderr
+    );
+    assert_eq!(
+        (lines("compiled", "boxed"), lines("dropped", "boxed")),
         (1, 1),
         "{}",
         on.stderr

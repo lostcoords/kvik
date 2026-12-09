@@ -104,7 +104,7 @@ typedef struct kjfunc {
     size_t code_size;
     JSContext *ctx; /* the realm of the function: its interrupt counter and handler */
     int ret_undef;
-    uint64_t hits, misses;
+    uint64_t hits, misses, bails; /* bails: the misses whose code ran and left for the interpreter */
     int nparams;
     uint8_t param_kind[KJ_MAX_PARAMS];
     uint16_t param_r[KJ_MAX_PARAMS]; /* register or array slot */
@@ -1961,8 +1961,10 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
         if (!kj_prop_ok(&k->props[i]))
             return 0;
     int status = k->fn(&k->env);
-    if (status == IR_BAIL)
+    if (status == IR_BAIL) {
+        k->bails++;
         return 0; /* the interpreter runs the call: the code wrote nothing, and the fields and captures wait in registers */
+    }
     /* The fields and captured variables that the code wrote, stored as the interpreter stores them; after an interrupt
        too, which stops the code after its writes */
     for (int i = 0; k->writes && i < k->nfields; i++) {
@@ -2031,45 +2033,49 @@ static int kvik_jit_call(JSObject *p, JSFunctionBytecode *b, int argc, JSValueCo
 {
     /* The function looks up Math in its own realm. */
     JSContext *ctx = b->realm;
-    if (b->kvik_jit_state == KS_READY) {
-        kjfunc *k = b->kvik_jit;
-        if (kj_enter(k, p, argc, argv, ret)) {
-            k->hits++;
-            return 1;
-        }
-        /* Compiled code whose guards keep failing costs each call a check: drop it. */
-        if (++k->misses > KJ_DROP_MISSES && k->misses > k->hits) {
-            if (kj_log)
-                kj_say(ctx, b, "dropped", "its guards failed %llu times, held %llu times",
-                       (unsigned long long)k->misses, (unsigned long long)k->hits);
-            kvik_jit_free(ctx->rt, b);
-            kj_free_unused();
-            kj_retry(b);
-        }
-        return 0;
-    }
-    pthread_once(&kj_once, kj_settings);
-    if (!kj_enabled || b->func_kind != JS_FUNC_NORMAL || atomic_load(&kj_no_memory) ||
-        atomic_load(&kj_code_bytes) >= KJ_CODE_BUDGET) {
-        b->kvik_jit_state = KS_NEVER;
-        return 0;
-    }
-    b->kvik_jit_calls++;
-    if ((b->kvik_jit_calls & 0xffffff) < kj_waits[b->kvik_jit_calls >> 24])
-        return 0;
-    char err[200];
-    int kinds;
-    kjfunc *k = kj_compile(ctx, p, argc, argv, err, sizeof err, &kinds);
-    if (!k) {
-        if (kinds)
-            kj_retry(b);
-        else
+    if (b->kvik_jit_state != KS_READY) {
+        pthread_once(&kj_once, kj_settings);
+        if (!kj_enabled || b->func_kind != JS_FUNC_NORMAL || atomic_load(&kj_no_memory) ||
+            atomic_load(&kj_code_bytes) >= KJ_CODE_BUDGET) {
             b->kvik_jit_state = KS_NEVER;
-        if (kj_log)
-            kj_say(ctx, b, "not compiled", "%s", err);
-        return 0;
+            return 0;
+        }
+        b->kvik_jit_calls++;
+        if ((b->kvik_jit_calls & 0xffffff) < kj_waits[b->kvik_jit_calls >> 24])
+            return 0;
+        char err[200];
+        int kinds;
+        kjfunc *k = kj_compile(ctx, p, argc, argv, err, sizeof err, &kinds);
+        if (!k) {
+            if (kinds)
+                kj_retry(b);
+            else
+                b->kvik_jit_state = KS_NEVER;
+            if (kj_log)
+                kj_say(ctx, b, "not compiled", "%s", err);
+            return 0;
+        }
+        b->kvik_jit = k;
+        b->kvik_jit_state = KS_READY;
     }
-    b->kvik_jit = k;
-    b->kvik_jit_state = KS_READY;
-    return kj_enter(k, p, argc, argv, ret);
+    kjfunc *k = b->kvik_jit;
+    if (kj_enter(k, p, argc, argv, ret)) {
+        k->hits++;
+        return 1;
+    }
+    /* Compiled code whose guards keep failing or whose runs keep leaving costs each call a check: drop it. A run
+       that left took the path that the code leaves on, which a new compile would take again: no retry. */
+    if (++k->misses > KJ_DROP_MISSES && k->misses > k->hits) {
+        int left = k->bails * 2 > k->misses;
+        if (kj_log)
+            kj_say(ctx, b, "dropped", "it missed %llu times (%llu left for the interpreter), held %llu times",
+                   (unsigned long long)k->misses, (unsigned long long)k->bails, (unsigned long long)k->hits);
+        kvik_jit_free(ctx->rt, b);
+        kj_free_unused();
+        if (left)
+            b->kvik_jit_state = KS_NEVER;
+        else
+            kj_retry(b);
+    }
+    return 0;
 }

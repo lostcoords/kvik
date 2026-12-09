@@ -9,3 +9,10 @@ function delta(n) { let s = 0; for (let i = 0; i < n; i++) s += i - prev; return
 total += delta(3) + delta(3)
 for (let k = 0; k < 100; k++) { prev = k; total += delta(3) }
 console.log(total)
+
+// Code whose runs keep leaving for the interpreter is dropped once and not compiled again: a new compile would leave on
+// the same path.
+function boxed(n) { let s = 0; for (let i = 0; i < n; i++) s += i; if (n > 5) return [s].length; return s }
+let left = boxed(3) + boxed(3)
+for (let k = 0; k < 1500; k++) left += boxed(9)
+console.log(left)
