@@ -204,3 +204,11 @@ fn a_helper_call_keeps_the_values_that_live_across_it() {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }
 }
+
+/// A loop with calls and many constants that runs long enough to reach the interrupt poll many times: the poll saves
+/// the scratch registers without writing over a constant that the next call reads.
+#[test]
+fn the_interrupt_poll_keeps_the_values_of_the_compiled_code() {
+    let on = on_and_off("poll", &[]);
+    assert!(logged(&on, "compiled", "torus"), "{}", on.stderr);
+}

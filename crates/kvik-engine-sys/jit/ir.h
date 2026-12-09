@@ -1,6 +1,6 @@
 /* The IR of the JIT: compile.c writes it from QuickJS bytecode, codegen.c compiles it with SLJIT. */
-#ifndef KOP_H
-#define KOP_H
+#ifndef KVIK_JIT_IR_H
+#define KVIK_JIT_IR_H
 
 #include <stddef.h>
 #include <stdint.h>
@@ -29,12 +29,27 @@ typedef struct {
     size_t len;
 } irarr;
 
+#define IR_MAX_ARRAYS 32
+/* The code may use regs[nregs .. nregs + IR_SAVE_SLOTS) to save its scratch registers around the interrupt poll. */
+#define IR_SAVE_SLOTS 32
+
 typedef double (*irfn)(double *regs, irarr *arrays);
 
 /* The element type of an array slot. */
 enum { IRA_F32, IRA_I32, IRA_F64 };
 
-irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type, void **code);
+/* The interrupt poll of the code: each loop head decrements *counter, and calls poll(this) when it reaches 0; a
+   non-zero result ends the code. It sits at `offset` bytes from the arrays that the code gets. */
+typedef struct irpoll {
+    int *counter;
+    int (*poll)(struct irpoll *);
+} irpoll;
+
+/* Compile ops into machine code; NULL when SLJIT failed (no executable memory). `*size` is the size of the code. */
+irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type,
+                ptrdiff_t poll_offset, void **code, size_t *size);
 void kj_free_code(void *code);
+/* Give back the executable memory that freed code left. */
+void kj_free_unused(void);
 
 #endif

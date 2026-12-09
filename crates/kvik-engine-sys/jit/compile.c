@@ -13,10 +13,13 @@
 
    KVIK_JIT=0 turns the JIT off. KVIK_JIT_LOG=1 prints each decision to stderr. */
 
+#include <pthread.h>
+#include <stdatomic.h>
+
 #include "ir.h"
 
 #define KJ_MAX_STACK 64
-#define KJ_MAX_ARRAYS 32
+#define KJ_MAX_ARRAYS IR_MAX_ARRAYS
 #define KJ_MAX_DEPTH 4
 #define KJ_MAX_LOCALS 256
 #define KJ_MAX_CAPS 64
@@ -56,11 +59,20 @@ typedef struct {
     JSObject *expect;
 } kprop;
 
+/* The interrupt poll of a function: the code reaches it at `arrays` + offsetof. */
+typedef struct {
+    irpoll base;
+    JSContext *ctx;
+    int stopped;
+} kjpoll;
+
 typedef struct kjfunc {
     irfn fn;
     void *code;
+    size_t code_size;
     double *regs;
     irarr arrays[KJ_MAX_ARRAYS];
+    kjpoll poll;
     JSObject *arrobj[KJ_MAX_ARRAYS]; /* the arrays of this entry */
     uint16_t arr_cls[KJ_MAX_ARRAYS];
     uint32_t fills; /* the slots whose fill the code calls */
@@ -132,11 +144,42 @@ typedef struct {
     int void_ret, value_ret; /* returns undefined, returns a value */
 } F;
 
-static int kj_enabled = -1;
+static pthread_once_t kj_once = PTHREAD_ONCE_INIT;
+static int kj_enabled;
 static int kj_log;
 static int kj_threshold = 2;
 /* A function with no loop pays the entry of compiled code at each call: below this many ops, the interpreter wins. */
 static int kj_min_ops = 24;
+/* Set when SLJIT got no executable memory (a W^X policy): no function compiles after that. */
+static atomic_int kj_no_memory;
+/* The machine code that all functions hold, and the most they may hold. */
+static atomic_size_t kj_code_bytes;
+#define KJ_CODE_BUDGET ((size_t)16 << 20)
+
+static void kj_settings(void)
+{
+    const char *e = getenv("KVIK_JIT");
+    kj_enabled = !(e && e[0] == '0');
+    const char *l = getenv("KVIK_JIT_LOG");
+    kj_log = l && l[0] && l[0] != '0';
+    const char *n = getenv("KVIK_JIT_THRESHOLD");
+    if (n && atoi(n) > 0)
+        kj_threshold = atoi(n);
+    const char *m = getenv("KVIK_JIT_MIN_OPS");
+    if (m && atoi(m) >= 0)
+        kj_min_ops = atoi(m);
+}
+
+/* Each loop head of the code comes here when the interrupt counter of the context runs out, as the interpreter does
+   at a backward jump: the handler of the runtime may stop the code with the error of an interrupt. */
+static int kj_poll(irpoll *base)
+{
+    kjpoll *p = (kjpoll *)base;
+    if (__js_poll_interrupts(p->ctx) == 0)
+        return 0;
+    p->stopped = 1;
+    return 1;
+}
 
 static int kj_fail(T *t, const char *msg, int arg)
 {
@@ -1028,15 +1071,26 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         goto out;
     }
     void *code = NULL;
-    irfn fn = kj_codegen(t.ops, t.nops, t.nregs, t.livein, t.arr_type, &code);
+    size_t size = 0;
+    irfn fn = kj_codegen(t.ops, t.nops, t.nregs, t.livein, t.arr_type,
+                         offsetof(kjfunc, poll) - offsetof(kjfunc, arrays), &code, &size);
     if (!fn) {
-        kj_fail(&t, "the JIT could not allocate executable memory", 0);
+        atomic_store(&kj_no_memory, 1);
+        kj_fail(&t, "no executable memory: the JIT stops", 0);
+        goto out;
+    }
+    if (atomic_fetch_add(&kj_code_bytes, size) + size > KJ_CODE_BUDGET) {
+        atomic_fetch_sub(&kj_code_bytes, size);
+        kj_free_code(code);
+        kj_fail(&t, "the machine code of all functions reached its budget", 0);
         goto out;
     }
     k = calloc(1, sizeof *k);
     k->fn = fn;
     k->code = code;
-    k->regs = calloc(t.nregs + 1, sizeof(double));
+    k->code_size = size;
+    k->poll = (kjpoll){{&ctx->interrupt_counter, kj_poll}, ctx, 0};
+    k->regs = calloc(t.nregs + IR_SAVE_SLOTS, sizeof(double));
     for (int i = 0; i < t.nregs; i++)
         if (t.livein[i] == 2)
             k->regs[i] = t.constv[i];
@@ -1056,6 +1110,9 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
             JS_DupValue(ctx, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, t.caps[i].b));
     memcpy(k->props, t.props, t.nprops * sizeof(kprop));
     k->nprops = t.nprops;
+    /* A guard holds the object it expects, so no other object takes its address. */
+    for (int i = 0; i < t.nprops; i++)
+        JS_DupValue(ctx, JS_MKPTR(JS_TAG_OBJECT, t.props[i].expect));
     k->ret_undef = ret_void;
     if (kj_log) {
         char where[256];
@@ -1136,6 +1193,12 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv, JSValu
         if (!kj_prop_ok(&k->props[i]))
             return 0;
     double r = k->fn(regs, k->arrays);
+    if (k->poll.stopped) {
+        /* The interrupt handler stopped the code: its error is pending. */
+        k->poll.stopped = 0;
+        *ret = JS_EXCEPTION;
+        return 1;
+    }
     *ret = k->ret_undef ? JS_UNDEFINED : js_number(r);
     return 1;
 }
@@ -1147,6 +1210,9 @@ static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b)
         return;
     b->kvik_jit = NULL;
     kj_free_code(k->code);
+    atomic_fetch_sub(&kj_code_bytes, k->code_size);
+    for (int i = 0; i < k->nprops; i++)
+        JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_OBJECT, k->props[i].expect));
     for (int i = 0; i < k->ncaps; i++)
         if (k->caps[i].kind == V_FUNC)
             JS_FreeValueRT(rt, JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, k->caps[i].b));
@@ -1163,6 +1229,8 @@ static void kvik_jit_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mar
     for (int i = 0; k && i < k->ncaps; i++)
         if (k->caps[i].kind == V_FUNC)
             mark_func(rt, &k->caps[i].b->header);
+    for (int i = 0; k && i < k->nprops; i++)
+        mark_func(rt, &k->props[i].expect->header);
 }
 
 /* Called by JS_CallInternal for each call of a bytecode function that is not a constructor call. */
@@ -1187,23 +1255,14 @@ static int kvik_jit_call(JSContext *caller, JSObject *p, JSFunctionBytecode *b, 
                         k->hits);
             }
             kvik_jit_free(ctx->rt, b);
+            kj_free_unused();
             b->kvik_jit_state = KS_NEVER;
         }
         return 0;
     }
-    if (kj_enabled < 0) {
-        const char *e = getenv("KVIK_JIT");
-        kj_enabled = !(e && e[0] == '0');
-        const char *l = getenv("KVIK_JIT_LOG");
-        kj_log = l && l[0] && l[0] != '0';
-        const char *n = getenv("KVIK_JIT_THRESHOLD");
-        if (n && atoi(n) > 0)
-            kj_threshold = atoi(n);
-        const char *m = getenv("KVIK_JIT_MIN_OPS");
-        if (m && atoi(m) >= 0)
-            kj_min_ops = atoi(m);
-    }
-    if (!kj_enabled || b->func_kind != JS_FUNC_NORMAL) {
+    pthread_once(&kj_once, kj_settings);
+    if (!kj_enabled || b->func_kind != JS_FUNC_NORMAL || atomic_load(&kj_no_memory) ||
+        atomic_load(&kj_code_bytes) >= KJ_CODE_BUDGET) {
         b->kvik_jit_state = KS_NEVER;
         return 0;
     }

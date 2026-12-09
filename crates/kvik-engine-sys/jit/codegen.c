@@ -1,7 +1,7 @@
 /* The code generator of the JIT on SLJIT (KVIK-61): VM registers get CPU float registers by a linear scan over live
    ranges (saved registers for ranges that cross a call), the most used arrays keep their pointer and length in saved
    integer registers, and min, max, ToInt32, and the bit ops run inline with the exact JS semantics. IR_CALL1, IR_CALL2,
-   and IR_FILL call C helpers. */
+   and IR_FILL call C helpers. Each loop head polls for interrupts as the interpreter does at a backward jump. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -17,11 +17,12 @@ typedef struct {
     sljit_sw w;
 } opnd;
 
-#define MAX_ARRAYS 64
+#define MAX_ARRAYS IR_MAX_ARRAYS
 /* Hot arrays take S2.. in pairs: 4 on arm64, 2 on x86-64 System V, which has 6 saved registers. */
 #define HOT_FIT ((SLJIT_NUMBER_OF_SAVED_REGISTERS - 2) / 2)
 #define HOT_ARRAYS (HOT_FIT < 4 ? HOT_FIT : 4)
 _Static_assert(4 + 2 + 2 * HOT_ARRAYS <= SLJIT_NUMBER_OF_REGISTERS, "R0-R3, S0, S1 and the hot arrays fit");
+_Static_assert(SLJIT_NUMBER_OF_FLOAT_REGISTERS <= IR_SAVE_SLOTS, "the save area holds every scratch float register");
 
 typedef struct {
     struct sljit_compiler *c;
@@ -289,7 +290,31 @@ static void array(ctx *x, uint16_t slot, sljit_s32 *ptr, sljit_s32 *len)
     *len = SLJIT_R2;
 }
 
-irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type, void **code)
+/* The interrupt poll at a loop head: decrement the counter, and when it reaches 0, call the poll; the scratch float
+   registers wait in the save area after the VM registers (a VM register's own slot may be a constant that the next
+   call reads). A non-zero result jumps to the stop. */
+static void poll(ctx *x, int nregs, int fscratch, ptrdiff_t offset, struct sljit_jump ***stops, int *nstops)
+{
+    struct sljit_compiler *c = x->c;
+    sljit_emit_op1(c, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S1), offset + offsetof(irpoll, counter));
+    sljit_emit_op1(c, SLJIT_MOV_S32, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_R0), 0);
+    sljit_emit_op2(c, SLJIT_SUB32, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 1);
+    sljit_emit_op1(c, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), 0, SLJIT_R1, 0);
+    struct sljit_jump *go = sljit_emit_cmp(c, SLJIT_SIG_GREATER | SLJIT_32, SLJIT_R1, 0, SLJIT_IMM, 0);
+    for (int r = 2; r < fscratch; r++)
+        sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_S0), (sljit_sw)(nregs + r) * 8, SLJIT_FR(r), 0);
+    sljit_emit_op2(c, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S1, 0, SLJIT_IMM, offset);
+    sljit_emit_op1(c, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_S1), offset + offsetof(irpoll, poll));
+    sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS1(W, P), SLJIT_R1, 0);
+    *stops = realloc(*stops, (*nstops + 1) * sizeof **stops);
+    (*stops)[(*nstops)++] = sljit_emit_cmp(c, SLJIT_NOT_EQUAL | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, 0);
+    for (int r = 2; r < fscratch; r++)
+        sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR(r), 0, SLJIT_MEM1(SLJIT_S0), (sljit_sw)(nregs + r) * 8);
+    sljit_set_label(go, sljit_emit_label(c));
+}
+
+irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type,
+                ptrdiff_t poll_offset, void **code, size_t *size)
 {
     struct sljit_compiler *c = sljit_create_compiler(NULL);
     if (!c)
@@ -322,10 +347,12 @@ irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, con
 
     struct sljit_label **labels = calloc(n + 1, sizeof *labels);
     struct sljit_jump **jumps = calloc(n, sizeof *jumps);
-    char *target = calloc(n + 1, 1);
+    char *target = calloc(n + 1, 1); /* 1: a jump target, 2: a loop head */
     for (size_t k = 0; k < n; k++)
         if (is_jump(ops[k].kind))
-            target[ops[k].t] = 1;
+            target[ops[k].t] |= ops[k].t <= k ? 2 : 1;
+    struct sljit_jump **stops = NULL;
+    int nstops = 0;
 
     sljit_emit_enter(c, 0, SLJIT_ARGS2(F64, P, P), 4 | SLJIT_ENTER_FLOAT(fscratch),
                      (2 + 2 * hot) | SLJIT_ENTER_FLOAT(fsaved), 0);
@@ -342,6 +369,8 @@ irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, con
         const irop *o = &ops[k];
         if (target[k])
             labels[k] = sljit_emit_label(c);
+        if (target[k] & 2)
+            poll(&x, nregs, fscratch, poll_offset, &stops, &nstops);
         opnd d = V(&x, o->d), a = V(&x, o->a), b = V(&x, o->b);
         switch (o->kind) {
         case IR_MOV:
@@ -483,9 +512,19 @@ irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, con
     for (size_t k = 0; k < n; k++)
         if (jumps[k])
             sljit_set_label(jumps[k], labels[ops[k].t]);
+    if (nstops) {
+        /* An interrupt ends the code; the caller sees it in the poll. */
+        struct sljit_label *stop = sljit_emit_label(c);
+        for (int i = 0; i < nstops; i++)
+            sljit_set_label(stops[i], stop);
+        sljit_emit_fset64(c, SLJIT_RETURN_FREG, 0.0);
+        sljit_emit_return(c, SLJIT_MOV_F64, SLJIT_RETURN_FREG, 0);
+    }
 
     void *made = sljit_generate_code(c, 0, NULL);
+    *size = made ? sljit_get_generated_code_size(c) : 0;
     sljit_free_compiler(c);
+    free(stops);
     free(labels);
     free(jumps);
     free(target);
@@ -497,4 +536,9 @@ irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, con
 void kj_free_code(void *code)
 {
     sljit_free_code(code, NULL);
+}
+
+void kj_free_unused(void)
+{
+    sljit_free_unused_memory_exec();
 }

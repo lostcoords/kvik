@@ -254,3 +254,26 @@ fn an_interrupt_throws_an_uncatchable_error() {
     assert!(error.is_uncatchable());
     assert!(!ctx.eval("new Error('plain')", "test.js").unwrap().is_uncatchable());
 }
+
+/// A loop that the JIT compiled polls for interrupts as the interpreter does: the interrupt stops a loop that would
+/// run for seconds.
+#[test]
+fn an_interrupt_stops_a_compiled_loop() {
+    let engine = Engine::new(STACK);
+    let armed = Rc::new(Cell::new(false));
+    let flag = Rc::clone(&armed);
+    engine.set_interrupt(move || flag.get());
+    let ctx = engine.ctx();
+    ctx.eval(
+        "globalThis.spin = function spin(n) { let s = 0; for (let i = 0; i < n; i++) s += i % 7; return s; }; \
+         spin(10); spin(10);",
+        "test.js",
+    )
+    .unwrap();
+
+    armed.set(true);
+    let started = std::time::Instant::now();
+    assert!(ctx.eval("spin(2e9)", "test.js").is_err());
+    assert!(ctx.catch().is_uncatchable());
+    assert!(started.elapsed() < std::time::Duration::from_secs(1));
+}
