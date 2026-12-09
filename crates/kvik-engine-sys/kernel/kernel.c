@@ -1052,7 +1052,7 @@ static kkernel *kk_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *
         int loop = 0;
         for (int i = 0; i < t.nops; i++) {
             uint32_t kd = t.ops[i].kind;
-            if ((kd == K_JMP || kd == K_JNOT || kd == K_JNOTLT || kd == K_JFALSE || kd == K_INCLT) && t.ops[i].t <= (uint32_t)i)
+            if ((kd == K_JMP || kd == K_JNOT || kd == K_JFALSE) && t.ops[i].t <= (uint32_t)i)
                 loop = 1;
         }
         if (!loop && t.nops < kk_min_ops) {

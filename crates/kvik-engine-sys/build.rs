@@ -1,7 +1,7 @@
 //! Compile QuickJS-NG from `quickjs/`, through `kvik.c`, which adds the kernel tier of `kernel/` and the helpers of
-//! kvik, into a static library, with SLJIT from `sljit/`. A release build defines `NDEBUG`, which turns off the
-//! `assert` checks of the engine and the argument checks of SLJIT; a debug build keeps them. SLJIT never prints the
-//! code it makes.
+//! kvik, into a static library, with SLJIT from `sljit/`. A release build turns off the `assert` checks of the engine
+//! (`NDEBUG`) and the argument checks of SLJIT (`SLJIT_DEBUG`); a debug build keeps them. SLJIT never prints the code
+//! it makes (`SLJIT_VERBOSE`).
 
 fn main() {
     for path in ["quickjs", "kernel", "sljit", "kvik.c"] {
