@@ -81,7 +81,7 @@ fn guarded(name: &str, functions: &[&str]) {
     }
 }
 
-/// The bits of each result of the inline operations, on the edge values that they treat apart: ToInt32 below 2^31, from
+/// The bits of each result of the inline operations, on the edge values that they treat apart: `ToInt32` below 2^31, from
 /// 2^31 to 2^63, from 2^63, and for NaN and the infinities; min and max with -0 and NaN; the comparisons; the
 /// indexes that are not an element (NaN, -0, 1.5, Infinity, negative, past the end); the stores that wrap or round.
 /// Node gives the same lines, so a kernel is no more wrong than the interpreter is.
@@ -115,7 +115,7 @@ fn a_captured_variable_that_changed_is_read_again_and_one_that_left_the_subset_f
     guarded("capture_function", &["useh"]);
 }
 
-/// A captured typed array that becomes another class (the stores of a Float32Array round, those of a Float64Array do
+/// A captured typed array that becomes another class (the stores of a `Float32Array` round, those of a `Float64Array` do
 /// not) or another kind of object fails the guard; the same class with another length does not.
 #[test]
 fn a_captured_typed_array_of_another_class_fails_the_guard() {
@@ -179,7 +179,7 @@ fn a_kernel_keeps_the_values_that_the_stack_and_the_joins_hold() {
     }
 }
 
-/// A local that holds a boolean, and a local read before any write (undefined, or a ReferenceError for `let`), stay in
+/// A local that holds a boolean, and a local read before any write (undefined, or a `ReferenceError` for `let`), stay in
 /// the interpreter.
 #[test]
 fn a_local_that_a_kernel_cannot_hold_stays_in_the_interpreter() {
@@ -194,4 +194,14 @@ fn a_local_that_a_kernel_cannot_hold_stays_in_the_interpreter() {
 fn a_replaced_captured_function_runs_its_own_body() {
     let on = on_and_off("rebound", &[]);
     assert!(logged(&on, "compiled", "sum"), "{}", on.stderr);
+}
+
+/// A value that a helper call must not overwrite: one read after a call at the start of its range, and a loop counter
+/// after a call; and min, which returns the first NaN with all its bits.
+#[test]
+fn a_helper_call_keeps_the_values_that_live_across_it() {
+    let on = on_and_off("calls", &[("KVIK_KERNEL_MIN_OPS", "0")]);
+    for function in ["callKeep", "callLoop", "minNaN"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
 }
