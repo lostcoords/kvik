@@ -1,7 +1,7 @@
 /* The kernel JIT on SLJIT (KVIK-61): VM registers get CPU float registers by a linear scan over live
    ranges (saved registers for ranges that cross a call), the most used arrays keep their pointer and length in saved
-   integer registers, and min, max, ToInt32, &, |, << run inline with the exact JS semantics. Ops that stay calls:
-   sin, exp, floor, round, atan2, hypot, pow, fill. */
+   integer registers, and min, max, ToInt32, and the bit ops run inline with the exact JS semantics. K_CALL1, K_CALL2,
+   and K_FILL call C helpers. */
 
 #include <stddef.h>
 #include <stdint.h>
@@ -18,7 +18,10 @@ typedef struct {
 } opnd;
 
 #define MAX_ARRAYS 64
-#define HOT_ARRAYS 4
+/* Hot arrays take S2.. in pairs: 4 on arm64, 2 on x86-64 System V, which has 6 saved registers. */
+#define HOT_FIT ((SLJIT_NUMBER_OF_SAVED_REGISTERS - 2) / 2)
+#define HOT_ARRAYS (HOT_FIT < 4 ? HOT_FIT : 4)
+_Static_assert(4 + 2 + 2 * HOT_ARRAYS <= SLJIT_NUMBER_OF_REGISTERS, "R0-R3, S0, S1 and the hot arrays fit");
 
 typedef struct {
     struct sljit_compiler *c;
@@ -43,14 +46,28 @@ static int is_call(uint32_t k)
 
 static int is_jump(uint32_t k)
 {
-    return k == K_JMP || k == K_JNOTLT || k == K_JFALSE || k == K_INCLT || k == K_JNOT;
+    return k == K_JMP || k == K_JFALSE || k == K_JNOT;
+}
+
+/* The weight of a use at each op: 10 per enclosing loop, up to 10^4. A loop is [t, k] for a backward jump at k. */
+static int *loop_weights(const kop *ops, size_t n)
+{
+    int *w = malloc((n + 1) * sizeof(int));
+    for (size_t i = 0; i <= n; i++)
+        w[i] = 1;
+    for (size_t k = 0; k < n; k++)
+        if (is_jump(ops[k].kind) && ops[k].t <= k)
+            for (size_t i = ops[k].t; i <= k; i++)
+                if (w[i] < 10000)
+                    w[i] *= 10;
+    return w;
 }
 
 /* The VM registers that an op reads and writes. */
 static int uses(const kop *o, uint16_t *out)
 {
     switch (o->kind) {
-    case K_MOV: case K_NEG: case K_ABS: case K_CALL1: case K_INT32:
+    case K_MOV: case K_NEG: case K_ABS: case K_CALL1:
         out[0] = o->d; out[1] = o->a; return 2;
     case K_ADD: case K_SUB: case K_MUL: case K_DIV: case K_CALL2:
     case K_MIN: case K_MAX: case K_AND: case K_OR: case K_SHL:
@@ -59,7 +76,7 @@ static int uses(const kop *o, uint16_t *out)
     case K_LOADI: out[0] = o->d; out[1] = o->a; out[2] = o->b; return 3;
     case K_STOREI: out[0] = o->a; out[1] = o->b; return 2;
     case K_FILL: out[0] = o->a; return 1;
-    case K_JNOTLT: case K_INCLT: case K_JNOT: out[0] = o->a; out[1] = o->b; return 2;
+    case K_JNOT: out[0] = o->a; out[1] = o->b; return 2;
     case K_JFALSE: case K_RET: out[0] = o->a; return 1;
     default: return 0;
     }
@@ -76,30 +93,21 @@ static int by_start(const void *a, const void *b)
 }
 
 /* Linear scan: assign CPU float registers to VM registers. */
-static void allocate(const kop *ops, size_t n, int nregs, const uint8_t *livein, sljit_s32 *loc,
+static void allocate(const kop *ops, size_t n, const int *lw, int nregs, const uint8_t *livein, sljit_s32 *loc,
                      int *nscratch, int *nsaved)
 {
-    int *depth = calloc(n + 1, sizeof(int));
     int *first = malloc(nregs * sizeof(int)), *last = malloc(nregs * sizeof(int)), *weight = calloc(nregs, sizeof(int));
     for (int v = 0; v < nregs; v++) {
         first[v] = livein[v] ? 0 : INT32_MAX;
         last[v] = -1;
     }
-    /* Loops: [t, k] for each backward jump. */
-    for (size_t k = 0; k < n; k++)
-        if (is_jump(ops[k].kind) && ops[k].t <= k)
-            for (size_t i = ops[k].t; i <= k; i++)
-                depth[i]++;
     for (size_t k = 0; k < n; k++) {
         uint16_t u[3];
         int m = uses(&ops[k], u);
-        int w = 1;
-        for (int d = 0; d < depth[k] && d < 4; d++)
-            w *= 10;
         for (int i = 0; i < m; i++) {
             if ((int)k < first[u[i]]) first[u[i]] = (int)k;
             if ((int)k > last[u[i]]) last[u[i]] = (int)k;
-            weight[u[i]] += w;
+            weight[u[i]] += lw[k];
         }
     }
     /* A value that lives into a loop lives through the whole loop. */
@@ -125,9 +133,11 @@ static void allocate(const kop *ops, size_t n, int nregs, const uint8_t *livein,
     for (int v = 0; v < nregs; v++) {
         if (last[v] < 0)
             continue;
+        /* A call clobbers the scratch registers: v survives each call from its first op (a live-in v starts before
+           op 0) to before its last use, except the call that writes v. */
         int crosses = 0;
-        for (int k = first[v] + 1; k < last[v]; k++)
-            if (is_call(ops[k].kind)) {
+        for (int k = first[v]; k < last[v]; k++)
+            if (is_call(ops[k].kind) && (ops[k].kind == K_FILL || ops[k].d != v)) {
                 crosses = 1;
                 break;
             }
@@ -146,29 +156,17 @@ static void allocate(const kop *ops, size_t n, int nregs, const uint8_t *livein,
         for (int s = 0; s < SLJIT_NUMBER_OF_FLOAT_REGISTERS + 2; s++)
             if (holder[s] && holder[s]->end < r->start)
                 holder[s] = NULL;
-        int pick = -1;
-        for (int s = 0; s < saved_max && pick < 0; s++)
-            if (!holder[s] && (r->crosses || 1))
-                pick = s;
-        if (!r->crosses) {
-            /* Prefer a scratch register for a range with no call, and keep saved ones for those that need them. */
-            for (int s = 0; s < scratch_max; s++)
-                if (!holder[saved_max + s]) {
-                    pick = saved_max + s;
-                    break;
-                }
-            if (pick < 0)
-                for (int s = 0; s < saved_max; s++)
-                    if (!holder[s]) {
-                        pick = s;
-                        break;
-                    }
+        /* A range with no call prefers a scratch register, and keeps the saved ones for those that need them. */
+        int pick = -1, lim = r->crosses ? saved_max : saved_max + scratch_max;
+        for (int s = 0; s < lim && pick < 0; s++) {
+            int at = r->crosses ? s : (s + saved_max) % lim;
+            if (!holder[at])
+                pick = at;
         }
         if (pick < 0) {
             /* Evict the lightest holder this range may use, if it is lighter. */
-            int lo = r->crosses ? saved_max : saved_max + scratch_max;
             int victim = -1;
-            for (int s = 0; s < lo; s++)
+            for (int s = 0; s < lim; s++)
                 if (holder[s] && (victim < 0 || holder[s]->weight < holder[victim]->weight))
                     victim = s;
             if (victim >= 0 && holder[victim]->weight < r->weight) {
@@ -191,7 +189,6 @@ static void allocate(const kop *ops, size_t n, int nregs, const uint8_t *livein,
     *nsaved = used_saved;
     free(holder);
     free(rs);
-    free(depth);
     free(first);
     free(last);
     free(weight);
@@ -258,22 +255,23 @@ static void min_max(ctx *x, opnd d, opnd a, opnd b, int is_max)
                                                 SLJIT_FR0, 0, SLJIT_FR1, 0);
     struct sljit_jump *take_b = sljit_emit_fcmp(c, is_max ? SLJIT_ORDERED_LESS : SLJIT_ORDERED_GREATER,
                                                 SLJIT_FR0, 0, SLJIT_FR1, 0);
-    struct sljit_jump *nan = sljit_emit_fcmp(c, SLJIT_UNORDERED, SLJIT_FR0, 0, SLJIT_FR1, 0);
+    /* NaN: the first NaN, bits unchanged, as js_math_min_max. */
+    struct sljit_jump *a_nan = sljit_emit_fcmp(c, SLJIT_UNORDERED, SLJIT_FR0, 0, SLJIT_FR0, 0);
+    struct sljit_jump *b_nan = sljit_emit_fcmp(c, SLJIT_UNORDERED, SLJIT_FR1, 0, SLJIT_FR1, 0);
     /* Equal: the sign bits decide, OR for min and AND for max. */
     sljit_emit_fcopy(c, SLJIT_COPY_FROM_F64, SLJIT_FR0, SLJIT_R1);
     sljit_emit_fcopy(c, SLJIT_COPY_FROM_F64, SLJIT_FR1, SLJIT_R2);
     sljit_emit_op2(c, is_max ? SLJIT_AND : SLJIT_OR, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R2, 0);
     sljit_emit_fcopy(c, SLJIT_COPY_TO_F64, SLJIT_FR0, SLJIT_R1);
     struct sljit_jump *done1 = sljit_emit_jump(c, SLJIT_JUMP);
-    sljit_set_label(nan, sljit_emit_label(c));
-    sljit_emit_fop2(c, SLJIT_ADD_F64, SLJIT_FR0, 0, SLJIT_FR0, 0, SLJIT_FR1, 0);
-    struct sljit_jump *done2 = sljit_emit_jump(c, SLJIT_JUMP);
-    sljit_set_label(take_b, sljit_emit_label(c));
+    struct sljit_label *b_label = sljit_emit_label(c);
+    sljit_set_label(take_b, b_label);
+    sljit_set_label(b_nan, b_label);
     sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR0, 0, SLJIT_FR1, 0);
     struct sljit_label *done = sljit_emit_label(c);
     sljit_set_label(take_a, done);
+    sljit_set_label(a_nan, done);
     sljit_set_label(done1, done);
-    sljit_set_label(done2, done);
     sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), SLJIT_FR0, 0);
 }
 
@@ -293,29 +291,23 @@ static void array(ctx *x, uint16_t slot, sljit_s32 *ptr, sljit_s32 *len)
 
 kfn kjit_compile(const kop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type, void **code)
 {
+    struct sljit_compiler *c = sljit_create_compiler(NULL);
+    if (!c)
+        return NULL;
     ctx x;
     memset(&x, 0, sizeof x);
+    x.c = c;
     x.loc = calloc(nregs, sizeof(sljit_s32));
     int fscratch, fsaved;
-    allocate(ops, n, nregs, livein, x.loc, &fscratch, &fsaved);
+    int *lw = loop_weights(ops, n);
+    allocate(ops, n, lw, nregs, livein, x.loc, &fscratch, &fsaved);
 
     /* Hot arrays: by weighted use. */
     int arr_weight[MAX_ARRAYS] = {0};
-    {
-        int *depth = calloc(n + 1, sizeof(int));
-        for (size_t k = 0; k < n; k++)
-            if (is_jump(ops[k].kind) && ops[k].t <= k)
-                for (size_t i = ops[k].t; i <= k; i++)
-                    depth[i]++;
-        for (size_t k = 0; k < n; k++)
-            if (ops[k].kind == K_LOADI || ops[k].kind == K_STOREI) {
-                int w = 1;
-                for (int d = 0; d < depth[k] && d < 4; d++)
-                    w *= 10;
-                arr_weight[ops[k].c] += w;
-            }
-        free(depth);
-    }
+    for (size_t k = 0; k < n; k++)
+        if (ops[k].kind == K_LOADI || ops[k].kind == K_STOREI)
+            arr_weight[ops[k].c] += lw[k];
+    free(lw);
     int hot = 0;
     for (; hot < HOT_ARRAYS; hot++) {
         int best = -1;
@@ -328,8 +320,6 @@ kfn kjit_compile(const kop *ops, size_t n, int nregs, const uint8_t *livein, con
         x.arr_len[best] = SLJIT_S(3 + 2 * hot);
     }
 
-    struct sljit_compiler *c = sljit_create_compiler(NULL);
-    x.c = c;
     struct sljit_label **labels = calloc(n + 1, sizeof *labels);
     struct sljit_jump **jumps = calloc(n, sizeof *jumps);
     char *target = calloc(n + 1, 1);
@@ -366,17 +356,13 @@ kfn kjit_compile(const kop *ops, size_t n, int nregs, const uint8_t *livein, con
         case K_ABS: sljit_emit_fop1(c, SLJIT_ABS_F64, O(d), O(a)); break;
         case K_MIN: min_max(&x, d, a, b, 0); break;
         case K_MAX: min_max(&x, d, a, b, 1); break;
-        case K_INT32:
-            to_int32(&x, a, SLJIT_R0);
-            sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_S32, O(d), SLJIT_R0, 0);
-            break;
         case K_AND: case K_OR: case K_XOR: case K_SHL: case K_SAR: case K_SHR: case K_IMUL:
             to_int32(&x, a, SLJIT_R3);
             to_int32(&x, b, SLJIT_R0);
             switch (o->kind) {
             case K_SHL: case K_SAR: case K_SHR:
-                sljit_emit_op2(c, SLJIT_AND32, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, 31);
-                sljit_emit_op2(c, o->kind == K_SHL ? SLJIT_SHL32 : o->kind == K_SAR ? SLJIT_ASHR32 : SLJIT_LSHR32,
+                /* The M shifts take the count mod 32. */
+                sljit_emit_op2(c, o->kind == K_SHL ? SLJIT_MSHL32 : o->kind == K_SAR ? SLJIT_MASHR32 : SLJIT_MLSHR32,
                                SLJIT_R0, 0, SLJIT_R3, 0, SLJIT_R0, 0);
                 break;
             case K_IMUL:
@@ -407,7 +393,7 @@ kfn kjit_compile(const kop *ops, size_t n, int nregs, const uint8_t *livein, con
             sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), SLJIT_RETURN_FREG, 0);
             break;
         case K_LOADI: {
-            /* d = arrays[c][a] ?? regs[b], with the index proven an integer */
+            /* d = arrays[c][a], or regs[b] when a is not an index in range */
             sljit_s32 ptr, len;
             array(&x, o->c, &ptr, &len);
             sljit_emit_fop1(c, SLJIT_CONV_SW_FROM_F64, SLJIT_R0, 0, O(a));
@@ -471,13 +457,6 @@ kfn kjit_compile(const kop *ops, size_t n, int nregs, const uint8_t *livein, con
         case K_JMP:
             jumps[k] = sljit_emit_jump(c, SLJIT_JUMP);
             break;
-        case K_JNOTLT:
-            if (a.r & SLJIT_MEM) {
-                sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR0, 0, O(a));
-                a = (opnd){SLJIT_FR0, 0};
-            }
-            jumps[k] = sljit_emit_fcmp(c, SLJIT_UNORDERED_OR_GREATER_EQUAL, O(a), O(b));
-            break;
         case K_JNOT: {
             static const sljit_s32 inverse[] = {
                 SLJIT_UNORDERED_OR_GREATER_EQUAL, /* !(a < b) */
@@ -487,26 +466,13 @@ kfn kjit_compile(const kop *ops, size_t n, int nregs, const uint8_t *livein, con
                 SLJIT_UNORDERED_OR_NOT_EQUAL,     /* !(a == b) */
                 SLJIT_ORDERED_EQUAL,              /* !(a != b) */
             };
-            if (a.r & SLJIT_MEM) {
-                sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR0, 0, O(a));
-                a = (opnd){SLJIT_FR0, 0};
-            }
             jumps[k] = sljit_emit_fcmp(c, inverse[o->c], O(a), O(b));
             break;
         }
         case K_JFALSE:
+            /* 0, -0, and NaN are false */
             sljit_emit_fset64(c, SLJIT_FR1, 0.0);
-            sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR0, 0, O(a));
-            jumps[k] = sljit_emit_fcmp(c, SLJIT_UNORDERED_OR_EQUAL, SLJIT_FR0, 0, SLJIT_FR1, 0);
-            break;
-        case K_INCLT:
-            sljit_emit_fset64(c, SLJIT_FR1, 1.0);
-            sljit_emit_fop2(c, SLJIT_ADD_F64, O(a), O(a), SLJIT_FR1, 0);
-            if (a.r & SLJIT_MEM) {
-                sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR0, 0, O(a));
-                a = (opnd){SLJIT_FR0, 0};
-            }
-            jumps[k] = sljit_emit_fcmp(c, SLJIT_F_LESS, O(a), O(b));
+            jumps[k] = sljit_emit_fcmp(c, SLJIT_UNORDERED_OR_EQUAL, O(a), SLJIT_FR1, 0);
             break;
         case K_RET:
             sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_RETURN_FREG, 0, O(a));

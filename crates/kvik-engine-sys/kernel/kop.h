@@ -8,8 +8,8 @@
 enum {
     K_MOV, K_ADD, K_SUB, K_MUL, K_DIV, K_NEG, K_ABS,
     K_CALL1, K_CALL2, K_LOADI, K_STOREI, K_FILL,
-    K_JMP, K_JNOTLT, K_JFALSE, K_INCLT, K_RET,
-    K_MIN, K_MAX, K_INT32, K_AND, K_OR, K_SHL,
+    K_JMP, K_JFALSE, K_RET,
+    K_MIN, K_MAX, K_AND, K_OR, K_SHL,
     K_XOR, K_SAR, K_SHR, K_IMUL,
     K_JNOT, /* jump when !(a <cond c> b) */
 };

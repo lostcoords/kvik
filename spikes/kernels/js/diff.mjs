@@ -7,6 +7,7 @@ const values = [0, -0, 1, -1, 0.5, -0.5, 1.5, 2.5, -2.5, 3, 7, -7, NaN, Infinity
 const f32 = new Float32Array(8)
 const i32 = new Int32Array(8)
 const f64 = new Float64Array(8)
+const f64bits = new Uint32Array(f64.buffer)
 
 const fns = {
   lt: (a, b) => { if (a < b) return 1; return 0 },
@@ -33,6 +34,9 @@ const fns = {
   writeF32: (a, b) => { f32[3] = a; f32[b] = a; return f32[3] ?? 0 },
   writeF64: (a, b) => { f64[4] = b; f64[a] = b; return f64[4] ?? 0 },
   loop: (a, b) => { let s = 0; for (let i = 0; i < 5; i++) { if (i >= a) s += b; else s -= i } return s },
+  callKeep: (a, b) => { const s = Math.sin(b); return s + a },
+  callLoop: (a, b) => { let s = Math.exp(b); for (let i = 0; i < 3; i++) s += a; return s },
+  minNaN: (a, b) => Math.min(f64[7] ?? 0, a + b),
 }
 
 const out = new Float64Array(1)
@@ -43,6 +47,7 @@ for (const [name, fn] of Object.entries(fns)) {
     for (const a of values) {
       for (const b of values) {
         f32.fill(0.5); i32.fill(5); f64.fill(1.5)
+        f64bits[14] = 1; f64bits[15] = 0x7ff00000 // f64[7]: a signaling NaN
         out[0] = fn(a, b)
         h = Math.imul(h ^ bits[0], 16777619) >>> 0
         h = Math.imul(h ^ bits[1], 16777619) >>> 0
