@@ -6,8 +6,8 @@
  *   kvik run fuzz.mjs run <seed|random> <rounds> <count>   generate, run on and off, and compare
  *
  * `run` writes the programs to target/jit-fuzz in the current folder. On a difference, it saves the failing case alone
- * as a reproducer there and exits with 1. It also fails when too few functions compiled: a fuzzer that the JIT
- * rejects tests nothing.
+ * as a reproducer there and exits with 1. It also fails when fewer than 80% of the functions compiled: a fuzzer that
+ * the JIT rejects tests nothing.
  */
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
@@ -56,7 +56,7 @@ function generateCase(k, r) {
   const pick = (list) => list[Math.floor(r() * list.length)]
 
   /** The names that an expression may read, the locals it may write, the arrays, and the loop variables. */
-  const scope = { reads: [], writes: [], arrays: [], loops: [], helper: null }
+  const scope = { reads: [], writes: [], bools: [], arrays: [], loops: [], helper: null }
 
   /**
    * A number constant, in parentheses when it is negative.
@@ -76,6 +76,7 @@ function generateCase(k, r) {
   const index = (depth) => {
     const roll = r()
     if (scope.loops.length && roll < 0.4) return roll < 0.25 ? pick(scope.loops) : `(${pick(scope.loops)} + 1)`
+    if (scope.bools.length && r() < 0.03) return pick(scope.bools)
     if (roll < 0.6) return `(${expr(depth)} & 7)`
     if (roll < 0.75) return `(${expr(depth)} | 0)`
     return constant(INDEXES)
@@ -88,7 +89,10 @@ function generateCase(k, r) {
    */
   const expr = (depth) => {
     const roll = r()
-    if (depth <= 0 || roll < 0.25) return r() < 0.6 && scope.reads.length ? pick(scope.reads) : constant(CONSTANTS)
+    if (depth <= 0 || roll < 0.25) {
+      if (scope.bools.length && r() < 0.1) return pick(scope.bools)
+      return r() < 0.6 && scope.reads.length ? pick(scope.reads) : constant(CONSTANTS)
+    }
     if (roll < 0.52) return `(${expr(depth - 1)} ${pick(BINARY)} ${expr(depth - 1)})`
     if (roll < 0.57) return `(-${expr(depth - 1)})`
     if (roll < 0.67) return `Math.${pick(MATH1)}(${expr(depth - 1)})`
@@ -117,6 +121,7 @@ function generateCase(k, r) {
   const cond = (depth) => {
     const roll = r()
     if (depth > 0 && roll < 0.15) return `(${cond(depth - 1)} ${pick(['&&', '||'])} ${cond(depth - 1)})`
+    if (scope.bools.length && roll < 0.25) return pick(scope.bools)
     return `(${expr(depth)} ${pick(COMPARE)} ${expr(depth)})`
   }
 
@@ -147,6 +152,7 @@ function generateCase(k, r) {
     if (roll < 0.42 && scope.arrays.length) return `${pad}${pick(scope.arrays)}.fill(${expr(2)});\n`
     if (roll < 0.47 && scope.loops.length) return `${pad}if (${cond(1)}) ${pick(['break', 'continue'])};\n`
     if (roll < 0.55) return `${pad}${pick(scope.writes)}${pick(['++', '++', '--'])};\n`
+    if (roll < 0.6 && scope.bools.length) return `${pad}${pick(scope.bools)} = ${cond(2)};\n`
     return `${pad}${pick(scope.writes)} ${pick(ASSIGN)} ${expr(3)};\n`
   }
 
@@ -186,6 +192,8 @@ function generateCase(k, r) {
     scope.reads.push(`v${n}`)
     scope.writes.push(`v${n}`)
   }
+  if (r() < 0.4) body += `    let b0 = ${cond(1)};\n`
+  if (body.includes('let b0')) scope.bools.push('b0')
   body += block(3, '    ', 2 + Math.floor(r() * 4))
   const end = r() < 0.1 ? '' : `    return ${r() < 0.5 ? pick(scope.writes) : expr(3)};\n`
   source += `  function f${k}(p0, p1, p2, a) {\n${body}${end}  }\n`
@@ -306,8 +314,8 @@ function run(seed, rounds, count) {
   }
 
   console.log(`${rounds} rounds from seed ${seed}: ${compiled} of ${functions} functions compiled, all equal`)
-  if (compiled < functions * 0.4) {
-    console.error('fewer than 40% of the functions compiled: the fuzzer no longer reaches the JIT')
+  if (compiled < functions * 0.8) {
+    console.error('fewer than 80% of the functions compiled: the fuzzer no longer reaches the JIT')
     process.exit(1)
   }
 }

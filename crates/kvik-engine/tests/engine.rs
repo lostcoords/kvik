@@ -255,10 +255,36 @@ fn an_interrupt_throws_an_uncatchable_error() {
     assert!(!ctx.eval("new Error('plain')", "test.js").unwrap().is_uncatchable());
 }
 
+/// Run the test `name` again in a child process with the log of the JIT on, and return the log; `None` in the child,
+/// which runs the body of the test. A JIT test checks the log, so it fails when the function never compiled.
+#[expect(clippy::unwrap_used, reason = "a test fails by panicking")]
+fn jit_log_of(name: &str) -> Option<String> {
+    if std::env::var_os("KVIK_JIT_LOG").is_some() {
+        return None;
+    }
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([name, "--exact", "--nocapture"])
+        .env("KVIK_JIT_LOG", "1")
+        .env_remove("KVIK_JIT")
+        .output()
+        .unwrap();
+    let log = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(
+        output.status.success(),
+        "{}{log}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    Some(log)
+}
+
 /// A loop that the JIT compiled polls for interrupts as the interpreter does: the interrupt stops a loop that would
 /// run for seconds.
 #[test]
 fn an_interrupt_stops_a_compiled_loop() {
+    if let Some(log) = jit_log_of("engine::an_interrupt_stops_a_compiled_loop") {
+        assert!(log.contains("kvik jit: compiled spin ("), "{log}");
+        return;
+    }
     let engine = Engine::new(STACK);
     let armed = Rc::new(Cell::new(false));
     let flag = Rc::clone(&armed);
@@ -282,6 +308,10 @@ fn an_interrupt_stops_a_compiled_loop() {
 /// new binding, as it does in the interpreter.
 #[test]
 fn a_global_let_math_after_the_jit_compiled_a_function_is_seen_by_it() {
+    if let Some(log) = jit_log_of("engine::a_global_let_math_after_the_jit_compiled_a_function_is_seen_by_it") {
+        assert!(log.contains("kvik jit: compiled wave ("), "{log}");
+        return;
+    }
     let engine = Engine::new(STACK);
     let ctx = engine.ctx();
     ctx.eval(

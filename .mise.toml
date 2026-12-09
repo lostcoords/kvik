@@ -39,10 +39,15 @@ description = "Test the umbrella crate kvik with only its default features"
 run = "cargo test --package kvik"
 
 [tasks.fuzz-jit]
-description = "Compare random functions with the JIT on and off. Arguments: seed (or random), rounds, functions per round"
+description = "Compare random functions with the JIT on and off"
+usage = '''
+arg "[seed]" help="The first seed, or random" default="random"
+arg "[rounds]" help="The programs to run" default="1000"
+arg "[count]" help="The functions of each program" default="200"
+'''
 run = [
   "cargo build --release -p kvik-cli",
-  'KVIK=$PWD/target/release/kvik target/release/kvik run crates/kvik-cli/tests/jit/fuzz.mjs run {{arg(name="seed", default="random")}} {{arg(name="rounds", default="1000")}} {{arg(name="count", default="200")}}',
+  'KVIK=$PWD/target/release/kvik target/release/kvik run crates/kvik-cli/tests/jit/fuzz.mjs run "$usage_seed" "$usage_rounds" "$usage_count"',
 ]
 
 [tasks.bindgen]

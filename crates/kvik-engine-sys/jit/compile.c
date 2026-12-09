@@ -25,6 +25,9 @@
 #define KJ_MAX_CAPS 64
 #define KJ_MAX_MATH 16
 #define KJ_MAX_PARAMS 16
+/* Register numbers are 16 bits; the caps keep a huge function (or N^depth inlining) out, and its compile short. */
+#define KJ_MAX_REGS 32768
+#define KJ_MAX_OPS 16384
 
 enum { KS_COUNTING = 0, KS_READY = 1, KS_NEVER = 2 };
 
@@ -97,6 +100,8 @@ typedef struct {
     int nregs, capregs;
     uint8_t *livein; /* 1: read at entry (parameter or capture), 2: constant */
     double *constv;
+    uint16_t *consts; /* the registers of the constants */
+    int nconsts, capconsts;
     JSObject *arrobj[KJ_MAX_ARRAYS];
     irarr arrs[KJ_MAX_ARRAYS];
     uint8_t arr_type[KJ_MAX_ARRAYS];
@@ -203,12 +208,17 @@ static uint16_t kj_reg(T *t)
 
 static uint16_t kj_const(T *t, double v)
 {
-    for (int r = 0; r < t->nregs; r++)
-        if (t->livein[r] == 2 && !memcmp(&t->constv[r], &v, 8))
-            return (uint16_t)r;
+    for (int i = 0; i < t->nconsts; i++)
+        if (!memcmp(&t->constv[t->consts[i]], &v, 8))
+            return t->consts[i];
     uint16_t r = kj_reg(t);
     t->livein[r] = 2;
     t->constv[r] = v;
+    if (t->nconsts == t->capconsts) {
+        t->capconsts = t->capconsts ? t->capconsts * 2 : 64;
+        t->consts = realloc(t->consts, t->capconsts * sizeof(uint16_t));
+    }
+    t->consts[t->nconsts++] = r;
     return r;
 }
 
@@ -330,7 +340,6 @@ static JSShapeProperty *kj_own(T *t, JSObject *obj, JSAtom atom, JSProperty **pr
     return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ? prs : NULL;
 }
 
-/* A guard on obj[atom] holding the object that it holds now. */
 /* A guard that obj has no own property atom: a global let or const Math would hide the Math of the global object. */
 static int kj_absent(T *t, JSObject *obj, JSAtom atom)
 {
@@ -345,6 +354,7 @@ static int kj_absent(T *t, JSObject *obj, JSAtom atom)
     return 0;
 }
 
+/* A guard on obj[atom] holding the object that it holds now. */
 static int kj_prop(T *t, JSObject *obj, JSAtom atom, JSObject **out)
 {
     JSProperty *pr;
@@ -391,6 +401,17 @@ static void kj_bool(T *t, sv c, uint16_t d)
     o.t = (uint32_t)t->nops + 2;
     kj_emit(t, o);
     kj_emit(t, kj_op(IR_MOV, d, one, 0));
+}
+
+/* v as a value: a comparison becomes the boolean it gives. */
+static sv kj_value(T *t, sv v)
+{
+    if (v.k != V_CMP)
+        return v;
+    sv b = kj_num(kj_reg(t));
+    kj_bool(t, v, b.r);
+    b.isbool = 1;
+    return b;
 }
 
 /* Before a write to register r: the stack values that read r get a copy, so they keep the old value. */
@@ -662,6 +683,8 @@ static int kj_body(T *t, F *f)
             pos += size;
             continue;
         }
+        if (t->nregs > KJ_MAX_REGS || t->nops > KJ_MAX_OPS)
+            return kj_fail(t, "a function too large to compile, at %d", pos);
         f->posmap[pos] = t->nops;
         int next = pos + size;
         switch (op) {
@@ -698,7 +721,7 @@ static int kj_body(T *t, F *f)
         case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
         case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3: {
             int idx = kj_loc(op, arg);
-            sv v = POP();
+            sv v = kj_value(t, POP());
             if (v.k != V_NUM)
                 return kj_fail(t, "a local that is not a number, at %d", pos);
             if (op == OP_put_loc_check && !f->def[idx])
@@ -726,7 +749,7 @@ static int kj_body(T *t, F *f)
         case OP_put_arg: case OP_put_arg0: case OP_put_arg1: case OP_put_arg2: case OP_put_arg3:
         case OP_set_arg: case OP_set_arg0: case OP_set_arg1: case OP_set_arg2: case OP_set_arg3: {
             int idx = kj_arg(op, arg);
-            sv v = POP();
+            sv v = kj_value(t, POP());
             /* kj_translate gave each written parameter a register of its own */
             sv *p = &f->args[idx];
             if (idx >= f->argc || p->k != V_NUM || v.k != V_NUM || v.isbool != p->isbool)
@@ -791,6 +814,9 @@ static int kj_body(T *t, F *f)
                 /* a.fill: kj_fill_ok checks the lookup at each entry */
                 if (!kj_fill_ok(t->arrobj[o.r], atom))
                     return kj_fail(t, "an array method other than fill, at %d", pos);
+                /* the guard checks one name: a second name of the same method stays in the interpreter */
+                if (t->fills && atom != t->fill)
+                    return kj_fail(t, "fill under two names, at %d", pos);
                 t->fill = atom;
                 t->fills |= 1u << o.r;
                 s = (sv){.k = V_FILL, .r = o.r};
@@ -808,7 +834,7 @@ static int kj_body(T *t, F *f)
 
         case OP_add: case OP_sub: case OP_mul: case OP_div: case OP_pow: case OP_mod:
         case OP_and: case OP_or: case OP_shl: case OP_xor: case OP_sar: case OP_shr: {
-            sv y = POP(), x = POP();
+            sv y = kj_value(t, POP()), x = kj_value(t, POP());
             if (x.k != V_NUM || y.k != V_NUM)
                 return kj_fail(t, "arithmetic on a value that is not a number, at %d", pos);
             uint16_t d = kj_reg(t);
@@ -832,7 +858,7 @@ static int kj_body(T *t, F *f)
             break;
         }
         case OP_neg: {
-            sv x = POP();
+            sv x = kj_value(t, POP());
             if (x.k != V_NUM)
                 return kj_fail(t, "neg of a value that is not a number", 0);
             uint16_t d = kj_reg(t);
@@ -855,7 +881,7 @@ static int kj_body(T *t, F *f)
         }
         case OP_lt: case OP_lte: case OP_gt: case OP_gte:
         case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq: {
-            sv y = POP(), x = POP();
+            sv y = kj_value(t, POP()), x = kj_value(t, POP());
             if (x.k != V_NUM || y.k != V_NUM)
                 return kj_fail(t, "a comparison of a value that is not a number", 0);
             /* true === 1 is false: a strict comparison of a boolean and a number stays in the interpreter */
@@ -884,7 +910,8 @@ static int kj_body(T *t, F *f)
 
         case OP_get_array_el: {
             sv i = POP(), a = POP();
-            if (a.k != V_ARR || i.k != V_NUM)
+            /* a[true] reads the property "true", not a[1] */
+            if (a.k != V_ARR || i.k != V_NUM || i.isbool)
                 return kj_fail(t, "an element read outside the subset, at %d", pos);
             /* Only `a[i] ?? <constant>`: dup, is_undefined_or_null, if_false L, drop, push, L: */
             int p = next, l = -1;
@@ -906,8 +933,8 @@ static int kj_body(T *t, F *f)
             break;
         }
         case OP_put_array_el: {
-            sv v = POP(), i = POP(), a = POP();
-            if (a.k != V_ARR || i.k != V_NUM || v.k != V_NUM)
+            sv v = kj_value(t, POP()), i = POP(), a = POP();
+            if (a.k != V_ARR || i.k != V_NUM || i.isbool || v.k != V_NUM)
                 return kj_fail(t, "an element write outside the subset, at %d", pos);
             irop o = kj_op(IR_STOREI, 0, i.r, v.r);
             o.c = a.r;
@@ -1008,7 +1035,9 @@ static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
     if (b->func_kind != JS_FUNC_NORMAL)
         return kj_fail(t, "a generator or async function", 0);
     if (b->var_count > KJ_MAX_LOCALS || argc > KJ_MAX_PARAMS)
-        return kj_fail(t, "too many locals", 0);
+        return kj_fail(t, "too many locals or parameters", 0);
+    if (t->nregs + b->var_count > KJ_MAX_REGS)
+        return kj_fail(t, "a function too large to compile", 0);
     if (b->arg_count > argc)
         return kj_fail(t, "a call with fewer arguments than parameters", 0);
     int len = b->byte_code_len;
@@ -1183,6 +1212,7 @@ out:
     free(t.ops);
     free(t.livein);
     free(t.constv);
+    free(t.consts);
     return k;
 }
 

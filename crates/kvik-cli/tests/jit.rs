@@ -41,7 +41,8 @@ fn run(name: &str, jit: bool, env: &[(&str, &str)]) -> Run {
     }
 }
 
-/// Run the script `name` with the JIT on and off. Both outputs are the expected text, and the JIT off does not even/// log. Returns the run with the JIT on.
+/// Run the script `name` with the JIT on and off. Both outputs are the expected text, and the JIT off does not even
+/// log. Returns the run with the JIT on.
 fn on_and_off(name: &str, env: &[(&str, &str)]) -> Run {
     let expected =
         std::fs::read_to_string(format!("{}/tests/jit/{name}.expected", env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -246,4 +247,26 @@ fn random_functions_give_the_same_bits_with_the_jit_on_and_off() {
 fn a_typed_array_ignores_the_index_nan() {
     let on = on_and_off("nan_index", &[]);
     assert!(logged(&on, "compiled", "store"), "{}", on.stderr);
+}
+
+/// A boolean index, `fill` under two names, and a function with more registers than an op can name each compiled to
+/// wrong code once: each reaches its own refusal now and runs in the interpreter.
+#[test]
+fn a_function_that_compiled_to_wrong_code_is_refused() {
+    let on = on_and_off("refused", &[]);
+    for (function, reason) in [
+        ("readTrue", "an element read outside the subset"),
+        ("writeTrue", "an element write outside the subset"),
+        ("twoFills", "fill under two names"),
+        ("anonymous", "a function too large to compile"),
+    ] {
+        let prefix = format!("kvik jit: not compiled {function} (");
+        assert!(
+            on.stderr
+                .lines()
+                .any(|line| line.starts_with(&prefix) && line.contains(reason)),
+            "{function}: {}",
+            on.stderr
+        );
+    }
 }
