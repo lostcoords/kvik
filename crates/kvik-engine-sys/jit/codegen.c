@@ -1,6 +1,6 @@
 /* The code generator of the JIT on SLJIT (KVIK-61): VM registers get CPU float registers by a linear scan over live
-   ranges (saved registers for ranges that cross a call), the most used arrays keep their pointer and length in saved
-   integer registers, and min, max, ToInt32, and the bit ops run inline with the exact JS semantics. IR_CALL1, IR_CALL2,
+   ranges (saved registers for ranges that cross a call), and min, max, ToInt32, and the bit ops run inline with the
+   exact JS semantics. IR_CALL1, IR_CALL2,
    and IR_FILL call C helpers. Each loop head polls for interrupts as the interpreter does at a backward jump.
 
    S0 holds the irenv and S1 its registers. The code returns a status; IR_RET leaves its value in env->ret. */
@@ -19,21 +19,14 @@ typedef struct {
     sljit_sw w;
 } opnd;
 
-#define MAX_ARRAYS IR_MAX_ARRAYS
-/* Hot arrays take S2.. in pairs: 4 on arm64, 2 on x86-64 System V, which has 6 saved registers. */
-#define HOT_FIT ((SLJIT_NUMBER_OF_SAVED_REGISTERS - 2) / 2)
-#define HOT_ARRAYS (HOT_FIT < 4 ? HOT_FIT : 4)
-_Static_assert(4 + 2 + 2 * HOT_ARRAYS <= SLJIT_NUMBER_OF_REGISTERS, "R0-R3, S0, S1 and the hot arrays fit");
 _Static_assert(SLJIT_NUMBER_OF_FLOAT_REGISTERS <= IR_SAVE_SLOTS, "the save area holds every scratch float register");
 
 #define ARRAY(slot) ((sljit_sw)offsetof(irenv, arrays) + (sljit_sw)(slot) * (sljit_sw)sizeof(irarr))
 
 typedef struct {
     struct sljit_compiler *c;
-    sljit_s32 *loc;               /* CPU float register of each VM register, or 0: memory */
-    sljit_s32 arr_ptr[MAX_ARRAYS]; /* saved int register of a hot array's pointer, or 0 */
-    sljit_s32 arr_len[MAX_ARRAYS];
-    struct sljit_jump **stops;    /* the jumps to the exit with IR_STOP */
+    sljit_s32 *loc;            /* CPU float register of each VM register, or 0: memory */
+    struct sljit_jump **stops; /* the jumps to the exit with IR_STOP */
     int nstops;
 } ctx;
 
@@ -282,18 +275,11 @@ static void min_max(ctx *x, opnd d, opnd a, opnd b, int is_max)
     sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), SLJIT_FR0, 0);
 }
 
-/* The pointer and the length of an array: saved registers when hot, else R1 and R2. */
-static void array(ctx *x, uint16_t slot, sljit_s32 *ptr, sljit_s32 *len)
+/* The pointer and the length of an array into R1 and R2. */
+static void array(ctx *x, uint16_t slot)
 {
-    if (x->arr_ptr[slot]) {
-        *ptr = x->arr_ptr[slot];
-        *len = x->arr_len[slot];
-        return;
-    }
     sljit_emit_op1(x->c, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_S0), ARRAY(slot));
     sljit_emit_op1(x->c, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_S0), ARRAY(slot) + (sljit_sw)sizeof(float *));
-    *ptr = SLJIT_R1;
-    *len = SLJIT_R2;
 }
 
 /* The interrupt poll at a loop head: decrement the counter, and when it reaches 0, call the poll; the scratch float
@@ -332,23 +318,7 @@ irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, con
     int *lw = loop_weights(ops, n);
     allocate(ops, n, lw, nregs, livein, x.loc, &fscratch, &fsaved);
 
-    /* Hot arrays: by weighted use. */
-    int arr_weight[MAX_ARRAYS] = {0};
-    for (size_t k = 0; k < n; k++)
-        if (ops[k].kind == IR_LOADI || ops[k].kind == IR_STOREI)
-            arr_weight[ops[k].c] += lw[k];
     free(lw);
-    int hot = 0;
-    for (; hot < HOT_ARRAYS; hot++) {
-        int best = -1;
-        for (int s = 0; s < MAX_ARRAYS; s++)
-            if (arr_weight[s] > 0 && !x.arr_ptr[s] && (best < 0 || arr_weight[s] > arr_weight[best]))
-                best = s;
-        if (best < 0)
-            break;
-        x.arr_ptr[best] = SLJIT_S(2 + 2 * hot);
-        x.arr_len[best] = SLJIT_S(3 + 2 * hot);
-    }
 
     struct sljit_label **labels = calloc(n + 1, sizeof *labels);
     struct sljit_jump **jumps = calloc(n, sizeof *jumps);
@@ -357,14 +327,8 @@ irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, con
         if (is_jump(ops[k].kind))
             target[ops[k].t] |= ops[k].t <= k ? 2 : 1;
 
-    sljit_emit_enter(c, 0, SLJIT_ARGS1(32, P), 4 | SLJIT_ENTER_FLOAT(fscratch),
-                     (2 + 2 * hot) | SLJIT_ENTER_FLOAT(fsaved), 0);
+    sljit_emit_enter(c, 0, SLJIT_ARGS1(32, P), 4 | SLJIT_ENTER_FLOAT(fscratch), 2 | SLJIT_ENTER_FLOAT(fsaved), 0);
     sljit_emit_op1(c, SLJIT_MOV_P, SLJIT_S1, 0, SLJIT_MEM1(SLJIT_S0), offsetof(irenv, regs));
-    for (int s = 0; s < MAX_ARRAYS; s++)
-        if (x.arr_ptr[s]) {
-            sljit_emit_op1(c, SLJIT_MOV_P, x.arr_ptr[s], 0, SLJIT_MEM1(SLJIT_S0), ARRAY(s));
-            sljit_emit_op1(c, SLJIT_MOV, x.arr_len[s], 0, SLJIT_MEM1(SLJIT_S0), ARRAY(s) + (sljit_sw)sizeof(float *));
-        }
     for (int v = 0; v < nregs; v++)
         if (livein[v] && x.loc[v])
             sljit_emit_fop1(c, SLJIT_MOV_F64, x.loc[v], 0, SLJIT_MEM1(SLJIT_S1), (sljit_sw)v * 8);
@@ -427,24 +391,23 @@ irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, con
             break;
         case IR_LOADI: {
             /* d = arrays[c][a], or regs[b] when a is not an index in range */
-            sljit_s32 ptr, len;
-            array(&x, o->c, &ptr, &len);
+            array(&x, o->c);
             sljit_emit_fop1(c, SLJIT_CONV_SW_FROM_F64, SLJIT_R0, 0, O(a));
             /* Only an integral index reads an element: NaN, 1.5, and +-Infinity read undefined. */
             sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, SLJIT_FR1, 0, SLJIT_R0, 0);
             struct sljit_jump *frac = sljit_emit_fcmp(c, SLJIT_UNORDERED_OR_NOT_EQUAL, SLJIT_FR1, 0, O(a));
-            struct sljit_jump *out = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, len, 0);
+            struct sljit_jump *out = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_R2, 0);
             switch (arr_type[o->c]) {
             case IRA_F32:
-                sljit_emit_fop1(c, SLJIT_MOV_F32, SLJIT_FR0, 0, SLJIT_MEM2(ptr, SLJIT_R0), 2);
+                sljit_emit_fop1(c, SLJIT_MOV_F32, SLJIT_FR0, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 2);
                 sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_F32, O(d), SLJIT_FR0, 0);
                 break;
             case IRA_I32:
-                sljit_emit_op1(c, SLJIT_MOV_S32, SLJIT_R3, 0, SLJIT_MEM2(ptr, SLJIT_R0), 2);
+                sljit_emit_op1(c, SLJIT_MOV_S32, SLJIT_R3, 0, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 2);
                 sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_S32, O(d), SLJIT_R3, 0);
                 break;
             default:
-                sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), SLJIT_MEM2(ptr, SLJIT_R0), 3);
+                sljit_emit_fop1(c, SLJIT_MOV_F64, O(d), SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 3);
                 break;
             }
             struct sljit_jump *done = sljit_emit_jump(c, SLJIT_JUMP);
@@ -459,22 +422,21 @@ irfn kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, con
             /* arrays[c][a] = regs[b]: an Int32Array stores ToInt32 of the value */
             if (arr_type[o->c] == IRA_I32)
                 to_int32(&x, b, SLJIT_R3);
-            sljit_s32 ptr, len;
-            array(&x, o->c, &ptr, &len);
+            array(&x, o->c);
             sljit_emit_fop1(c, SLJIT_CONV_SW_FROM_F64, SLJIT_R0, 0, O(a));
             sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, SLJIT_FR1, 0, SLJIT_R0, 0);
             struct sljit_jump *frac = sljit_emit_fcmp(c, SLJIT_UNORDERED_OR_NOT_EQUAL, SLJIT_FR1, 0, O(a));
-            struct sljit_jump *out = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, len, 0);
+            struct sljit_jump *out = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, SLJIT_R0, 0, SLJIT_R2, 0);
             switch (arr_type[o->c]) {
             case IRA_F32:
                 sljit_emit_fop1(c, SLJIT_CONV_F32_FROM_F64, SLJIT_FR0, 0, O(b));
-                sljit_emit_fop1(c, SLJIT_MOV_F32, SLJIT_MEM2(ptr, SLJIT_R0), 2, SLJIT_FR0, 0);
+                sljit_emit_fop1(c, SLJIT_MOV_F32, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 2, SLJIT_FR0, 0);
                 break;
             case IRA_I32:
-                sljit_emit_op1(c, SLJIT_MOV32, SLJIT_MEM2(ptr, SLJIT_R0), 2, SLJIT_R3, 0);
+                sljit_emit_op1(c, SLJIT_MOV32, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 2, SLJIT_R3, 0);
                 break;
             default:
-                sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_MEM2(ptr, SLJIT_R0), 3, O(b));
+                sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 3, O(b));
                 break;
             }
             struct sljit_label *skip = sljit_emit_label(c);
