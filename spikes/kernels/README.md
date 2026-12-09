@@ -25,3 +25,14 @@ diff <(target/release/kernel-spike edge | tail -6) <(kvik run js/edge.mjs)
 
 Every engine must print the checksums of `js/bench.mjs`. Results are in KVIK-61. SLJIT is vendored in `sljit/`
 (see `sljit/VERSION`).
+
+## Bytecode front end (step 2)
+
+`qjs/front.c` translates the bytecode that QuickJS compiled into the kernel IR and compiles it with `csrc/jit2.c`. It is
+a unity build with the vendored quickjs-ng of kvik (`crates/kvik-engine-sys/quickjs`). It runs each kernel of
+`js/kernels.mjs` on QuickJS and on the JIT, compares the checksums, and checks that the functions of `K.refused` are
+refused.
+
+```sh
+./qjs/build.sh && target/qjs/front 5
+```
