@@ -1230,6 +1230,8 @@ static int kj_translate(T *t, JSObject *fn, int src, sv *args, int argc, int dep
                 uint16_t r = kj_reg(t);
                 kj_emit(t, kj_op(IR_MOV, r, args[idx].r, 0));
                 f.args[idx].r = r;
+                /* a boolean the caller knew is not known after a write, which a loop may read before it */
+                f.args[idx].known = 0;
             }
         }
     }

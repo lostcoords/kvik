@@ -12,3 +12,10 @@ const buf = new Float64Array(2);
 function copy(a) { for (let i = 0; i < 2; i++) a[i] = (buf[i] ?? 0) + 1; return 0; }
 copy(buf); copy(buf); buf.fill(0); const other = new Float64Array(2); copy(other);
 console.log(buf.join(), other.join());
+// A boolean that the caller passes as a constant, then the inlined callee writes: branches on it must not fold.
+function g(b, x) { b = x > 0; x = x + 1; if (b) return x; return -x; }
+function knownArg(x) { let s = 0; for (let i = 0; i < 3; i++) s += g(true, x); return s; }
+console.log(knownArg(5), knownArg(-5), knownArg(-5));
+function h(b, x) { let n = 0; while (b) { n++; b = n < x; } return n; }
+function knownLoop(x) { let s = 0; for (let i = 0; i < 2; i++) s += h(true, x); return s; }
+console.log(knownLoop(3), knownLoop(3), knownLoop(3));

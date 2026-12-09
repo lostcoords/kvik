@@ -5,7 +5,23 @@
 //! was reached, and was not skipped by a function that never compiled.
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
-use std::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::sync::mpsc;
+use std::time::Duration;
+
+/// The output of `command`, which fails the test when it runs for more than a minute: a JIT bug can loop forever.
+fn output(mut command: Command) -> Output {
+    let child = command.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let id = child.id();
+    let (sender, receiver) = mpsc::channel();
+    std::thread::spawn(move || sender.send(child.wait_with_output()));
+    let output = receiver.recv_timeout(Duration::from_secs(60));
+    if output.is_err() {
+        Command::new("kill").args(["-9", &id.to_string()]).status().unwrap();
+    }
+    assert!(output.is_ok(), "{command:?} ran for more than a minute");
+    output.unwrap().unwrap()
+}
 
 /// The end of one run of a script of `tests/jit`.
 struct Run {
@@ -28,7 +44,7 @@ fn run(name: &str, jit: bool, env: &[(&str, &str)]) -> Run {
     for (key, value) in env {
         command.env(key, value);
     }
-    let output = command.output().unwrap();
+    let output = output(command);
     assert!(
         output.status.success(),
         "{name}: {}",
@@ -166,7 +182,15 @@ fn a_function_outside_the_subset_is_not_compiled_and_runs_in_the_interpreter() {
 #[test]
 fn compiled_code_keeps_the_values_that_the_stack_and_the_joins_hold() {
     let on = on_and_off("values", &[]);
-    for function in ["postInc", "assignInside", "store", "or", "copy"] {
+    for function in [
+        "postInc",
+        "assignInside",
+        "store",
+        "or",
+        "copy",
+        "knownArg",
+        "knownLoop",
+    ] {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }
 }
@@ -211,7 +235,8 @@ fn the_interrupt_poll_keeps_the_values_of_the_compiled_code() {
 #[test]
 fn random_functions_give_the_same_bits_with_the_jit_on_and_off() {
     let folder = kvik_core::testing::folder("kvik-cli-jit-fuzz");
-    let output = Command::new(env!("CARGO_BIN_EXE_kvik"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
+    command
         .args([
             "run",
             concat!(env!("CARGO_MANIFEST_DIR"), "/tests/jit/fuzz.mjs"),
@@ -222,9 +247,8 @@ fn random_functions_give_the_same_bits_with_the_jit_on_and_off() {
         ])
         .current_dir(&folder)
         .env("KVIK", env!("CARGO_BIN_EXE_kvik"))
-        .env("XDG_CACHE_HOME", folder.join("cache"))
-        .output()
-        .unwrap();
+        .env("XDG_CACHE_HOME", folder.join("cache"));
+    let output = output(command);
     assert!(
         output.status.success(),
         "{}{}",

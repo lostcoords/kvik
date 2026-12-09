@@ -114,7 +114,8 @@ function generateCase(k, r) {
     if (roll < 0.88 && scope.arrays.length) return `(${pick(scope.arrays)}[${index(depth - 1)}] ?? ${constant(SMALL)})`
     if (roll < 0.94 && scope.helper) {
       if (scope.helperDefault && r() < 0.5) return `${scope.helper}(${expr(depth - 1)})`
-      return `${scope.helper}(${expr(depth - 1)}, ${expr(depth - 1)})`
+      const flag = scope.helperFlag ? `, ${r() < 0.7 ? pick(['true', 'false']) : cond(depth - 1)}` : ''
+      return `${scope.helper}(${expr(depth - 1)}, ${expr(depth - 1)}${flag})`
     }
     if (roll < 0.97 && scope.writes.length) {
       const name = pick(scope.writes)
@@ -202,10 +203,17 @@ function generateCase(k, r) {
     scope.reads = ['x', 'y', 'c0', 'c1']
     scope.arrays = r() < 0.5 ? ['t0'] : []
     scope.writes = ['x']
-    const dflt = r() < 0.4 ? ` = ${constant(SMALL)}` : ''
-    source += `  function h${k}(x, y${dflt}) {\n${r() < 0.3 ? block(1, '    ', 1) : ''}    return ${expr(3)};\n  }\n`
+    /** A boolean parameter that a call may pass as a constant, and that the helper may write before it reads it. */
+    const flag = r() < 0.3
+    scope.bools = flag ? ['z'] : []
+    const dflt = !flag && r() < 0.4 ? ` = ${constant(SMALL)}` : ''
+    let body = r() < 0.3 ? block(1, '    ', 1) : ''
+    if (flag && r() < 0.6) body = `    z = ${cond(1)};\n${body}`
+    source += `  function h${k}(x, y${dflt}${flag ? ', z' : ''}) {\n${body}    return ${expr(3)};\n  }\n`
     scope.helper = `h${k}`
     scope.helperDefault = dflt !== ''
+    scope.helperFlag = flag
+    scope.bools = []
   }
 
   const withDefault = r() < 0.3
@@ -294,7 +302,8 @@ function generate(seed, count) {
  */
 function execute(kvik, file, jit) {
   const env = { ...process.env, KVIK_JIT: jit ? '1' : '0', KVIK_JIT_MIN_OPS: '0', KVIK_JIT_LOG: '1' }
-  return spawnSync(kvik, ['run', file], { env, encoding: 'utf8', maxBuffer: 1 << 28 })
+  // A JIT bug can loop forever: a run that takes a minute fails, killed by SIGTERM.
+  return spawnSync(kvik, ['run', file], { env, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 60000 })
 }
 
 /**
