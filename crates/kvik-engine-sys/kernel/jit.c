@@ -18,7 +18,10 @@ typedef struct {
 } opnd;
 
 #define MAX_ARRAYS 64
-#define HOT_ARRAYS 4
+/* Hot arrays take S2.. in pairs: 4 on arm64, 2 on x86-64 System V, which has 6 saved registers. */
+#define HOT_FIT ((SLJIT_NUMBER_OF_SAVED_REGISTERS - 2) / 2)
+#define HOT_ARRAYS (HOT_FIT < 4 ? HOT_FIT : 4)
+_Static_assert(4 + 2 + 2 * HOT_ARRAYS <= SLJIT_NUMBER_OF_REGISTERS, "R0-R3, S0, S1 and the hot arrays fit");
 
 typedef struct {
     struct sljit_compiler *c;
