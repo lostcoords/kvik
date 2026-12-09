@@ -33,6 +33,8 @@ const fns = {
   writeF32: (a, b) => { f32[3] = a; f32[b] = a; return f32[3] ?? 0 },
   writeF64: (a, b) => { f64[4] = b; f64[a] = b; return f64[4] ?? 0 },
   loop: (a, b) => { let s = 0; for (let i = 0; i < 5; i++) { if (i >= a) s += b; else s -= i } return s },
+  callKeep: (a, b) => { const s = Math.sin(b); return s + a },
+  callLoop: (a, b) => { let s = Math.exp(b); for (let i = 0; i < 3; i++) s += a; return s },
 }
 
 const out = new Float64Array(1)

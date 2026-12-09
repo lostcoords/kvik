@@ -125,9 +125,11 @@ static void allocate(const kop *ops, size_t n, int nregs, const uint8_t *livein,
     for (int v = 0; v < nregs; v++) {
         if (last[v] < 0)
             continue;
+        /* A call clobbers the scratch registers: v survives each call from its first op (a live-in v starts before
+           op 0) to before its last use, except the call that writes v. */
         int crosses = 0;
-        for (int k = first[v] + 1; k < last[v]; k++)
-            if (is_call(ops[k].kind)) {
+        for (int k = first[v]; k < last[v]; k++)
+            if (is_call(ops[k].kind) && (ops[k].kind == K_FILL || ops[k].d != v)) {
                 crosses = 1;
                 break;
             }
