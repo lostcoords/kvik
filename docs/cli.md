@@ -199,9 +199,11 @@ The trailer holds the engine stamp, its length, the payload length as a little-e
 `KVIKPROG`. A start of `kvik` reads the end of its own file (on macOS, the bytes before the code signature). When it
 finds the trailer, it runs the payload with each argument and reads no module file.
 
-QuickJS bytecode needs the exact engine build. The stamp holds the kvik version and the QuickJS-NG commit. A wrong
-stamp stops the start with an error. The bytecode keeps debug data for stack lines and drops the source. The byte order
-is little-endian.
+QuickJS bytecode needs the exact engine build. The stamp, `kvik engine <hash> layout <n>`, holds a hash of what
+decides the bytecode format (the QuickJS-NG sources with the patches of kvik, and the byte order and pointer width of
+the target) and the layout of the payload. A wrong stamp stops the start with an error. Each kvik binary carries its
+stamp in its data, after the text `KVIKSTAMP:`, and `kvik compile` refuses a binary without it or with another one.
+The bytecode keeps debug data for stack lines and drops the source.
 
 A module whose name the program computes at run time is not in the payload unless `--include` names it. Such an `import()` throws an error that names the file and says to give it to `kvik compile` with `--include`; such a `require()` throws the `MODULE_NOT_FOUND` error of Node, with its `requireStack`. A file that the program reads with `node:fs`, such as an asset, stays on disk: the payload holds only
 modules and the texts above. The built-in modules, `node:*` and `kvik:*`, are already in the binary, so the payload holds only the

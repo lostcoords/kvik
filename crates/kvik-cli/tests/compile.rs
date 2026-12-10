@@ -195,8 +195,8 @@ fn a_program_of_another_build_stops_with_an_error() {
     let folder = project("stamp", &[("main.ts", "console.log(1);")]);
     assert_eq!(run(kvik(), &folder, &["compile", "-o", "app", "main.ts"]).code, Some(0));
     let mut bytes = std::fs::read(folder.join("app")).unwrap();
-    let stamp = bytes.windows(5).rposition(|window| window == b"kvik ").unwrap();
-    bytes[stamp + 5] = b'9';
+    let stamp = bytes.windows(12).rposition(|window| window == b"kvik engine ").unwrap();
+    bytes[stamp + 12] = b'x';
     std::fs::write(folder.join("app"), bytes).unwrap();
     #[cfg(target_os = "macos")]
     assert!(
@@ -212,7 +212,8 @@ fn a_program_of_another_build_stops_with_an_error() {
 
     assert_eq!(ran.code, Some(1));
     assert!(
-        ran.stderr.starts_with("kvik: the program was compiled by kvik 9"),
+        ran.stderr
+            .starts_with("kvik: the program was compiled by kvik engine x"),
         "{}",
         ran.stderr
     );

@@ -32,6 +32,12 @@ pub fn folder(name: &str) -> PathBuf {
         .unwrap_or_else(|error| panic!("cannot canonicalize test folder {}: {error}", folder.display()))
 }
 
+/// The data of a stand-in binary that [`crate::Program::write_executable`] takes: no machine code, and the engine
+/// stamp of this kvik.
+pub fn binary() -> Vec<u8> {
+    [b"not a binary ".as_slice(), &crate::program::MARKED].concat()
+}
+
 /// A runtime whose strip cache is in the test folder of `name`.
 ///
 /// # Panics

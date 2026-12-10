@@ -28,16 +28,89 @@ const MAGIC: &[u8; 8] = b"KVIKPROG";
 pub(crate) const VIRTUAL_ROOT: &str = "/kvik-program";
 
 /// The layout of the payload. A change of the layout raises it, so a start refuses a payload of another layout.
-const LAYOUT: u32 = 3;
+const LAYOUT: &str = "3";
+
+/// The text before the stamp in the data of a kvik binary.
+const MARKER: &[u8] = b"KVIKSTAMP:";
+
+/// The parts of [`MARKED`]: the marker, the stamp, and a NUL.
+const MARKED_PARTS: [&[u8]; 6] = [
+    MARKER,
+    b"kvik engine ",
+    kvik_engine::ENGINE.as_bytes(),
+    b" layout ",
+    LAYOUT.as_bytes(),
+    b"\0",
+];
+
+const MARKED_LENGTH: usize = {
+    let mut length = 0;
+    let mut part = 0;
+    while part < MARKED_PARTS.len() {
+        length += MARKED_PARTS[part].len();
+        part += 1;
+    }
+    length
+};
+
+/// The stamp in the data of each kvik binary, so `kvik compile` reads it from a binary of another platform.
+#[used]
+pub(crate) static MARKED: [u8; MARKED_LENGTH] = {
+    let mut bytes = [0; MARKED_LENGTH];
+    let (mut at, mut part) = (0, 0);
+    while part < MARKED_PARTS.len() {
+        let mut index = 0;
+        while index < MARKED_PARTS[part].len() {
+            bytes[at] = MARKED_PARTS[part][index];
+            at += 1;
+            index += 1;
+        }
+        part += 1;
+    }
+    bytes
+};
 
 /// The engine that wrote the bytecode, and the layout of the payload. QuickJS reads only bytecode of its own build, so
-/// a start checks it.
-fn stamp() -> String {
-    format!(
-        "kvik {} {} le layout {LAYOUT}",
-        env!("CARGO_PKG_VERSION"),
-        kvik_engine::QUICKJS_VERSION.trim()
-    )
+/// a start checks it, and `kvik compile` checks the binary that it copies.
+fn stamp() -> &'static str {
+    // External: the read through black_box keeps MARKED in the binary under LTO and section GC.
+    let marked = std::hint::black_box(&MARKED);
+    std::str::from_utf8(&marked[MARKER.len()..MARKED_LENGTH - 1]).unwrap_or_default()
+}
+
+/// Each stamp in the data of the binary `bytes`: the text after [`MARKER`] up to a NUL, when it has the form
+/// `kvik engine <16 lowercase hex digits> layout <digits>`.
+fn stamps_of(bytes: &[u8]) -> impl Iterator<Item = &str> {
+    bytes.windows(MARKER.len()).enumerate().filter_map(|(at, window)| {
+        if window != MARKER {
+            return None;
+        }
+        let rest = &bytes[at + MARKER.len()..];
+        let text = std::str::from_utf8(&rest[..rest.iter().take(64).position(|byte| *byte == 0)?]).ok()?;
+        let (hash, layout) = text.strip_prefix("kvik engine ")?.split_once(" layout ")?;
+        let hex = hash.len() == 16 && hash.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+        let digits = !layout.is_empty() && layout.bytes().all(|byte| byte.is_ascii_digit());
+        (hex && digits).then_some(text)
+    })
+}
+
+/// Refuse the binary `binary` with the data `bytes` when it has no stamp, or a stamp other than the one of this kvik.
+fn check_stamps(binary: &Path, bytes: &[u8]) -> Result<(), CompileError> {
+    let mut stamps = stamps_of(bytes).peekable();
+    if stamps.peek().is_none() {
+        return Err(CompileError(format!(
+            "{} is no kvik binary: it has no engine stamp",
+            binary.display()
+        )));
+    }
+    match stamps.find(|other| *other != stamp()) {
+        Some(other) => Err(CompileError(format!(
+            "{} runs {other}, and this kvik writes bytecode for {}: give a kvik binary of the same engine",
+            binary.display(),
+            stamp()
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// The bytes after the stamp: its length, the length of the payload, and [`MAGIC`].
@@ -322,6 +395,7 @@ impl Program {
         let written = |error: io::Error| CompileError(format!("cannot write {}: {error}", output.display()));
         let mut bytes = std::fs::read(binary)
             .map_err(|error| CompileError(format!("cannot read {}: {error}", binary.display())))?;
+        check_stamps(binary, &bytes)?;
         let magic = bytes
             .get(..4)
             .map(|magic| u32::from_le_bytes(magic.try_into().unwrap_or_default()));
@@ -756,7 +830,7 @@ fn executable(file: &Path) -> io::Result<()> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{Program, common_folder};
+    use super::{MARKED, MARKER, Program, common_folder, stamp};
 
     #[test]
     fn the_common_folder_holds_each_path() {
@@ -792,5 +866,57 @@ mod tests {
         let paths: Vec<PathBuf> = read.into_modules().map(|(_, path, _)| path).collect();
         assert_eq!(paths, [folder.join("bin/lib/x.ts"), folder.join("bin/main.ts")]);
         assert!(Program::read(&folder.join("main.ts")).unwrap().is_none());
+    }
+
+    /// The error of a compile of a small program onto a binary with the data `binary`, and whether the output exists.
+    fn write_onto(name: &str, binary: &[u8]) -> (String, bool) {
+        let folder = crate::testing::folder(name);
+        std::fs::write(folder.join("main.js"), "console.log(1);\n").unwrap();
+        std::fs::write(folder.join("binary"), binary).unwrap();
+        let program = Program::compile(&folder.join("main.js"), &[]).unwrap();
+
+        let error = program
+            .write_executable(&folder.join("binary"), &folder.join("app"))
+            .unwrap_err();
+
+        (error.to_string(), folder.join("app").exists())
+    }
+
+    #[test]
+    fn a_binary_without_a_stamp_is_refused() {
+        let decoys: [&[u8]; 6] = [
+            b"kvik engine 0123456789abcdef layout 3",
+            b"kvik engin 0123456789abcdef layout 3\0",
+            b"kvik engine 0123456789ABCDEF layout 3\0",
+            b"kvik engine 0123456789abcde layout 3\0",
+            b"kvik engine 0123456789abcdef layout \0",
+            b"kvik engine 0123456789abcdef layout 3333333333333333333333333333333333333333333333\0",
+        ];
+        let decoy: Vec<u8> = decoys.iter().flat_map(|decoy| [MARKER, decoy].concat()).collect();
+
+        let (error, written) = write_onto("a_binary_without_a_stamp_is_refused", &decoy);
+
+        assert!(
+            error.ends_with("binary is no kvik binary: it has no engine stamp"),
+            "{error}"
+        );
+        assert!(!written);
+    }
+
+    #[test]
+    fn a_binary_of_another_engine_is_refused() {
+        let other = [MARKED.as_slice(), MARKER, b"kvik engine 0123456789abcdef layout 3\0"].concat();
+
+        let (error, written) = write_onto("a_binary_of_another_engine_is_refused", &other);
+
+        assert!(
+            error.ends_with(&format!(
+                "binary runs kvik engine 0123456789abcdef layout 3, and this kvik writes bytecode for {}: give a kvik \
+                 binary of the same engine",
+                stamp()
+            )),
+            "{error}"
+        );
+        assert!(!written);
     }
 }

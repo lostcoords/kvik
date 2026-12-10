@@ -49,9 +49,9 @@ pub use promise::{Promise, PromiseState};
 pub use string::Str;
 pub use value::{Type, Value};
 
-/// The release of QuickJS-NG that the engine runs: its commit, with the release that it follows. Bytecode runs only on
-/// the build that wrote it, so a store of bytecode keeps it.
-pub const QUICKJS_VERSION: &str = kvik_engine_sys::VERSION;
+/// The engine build: a hash of what decides the bytecode format. Bytecode runs only on the build that wrote it, so a
+/// store of bytecode keeps it.
+pub const ENGINE: &str = kvik_engine_sys::ENGINE;
 
 /// Turn the JIT of the process off (`kvik --jitless`), and its report on (`--jit-report`): at exit, the functions
 /// that ran most in the interpreter go to stderr, each with the reason that it did not compile. Call it before the

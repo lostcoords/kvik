@@ -1,7 +1,8 @@
 //! The raw C API of QuickJS-NG for kvik-engine: the bindings that bindgen makes from `quickjs.h`, and the
 //! `static inline` functions of the header, which bindgen cannot translate, written in Rust for a 64-bit target.
 //!
-//! - `quickjs/` holds the C source of QuickJS-NG, unchanged, at the commit that `quickjs/VERSION` names.
+//! - `quickjs/` holds the C source of QuickJS-NG at the commit that `quickjs/VERSION` names, with the patches of
+//!   `patches/` applied.
 //! - `src/bindings.rs` holds the output of `mise run bindgen` for `quickjs.bind.h`. bindgen reads the stub C headers of
 //!   `bindgen-libc/` in place of a C library, so the output is the same for each 64-bit Unix target.
 //! - `src/inlines.rs` holds the inline functions. Each one that reads a field of the union of a `JSValue` is safe: a
@@ -17,8 +18,9 @@
 #[cfg(not(all(unix, target_pointer_width = "64")))]
 compile_error!("kvik-engine-sys supports only 64-bit Unix targets");
 
-/// The release of QuickJS-NG in `quickjs/`: its commit, with the release that it follows.
-pub const VERSION: &str = include_str!("../quickjs/VERSION");
+/// The engine build: 16 hex digits of a hash of what decides the bytecode format (see `build.rs`). QuickJS reads only
+/// bytecode of its own build, so two binaries with the same `ENGINE` read each other's bytecode.
+pub const ENGINE: &str = env!("KVIK_ENGINE");
 
 include!("bindings.rs");
 

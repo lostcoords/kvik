@@ -29,7 +29,7 @@ async fn a_compiled_program_runs_from_memory_below_the_folder_of_its_executable(
     let program = Program::compile(&source.join("main.ts"), &[source.join("lib/late.ts")]).unwrap();
 
     let target = kvik_core::testing::folder("program-target");
-    std::fs::write(target.join("binary"), "not a binary").unwrap();
+    std::fs::write(target.join("binary"), kvik_core::testing::binary()).unwrap();
     program
         .write_executable(&target.join("binary"), &target.join("app"))
         .unwrap();
