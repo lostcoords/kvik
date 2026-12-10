@@ -645,3 +645,23 @@ fn the_report_names_the_hot_functions_of_the_interpreter_and_why() {
         "{off}"
     );
 }
+
+/// Functions passed as arguments and read from fields are inlined, with a guard on their code at each entry; a method
+/// gets its receiver as `this`, also after an exit. A variable whose value differs between the paths may have no value
+/// at an exit only where no path from there reads it: else no exit after a store can give it, and the function stays
+/// in the interpreter.
+#[test]
+fn passed_functions_and_methods_are_inlined_with_a_guard_on_their_code() {
+    let on = on_and_off("passed", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in ["sum", "through", "draw", "picks", "picksRare", "picksTail", "block"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    for function in ["picksRare", "picksTail", "block"] {
+        assert!(logged(&on, "left", function), "{function}:\n{}", on.stderr);
+    }
+    assert!(
+        refused(&on, "live", "a bail after a write to an array"),
+        "{}",
+        on.stderr
+    );
+}

@@ -32,7 +32,7 @@ console.log(always(1), always(2))
 
 // An exit whose frame holds a value that the interpreter cannot take (v is an array on one path, a number on the
 // other) runs the call again from the start: after a store, that would store twice, so the code stays in the interpreter.
-function mixedThenLeave(t, a, n) { t[0] = (t[0] ?? 0) + 1; let v = n; if (n > 5) v = a; if (n > 7) return [n].length; return 0 }
+function mixedThenLeave(t, a, n) { t[0] = (t[0] ?? 0) + 1; let v = n; if (n > 5) v = a; if (n > 7) return [n].length + (v === a); return 0 }
 const marks = new Float64Array(1)
 mixedThenLeave(marks, marks, 1); mixedThenLeave(marks, marks, 1); mixedThenLeave(marks, marks, 9)
 console.log(marks[0])

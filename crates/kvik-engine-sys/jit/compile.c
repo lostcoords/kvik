@@ -104,8 +104,13 @@ typedef struct {
     int taken; /* the log said that the code took it */
 } kexit;
 
-/* A captured variable that each entry reads: from the var_refs of the called function (src < 0) or of a function
-   that an earlier capture holds. */
+/* A captured variable that each entry reads: from the var_refs of the called function (src -1) or of a function
+   that an earlier capture holds; or a function that argument idx of the call holds (src KC_ARG), or field idx
+   (src KC_FIELD). */
+#define KC_ARG (-2)
+#define KC_FIELD (-3)
+/* In the order of the captures and fields that an entry reads: a field. */
+#define KJ_FIELD_BIT 0x8000
 typedef struct {
     int src;
     uint16_t idx;
@@ -167,6 +172,8 @@ typedef struct kjfunc {
     int nobjs;
     kfield *fields;
     int nfields;
+    uint16_t *order; /* the captures and fields (KJ_FIELD_BIT) in the order that the entry reads them: parents first */
+    int norder;
     uint32_t writes; /* the objects whose fields the code writes: no other object of the code may be one of them */
     int cap_writes;  /* the code writes a captured variable */
     kexit *exits;
@@ -199,6 +206,8 @@ typedef struct {
     int nobjs;
     kfield fields[KJ_MAX_FIELDS];
     int nfields;
+    uint16_t order[KJ_MAX_CAPS + KJ_MAX_FIELDS];
+    int norder;
     kprop props[KJ_MAX_PROPS];
     int nprops;
     char err[200];
@@ -237,6 +246,8 @@ typedef struct F {
     int *loop_end; /* at a loop head: the last backward jump to it */
     int depth;
     int inl;
+    sv recv; /* `this`: the object that a method call gives, or V_NONE */
+    int8_t opaque; /* -1 not known yet; 1: the bytecode has an op through which any variable may be read (kj_dead) */
     /* The caller that inlines this function, and its stack and call op while it does: an exit gives its frame too. */
     struct F *up;
     const sv *cst;
@@ -447,6 +458,10 @@ static int kj_read(T *t, int obj, JSAtom atom, sv *out)
     if (kj_field(t, obj, atom, &i))
         return -1;
     kfield *fd = &t->fields[i];
+    if (fd->kind == V_FUNC) {
+        *out = (sv){.k = V_FUNC, .r = fd->r, .obj = JS_VALUE_GET_OBJ(*t->cells[fd->r])};
+        return 0;
+    }
     if (fd->kind != V_NUM) {
         *out = (sv){.k = fd->kind, .r = fd->r};
         return 0;
@@ -467,7 +482,9 @@ static int kj_object(T *t, JSObject *o)
             return i;
     if (o->class_id != JS_CLASS_OBJECT || !o->shape->is_hashed) {
         t->kinds = 1;
-        return kj_fail(t, "an object that is not plain, or whose shape changes in place");
+        if (o->class_id != JS_CLASS_OBJECT)
+            return kj_fail(t, "%s where an object was expected", kj_kind(JS_MKPTR(JS_TAG_OBJECT, o)));
+        return kj_fail(t, "an object whose shape is its own, after a delete or a change of the flags of a property");
     }
     if (t->nobjs == KJ_MAX_OBJS)
         return kj_fail(t, "too many objects");
@@ -513,6 +530,20 @@ static int kj_field(T *t, int obj, JSAtom atom, int *out)
             return kj_fail(t, "too many arrays");
         f.kind = V_STR;
         f.r = (uint16_t)s;
+    } else if (p && p->class_id == JS_CLASS_BYTECODE_FUNCTION) {
+        /* a function, inlined at its calls: a capture whose variable is the field, after the field in the order */
+        if (t->ncaps == KJ_MAX_CAPS)
+            return kj_fail(t, "too many captured variables");
+        f.kind = V_FUNC;
+        f.r = (uint16_t)t->ncaps;
+        t->order[t->norder++] = (uint16_t)(KJ_FIELD_BIT | t->nfields);
+        t->fields[t->nfields] = f;
+        *out = t->nfields++;
+        t->cells[t->ncaps] = &pr->u.value;
+        t->order[t->norder++] = (uint16_t)t->ncaps;
+        t->caps[t->ncaps++] = (kcap){.src = KC_FIELD, .idx = (uint16_t)*out, .kind = V_FUNC, .same = -1,
+                                     .b = p->u.func.function_bytecode};
+        return 0;
     } else if (p) {
         int child = kj_object(t, p);
         if (child < 0)
@@ -523,6 +554,7 @@ static int kj_field(T *t, int obj, JSAtom atom, int *out)
         t->kinds = 1;
         return kj_fail(t, "a field that holds a value outside the subset");
     }
+    t->order[t->norder++] = (uint16_t)(KJ_FIELD_BIT | t->nfields);
     t->fields[t->nfields] = f;
     *out = t->nfields++;
     return 0;
@@ -580,6 +612,7 @@ static int kj_capture(T *t, F *f, int idx)
             t->kinds = 1;
             return kj_fail(t, "a captured variable is %s", kj_kind(v));
         }
+        t->order[t->norder++] = (uint16_t)t->ncaps;
         t->caps[t->ncaps++] = c;
     }
     return t->caps[i].same < 0 ? i : t->caps[i].same;
@@ -1076,8 +1109,86 @@ static int kj_default(JSFunctionBytecode *b, int i, double *c)
     return set && kj_arg(code[p], code + p + 1) == i && p + short_opcode_info(code[p]).size == end;
 }
 
-static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, int depth, uint16_t *ret,
-                        int *ret_kind);
+static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, const sv *recv, int depth,
+                        uint16_t *ret, int *ret_kind);
+
+/* Whether no path of the bytecode of f from pc reads variable i (the parameters, then the locals) before it writes it, so that an
+   exit may give it any value. A captured variable, which a closure reads, and each variable of a function with a catch,
+   a finally, `arguments`, `with`, an eval, or a reference to a variable count as read. */
+static int kj_dead(F *f, int pc, int i)
+{
+    JSFunctionBytecode *b = f->b;
+    const uint8_t *code = b->byte_code_buf;
+    int len = b->byte_code_len, nargs = f->nargs, def = i < nargs ? i : b->arg_count + i - nargs;
+    if (i < nargs && i >= b->arg_count)
+        def = -1; /* an extra argument: only `arguments` reads it */
+    if (def >= 0 && b->vardefs[def].is_captured)
+        return 0;
+    for (int p = 0; f->opaque < 0; p += short_opcode_info(code[p]).size) {
+        int op = p < len ? code[p] : -1;
+        if (op == OP_catch || op == OP_gosub || op == OP_special_object || op == OP_eval || op == OP_apply_eval ||
+            (op >= OP_with_get_var && op <= OP_with_get_ref_undef) || (op >= OP_make_loc_ref && op <= OP_make_var_ref_ref))
+            f->opaque = 1;
+        else if (op < 0)
+            f->opaque = 0;
+    }
+    if (f->opaque)
+        return 0;
+    uint8_t *seen = ir_must(calloc(len + 1, 1));
+    int *todo = ir_must(malloc((len + 1) * sizeof(int)));
+    int n = 0, dead = 1;
+    todo[n++] = pc;
+    seen[pc] = 1;
+    while (n && dead) {
+        for (int p = todo[--n]; p < len;) {
+            int op = code[p];
+            const uint8_t *arg = code + p + 1;
+            /* the variable that op reads (1) or writes (2) */
+            int v = -1, use = 0;
+            int a = kj_arg(op, arg);
+            if (a >= 0) {
+                v = a;
+                use = op == OP_get_arg || (op >= OP_get_arg0 && op <= OP_get_arg3) ? 1 : 2;
+            } else if (op == OP_get_loc0_loc1) {
+                v = i == nargs || i == nargs + 1 ? i : -1;
+                use = 1;
+            } else if (op == OP_inc_loc || op == OP_dec_loc || op == OP_add_loc) {
+                v = nargs + arg[0];
+                use = 1;
+            } else if (op == OP_get_loc || op == OP_get_loc8 || (op >= OP_get_loc0 && op <= OP_get_loc3) ||
+                       op == OP_get_loc_check || op == OP_put_loc_check || op == OP_close_loc ||
+                       op == OP_using_dispose || op == OP_using_dispose_async) {
+                v = nargs + kj_loc(op, arg);
+                use = 1;
+            } else if (op == OP_put_loc || op == OP_put_loc8 || (op >= OP_put_loc0 && op <= OP_put_loc3) ||
+                       op == OP_set_loc || op == OP_set_loc8 || (op >= OP_set_loc0 && op <= OP_set_loc3) ||
+                       op == OP_put_loc_check_init || op == OP_set_loc_uninitialized) {
+                v = nargs + kj_loc(op, arg);
+                use = 2;
+            }
+            if (v == i) {
+                dead = use != 1;
+                break;
+            }
+            int target = kj_target(code, p);
+            if (target >= 0 && !seen[target]) {
+                seen[target] = 1;
+                todo[n++] = target;
+            }
+            if (op == OP_goto || op == OP_goto8 || op == OP_goto16 || op == OP_return || op == OP_return_undef ||
+                op == OP_return_async || op == OP_throw || op == OP_throw_error || op == OP_tail_call ||
+                op == OP_tail_call_method || op == OP_ret)
+                break;
+            p += short_opcode_info(op).size;
+            if (seen[p])
+                break;
+            seen[p] = 1;
+        }
+    }
+    free(seen);
+    free(todo);
+    return dead;
+}
 
 /* Whether an exit can give v to the interpreter. */
 static int kj_givable(sv v)
@@ -1112,6 +1223,10 @@ static int kj_exit(T *t, F *f, const sv *st, int sp, int pos)
         ok &= e->sp <= g->b->stack_size;
         memcpy(e->v, g->var, e->nvars * sizeof(sv));
         memcpy(e->v + e->nvars, stack, e->sp * sizeof(sv));
+        /* a variable whose value differs between the paths here: any value, when nothing reads it from here */
+        for (int i = 0; i < e->nvars; i++)
+            if (e->v[i].k == V_NONE && e->v[i].none == NONE_UNKNOWN && kj_dead(g, e->pc, i))
+                e->v[i] = (sv){.k = V_UNDEF};
         for (int i = 0; i < e->nvars + e->sp; i++) {
             ok &= kj_givable(e->v[i]);
             nregs += e->v[i].k == V_NUM ? 1 : e->v[i].k == V_CMP ? 2 : 0;
@@ -1202,6 +1317,12 @@ static int kj_body(T *t, F *f)
         }
         case OP_push_true: case OP_push_false: PUSH(kj_known(t, op == OP_push_true)); break;
         case OP_undefined: PUSH(((sv){.k = V_UNDEF})); break;
+        case OP_push_this:
+            /* the receiver of a method call that the code inlined: an object whose fields it reads and writes */
+            if (f->recv.k != V_OBJ)
+                LEAVE(kj_fail(t, "`this` outside a method call on an object, at %d", pos));
+            PUSH(f->recv);
+            break;
         case OP_null: PUSH(((sv){.k = V_NULL})); break;
         case OP_is_undefined: case OP_is_null: case OP_is_undefined_or_null: {
             /* a missing argument, or a default parameter: the translation knows the kind of each value */
@@ -1623,6 +1744,17 @@ static int kj_body(T *t, F *f)
                 irop o = kj_op(IR_CHAR, res.r, n ? a[0].r : kj_const(t, 0), kj_const(t, NAN));
                 o.c = fnv.r;
                 kj_emit(t, o);
+            } else if (fnv.k == V_FUNC) {
+                /* a function that a field holds, inlined as a call: `this` is the receiver */
+                uint16_t r;
+                int rk;
+                f->cst = st;
+                f->csp = sp;
+                f->cpc = pos;
+                if (kj_translate(t, fnv.obj, fnv.r, f, a, n, &st[sp - n - 2], f->depth + 1, &r, &rk))
+                    goto refused;
+                res = rk == KR_UNDEF ? (sv){.k = V_UNDEF} : kj_num(r);
+                res.isbool = rk == KR_BOOL;
             } else {
                 LEAVE(kj_fail(t, "a method call outside the subset, at %d", pos));
             }
@@ -1644,7 +1776,7 @@ static int kj_body(T *t, F *f)
             f->cst = st;
             f->csp = sp;
             f->cpc = pos;
-            if (kj_translate(t, fnv.obj, fnv.r, f, &st[sp - n], n, f->depth + 1, &r, &rk))
+            if (kj_translate(t, fnv.obj, fnv.r, f, &st[sp - n], n, NULL, f->depth + 1, &r, &rk))
                 goto refused;
             sp -= n + 1;
             /* a call that returns undefined: only a statement may use it */
@@ -1717,8 +1849,8 @@ static int kj_body(T *t, F *f)
 
 /* Translate fn into t, inlined into up when up is set. An inlined function (ret set) leaves its result in *ret;
    *ret_kind says what it returns. */
-static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, int depth, uint16_t *ret,
-                        int *ret_kind)
+static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, const sv *recv, int depth,
+                        uint16_t *ret, int *ret_kind)
 {
     if (depth > KJ_MAX_DEPTH)
         return kj_fail(t, "inlining deeper than %d", KJ_MAX_DEPTH);
@@ -1730,6 +1862,8 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
     int len = b->byte_code_len;
     F f;
     memset(&f, 0, sizeof f);
+    f.recv = recv ? *recv : (sv){.k = V_NONE, .none = NONE_UNKNOWN};
+    f.opaque = -1;
     f.b = b;
     f.var_refs = fn->u.func.var_refs;
     f.src = src;
@@ -1915,6 +2049,14 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
             t.k.bools |= (uint32_t)args[i].isbool << i;
         } else if (a) {
             args[i] = (sv){.k = V_ARR, .r = (uint16_t)kj_slot(&t, a)}; /* nparams < KJ_MAX_ARRAYS */
+        } else if (JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(v)->class_id == JS_CLASS_BYTECODE_FUNCTION) {
+            /* a function: inlined at its calls, as a captured one is, with a guard on its code at each entry */
+            JSObject *fo = JS_VALUE_GET_OBJ(v);
+            t.cells[t.ncaps] = (JSValue *)&argv[i]; /* nparams <= KJ_MAX_PARAMS < KJ_MAX_CAPS */
+            t.order[t.norder++] = (uint16_t)t.ncaps;
+            t.caps[t.ncaps] = (kcap){.src = KC_ARG, .idx = (uint16_t)i, .kind = V_FUNC, .same = -1,
+                                     .b = fo->u.func.function_bytecode};
+            args[i] = (sv){.k = V_FUNC, .r = (uint16_t)t.ncaps++, .obj = fo};
         } else if (JS_VALUE_GET_TAG(v) == JS_TAG_STRING) {
             args[i] = (sv){.k = V_STR, .r = (uint16_t)kj_string_slot(&t, v)};
         } else {
@@ -1925,7 +2067,7 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         t.k.param_kind[i] = (uint8_t)args[i].k;
         t.k.param_r[i] = args[i].r;
     }
-    if (kj_translate(&t, p, -1, NULL, args, nparams, 0, NULL, &t.k.ret))
+    if (kj_translate(&t, p, -1, NULL, args, nparams, NULL, 0, NULL, &t.k.ret))
         goto out;
     /* Exit 0 runs the call again in the interpreter: only exact where no array was written yet on any path. */
     if (kj_bail_after_write(&t)) {
@@ -2008,6 +2150,9 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     k->nfields = t.nfields;
     k->fields = ir_must(malloc(t.nfields * sizeof(kfield) + 1));
     memcpy(k->fields, t.fields, t.nfields * sizeof(kfield));
+    k->norder = t.norder;
+    k->order = ir_must(malloc(t.norder * sizeof(uint16_t) + 1));
+    memcpy(k->order, t.order, t.norder * sizeof(uint16_t));
     k->writes = 0;
     for (int i = 0; i < t.nfields; i++)
         if (t.fields[i].written)
@@ -2139,16 +2284,40 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv)
                  : k->param_kind[i] == V_ARR ? kj_take_array(k, k->param_r[i], v)
                  : k->param_kind[i] == V_STR ? kj_take_string(k, k->param_r[i], v)
                  : k->param_kind[i] == V_OBJ ? kj_take_object(k, objs, k->param_r[i], v)
-                                             : JS_IsUndefined(v);
+                 : k->param_kind[i] == V_FUNC ? 1 /* a capture, checked below */
+                                              : JS_IsUndefined(v);
         if (!ok)
             return -1;
     }
-    /* The captures, in order: a function capture comes before the captures of its body. */
+    /* The captures and fields, in the order of the translation: an object comes before its fields, and a function
+       before the captures of its body. */
     JSVarRef **srcs[KJ_MAX_CAPS];
-    for (int i = 0; i < k->ncaps; i++) {
+    for (int n = 0; n < k->norder; n++) {
+        int i = k->order[n] & ~KJ_FIELD_BIT;
+        if (k->order[n] & KJ_FIELD_BIT) {
+            kfield *f = &k->fields[i];
+            if (f->kind == V_FUNC)
+                continue; /* its capture checks it */
+            JSValue v = objs[f->obj]->prop[f->slot].u.value;
+            int ok = f->kind == V_ARR   ? kj_take_array(k, f->r, v)
+                     : f->kind == V_STR ? kj_take_string(k, f->r, v)
+                     : f->kind == V_OBJ ? kj_take_object(k, objs, f->r, v)
+                                        : kj_take_num(v, f->isbool, &regs[f->r]);
+            if (!ok)
+                return -1;
+            continue;
+        }
         kcap *c = &k->caps[i];
-        JSVarRef **vr = c->src < 0 ? p->u.func.var_refs : srcs[c->src];
-        cells[i] = vr[c->idx]->pvalue;
+        if (c->src == KC_ARG) {
+            if (c->idx >= argc)
+                return -1;
+            cells[i] = (JSValue *)&argv[c->idx];
+        } else if (c->src == KC_FIELD) {
+            kfield *f = &k->fields[c->idx];
+            cells[i] = &objs[f->obj]->prop[f->slot].u.value;
+        } else {
+            cells[i] = (c->src < 0 ? p->u.func.var_refs : srcs[c->src])[c->idx]->pvalue;
+        }
         JSValue v = *cells[i];
         if (c->same >= 0) {
             if (cells[i] != cells[c->same])
@@ -2172,22 +2341,6 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv)
                 return -1;
             srcs[i] = fo->u.func.var_refs;
         }
-    }
-    /* The fields, in order: the field that holds an object comes before the fields of that object. */
-    for (int i = 0; i < k->nfields; i++) {
-        kfield *f = &k->fields[i];
-        JSValue v = objs[f->obj]->prop[f->slot].u.value;
-        int ok;
-        if (f->kind == V_ARR)
-            ok = kj_take_array(k, f->r, v);
-        else if (f->kind == V_STR)
-            ok = kj_take_string(k, f->r, v);
-        else if (f->kind == V_OBJ)
-            ok = kj_take_object(k, objs, f->r, v);
-        else
-            ok = kj_take_num(v, f->isbool, &regs[f->r]);
-        if (!ok)
-            return -1;
     }
     /* A captured variable that the code writes is none of its other captured variables, which would not see the writes. */
     for (int i = 0; k->cap_writes && i < k->ncaps; i++)
@@ -2244,6 +2397,7 @@ static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b)
         js_free_shape(rt, k->shapes[i]);
     free(k->shapes);
     free(k->fields);
+    free(k->order);
     free(k->refs);
     free(k->caps);
     free(k->props);
@@ -2348,24 +2502,26 @@ static int kvik_jit_resume(JSFunctionBytecode *b, JSStackFrame *sf, JSValue **sp
         kj_resume.f = NULL;
         return 0;
     }
-    /* the op at pc calls the function of the next frame */
+    /* the op at pc calls the function of the next frame; a method call has its receiver below the function */
     uint8_t *at = *pc;
     int op = *at;
+    int method = op == OP_call_method || op == OP_tail_call_method;
     int argc = op >= OP_call0 && op <= OP_call3 ? op - OP_call0 : get_u16(at + 1);
     JSValue *argv = *sp - argc;
     *pc = at + short_opcode_info(op).size;
     sf->cur_pc = *pc;
-    JSValue r = JS_CallInternal(ctx, argv[-1], JS_UNDEFINED, JS_UNDEFINED, argc, vc(argv), JS_CALL_FLAG_KVIK_RESUME);
+    JSValue r = JS_CallInternal(ctx, argv[-1], method ? argv[-2] : JS_UNDEFINED, JS_UNDEFINED, argc, vc(argv),
+                                JS_CALL_FLAG_KVIK_RESUME);
     kj_unclaimed(ctx, all, inner, n);
     if (JS_IsException(r))
         return 2;
-    if (op == OP_tail_call) {
+    if (op == OP_tail_call || op == OP_tail_call_method) {
         *ret = r;
         return 1;
     }
-    for (int i = -1; i < argc; i++)
+    for (int i = -1 - method; i < argc; i++)
         JS_FreeValue(ctx, argv[i]);
-    *sp = argv - 1;
+    *sp = argv - 1 - method;
     *(*sp)++ = r;
     return 0;
 }
