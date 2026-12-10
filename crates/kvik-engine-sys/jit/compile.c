@@ -2077,8 +2077,9 @@ static int kj_bail_after_write(T *t)
     return found;
 }
 
-/* Whether some path from the start returns without an exit (IR_LEAVE): else the code would leave at every call. */
-static int kj_can_return(T *t)
+/* Whether some path from the start, which does not pass op avoid, reaches a return, or an exit (IR_LEAVE) too when
+   exits is set. */
+static int kj_reaches(T *t, int avoid, int exits)
 {
     uint8_t *seen = ir_must(calloc(t->nops + 1, 1));
     int *todo = ir_must(malloc((t->nops + 1) * sizeof(int)));
@@ -2087,8 +2088,10 @@ static int kj_can_return(T *t)
     seen[0] = 1;
     while (n && !found) {
         int k = todo[--n];
+        if (k == avoid)
+            continue;
         uint32_t kind = t->ops[k].kind;
-        found = kind == IR_RET;
+        found = kind == IR_RET || (exits && kind == IR_LEAVE);
         if (kind == IR_LEAVE || kind == IR_RET)
             continue;
         int succ[2] = {kind == IR_JMP ? -1 : k + 1,
@@ -2102,6 +2105,32 @@ static int kj_can_return(T *t)
     free(seen);
     free(todo);
     return found;
+}
+
+/* Whether some path from the start returns without an exit: else the code would leave at every call. */
+static int kj_can_return(T *t)
+{
+    return kj_reaches(t, -1, 0);
+}
+
+/* Why each path from the start leaves, when no path returns, into out: the reason of the first exit that no path can go
+   around to a return or to another exit, else those of the first three exits. */
+static void kj_always(T *t, char *out, size_t size)
+{
+    for (int k = 0; k < t->nops; k++)
+        if (t->ops[k].kind == IR_LEAVE && t->exits[t->ops[k].t].why && !kj_reaches(t, k, 1)) {
+            snprintf(out, size, "%s", t->exits[t->ops[k].t].why);
+            return;
+        }
+    snprintf(out, size, "the operation outside the subset always runs");
+    for (int k = 0, n = 0; k < t->nops && n < 3; k++) {
+        const char *why = t->ops[k].kind == IR_LEAVE ? t->exits[t->ops[k].t].why : NULL;
+        if (!why || strstr(out, why))
+            continue;
+        size_t used = n ? strlen(out) : 0;
+        snprintf(out + used, size - used, "%s%s", n ? "; " : "", why);
+        n++;
+    }
 }
 
 /* Compile `p` for the arguments of this call. On failure, *err says why. */
@@ -2171,12 +2200,8 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         goto out;
     }
     if (!kj_can_return(&t)) {
-        const char *why = "the operation outside the subset always runs";
-        for (int i = 1; i < t.nexits; i++)
-            if (t.exits[i].why) {
-                why = t.exits[i].why;
-                break;
-            }
+        char why[400];
+        kj_always(&t, why, sizeof why);
         kj_fail(&t, "a bail on every path: %s", why);
         goto out;
     }
