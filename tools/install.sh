@@ -13,8 +13,7 @@ download() {
 
 install_kvik() {
   [ "$#" -le 1 ] || fail 'usage: install.sh [archive.tar.gz]'
-  local bin_dir="${HOME}/.local/bin" os arch name archive version
-  local url=https://github.com/lostcoords/kvik/releases/download/nightly
+  local channel="${KVIK_CHANNEL:-stable}" bin_dir="${HOME}/.local/bin" os arch name url archive version
   local sum=(sha256sum)
   case "$(uname -m)" in arm64 | aarch64) arch=aarch64 ;; x86_64 | amd64) arch=x86_64 ;; *) fail "no package for $(uname -m)." ;; esac
   case "$(uname -s)" in Darwin) os=apple-darwin ;; Linux) os=unknown-linux-gnu ;; *) fail "no package for $(uname -s)." ;; esac
@@ -25,6 +24,12 @@ install_kvik() {
   if [ "$#" = 1 ]; then
     archive="$1"
   else
+    case "${channel}" in
+      stable) url=latest/download ;;
+      nightly) url=download/nightly ;;
+      *) fail 'KVIK_CHANNEL must be stable or nightly.' ;;
+    esac
+    url="https://github.com/lostcoords/kvik/releases/${url}"
     name="kvik-${arch}-${os}.tar.gz"
     archive="${staging}/${name}"
     download "${url}/SHA256SUMS" "${staging}/SHA256SUMS"

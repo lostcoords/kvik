@@ -12,8 +12,10 @@ kvik is a small, fast JavaScript and TypeScript runtime for scripts, CLIs, and t
 Install the latest [nightly build](https://github.com/lostcoords/kvik/releases/tag/nightly):
 
 ```sh
-curl -fsSL https://kvik.lostcoords.com/install.sh | bash
+curl -fsSL https://kvik.lostcoords.com/install.sh | KVIK_CHANNEL=nightly bash
 ```
+
+Set `KVIK_CHANNEL=nightly` to select nightly builds. The default channel is `stable`; no stable release is available yet.
 
 The installer supports macOS and Linux (glibc), on arm64 and x86_64. It checks the archive against the release's SHA-256 checksums, then installs `kvik` in `~/.local/bin`. It does not need `sudo` or change your shell configuration.
 

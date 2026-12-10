@@ -154,6 +154,10 @@ for (const result of benchmark.sizes) {
 }
 
 const home = readFileSync(join(output, "index.html"), "utf8");
+assert.ok(
+  home.includes("<code>curl -fsSL https://kvik.lostcoords.com/install.sh | KVIK_CHANNEL=nightly bash</code>"),
+  "the hero install command selects nightly and runs Bash",
+);
 const websiteData = JSON.parse(home.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)[1]);
 assert.equal(websiteData.url, `${site}/`, "site-name structured data matches the canonical homepage");
 assert.ok(

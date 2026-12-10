@@ -21,7 +21,7 @@ hero:
 ## Install
 
 ```sh
-curl -fsSL https://kvik.lostcoords.com/install.sh | bash
+curl -fsSL https://kvik.lostcoords.com/install.sh | KVIK_CHANNEL=nightly bash
 ```
 
 Nightly builds for macOS and Linux, on arm64 and x86_64. [Install details →](/docs/get-started#install)

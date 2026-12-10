@@ -7,7 +7,7 @@ mise run site        # http://127.0.0.1:5173
 mise run site-check  # installer tests, format, example types, build, links, and benchmarks
 ```
 
-The production build publishes `../tools/install.sh` at `/install.sh`. The installer uses the existing nightly release archives and `SHA256SUMS`. `install.test.mjs` tests the shell script with isolated downloads and home folders; `check.mjs` checks that the published script matches the tested source.
+The production build publishes `../tools/install.sh` at `/install.sh`. The installer defaults to stable releases; `KVIK_CHANNEL=nightly` selects the existing nightly archives. Both channels use `SHA256SUMS`. The site commands explicitly select nightly until a stable release exists. `install.test.mjs` tests the shell script with isolated downloads and home folders; `check.mjs` checks that the published script matches the tested source.
 
 The build uses Node only as website tooling. kvik itself does not require Node.
 

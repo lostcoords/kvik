@@ -58,6 +58,7 @@ function install(setup, env = {}, args = []) {
       HOME: setup.home,
       PATH: `${setup.mocks}:${process.env.PATH}`,
       TEST_DIRECTORY: setup.directory,
+      KVIK_CHANNEL: "nightly",
       TEST_OS: "Linux",
       TEST_ARCH: "x86_64",
       ...env,
@@ -123,10 +124,10 @@ for (const failure of [
   });
 }
 
-test("installs a local archive without downloading", (context) => {
+test("installs a local archive without selecting a release channel", (context) => {
   const setup = fixture(context);
   const path = archive(setup, "x86_64-unknown-linux-gnu");
-  const result = install(setup, {}, [path]);
+  const result = install(setup, { KVIK_CHANNEL: "preview" }, [path]);
   assert.equal(result.status, 0, result.stderr);
   assert.ok(!readdirSync(setup.directory).includes("requests"));
 });
@@ -149,4 +150,40 @@ test("selects the checksum for the exact archive name", (context) => {
   writeFileSync(path, `${checksums}${checksums.trimEnd()}.sig\n`);
   const result = install(setup);
   assert.equal(result.status, 0, result.stderr);
+});
+
+for (const channel of ["", "stable"]) {
+  test(`installs the stable release with ${channel ? "an explicit channel" : "the default channel"}`, (context) => {
+    const setup = fixture(context);
+    archive(setup, "x86_64-unknown-linux-gnu");
+    const result = install(setup, { KVIK_CHANNEL: channel });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(
+      readFileSync(join(setup.directory, "requests"), "utf8"),
+      "https://github.com/lostcoords/kvik/releases/latest/download/SHA256SUMS\n" +
+        "https://github.com/lostcoords/kvik/releases/latest/download/kvik-x86_64-unknown-linux-gnu.tar.gz\n",
+    );
+  });
+}
+
+test("rejects an unknown channel before downloading", (context) => {
+  const setup = fixture(context);
+  const result = install(setup, { KVIK_CHANNEL: "preview" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /KVIK_CHANNEL must be stable or nightly/);
+  assert.ok(!readdirSync(setup.directory).includes("requests"));
+  assert.equal(readFileSync(join(setup.home, ".local/bin/kvik"), "utf8"), "old installation");
+  assert.deepEqual(readdirSync(join(setup.home, ".local")), ["bin"]);
+});
+
+test("does not fall back to nightly when stable is unavailable", (context) => {
+  const setup = fixture(context);
+  const result = install(setup, { KVIK_CHANNEL: "", TEST_DOWNLOAD_FAIL: "1" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /cannot download/);
+  assert.equal(
+    readFileSync(join(setup.directory, "requests"), "utf8"),
+    "https://github.com/lostcoords/kvik/releases/latest/download/SHA256SUMS\n",
+  );
+  assert.equal(readFileSync(join(setup.home, ".local/bin/kvik"), "utf8"), "old installation");
 });
