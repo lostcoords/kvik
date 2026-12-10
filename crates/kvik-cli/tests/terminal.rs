@@ -4,7 +4,9 @@
 
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitStatus};
+use std::time::{Duration, Instant};
 
 /// A new pseudo-terminal: its master, and its terminal, in the normal mode.
 #[expect(
@@ -90,5 +92,65 @@ fn a_terminal_that_a_child_left_raw_comes_back_at_the_end() {
     assert!(
         normal,
         "the terminal is raw after the end of a program whose child made it raw"
+    );
+}
+
+/// Run `source` as a background job of a shell that owns a new pseudo-terminal as its controlling terminal, with the
+/// terminal as stdin, stdout, and stderr; give the exit code of the job, or `None` when it has not ended in ten seconds.
+/// A thread reads the terminal, since the exit of the shell on macOS waits until its output is read.
+fn run_in_background(name: &str, source: &str) -> Option<i32> {
+    let folder = kvik_core::testing::folder(&format!("kvik-cli-terminal-{name}"));
+    std::fs::write(folder.join("main.js"), source).unwrap();
+    let (master, terminal) = pseudo_terminal();
+    let mut output = File::from(master);
+    std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
+    let mut command = Command::new("/bin/sh");
+    command
+        .args(["-c", r#"set -m; "$0" main.js & wait $!"#, env!("CARGO_BIN_EXE_kvik")])
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdin(terminal.try_clone().unwrap())
+        .stdout(terminal.try_clone().unwrap())
+        .stderr(terminal.try_clone().unwrap());
+    #[cfg_attr(
+        target_os = "linux",
+        expect(
+            clippy::useless_conversion,
+            reason = "ioctl(2) takes a TIOCSCTTY of its own type only on Linux"
+        )
+    )]
+    let take_terminal: libc::c_ulong = libc::TIOCSCTTY.into();
+    #[expect(
+        unsafe_code,
+        reason = "setsid(2) and ioctl(2) give the shell the pseudo-terminal between the fork and the exec"
+    )]
+    // SAFETY: the closure makes only async-signal-safe system calls, and touches no memory of the parent.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::setsid() == -1 || libc::ioctl(0, take_terminal, 0) == -1 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let mut shell = command.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if let Some(status) = shell.try_wait().unwrap() {
+            return status.code();
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    _ = shell.kill();
+    _ = shell.wait();
+    None
+}
+
+#[test]
+fn a_background_job_ends_without_waiting_to_be_brought_to_the_foreground() {
+    assert_eq!(
+        run_in_background("background", "console.log('done');"),
+        Some(0),
+        "the exit stopped on SIGTTOU when it put back the settings of a terminal that it does not own"
     );
 }

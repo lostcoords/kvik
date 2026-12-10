@@ -33,10 +33,28 @@ fn borrowed(fd: RawFd) -> BorrowedFd<'static> {
 }
 
 /// Put back the settings that the standard streams had at the install, at once, as Node does at its exit. The host
-/// calls it before the exit.
+/// calls it before the exit. `SIGTTOU` stays blocked meanwhile, as Node blocks it: a background job that sets its
+/// terminal is otherwise stopped until a shell brings it to the foreground, so its exit would never end.
 pub fn restore_terminals() {
-    for (fd, settings) in STARTUP.get().into_iter().flatten() {
-        _ = termios::tcsetattr(borrowed(*fd), OptionalActions::Now, settings);
+    let Some(taken) = STARTUP.get().filter(|taken| !taken.is_empty()) else {
+        return;
+    };
+    #[expect(
+        unsafe_code,
+        reason = "sigemptyset(3), sigaddset(3), and pthread_sigmask(3) fill and apply local signal sets"
+    )]
+    // SAFETY: the sets are zeroed locals that sigemptyset initializes, each call is async-signal-safe, and the mask
+    // goes back to the one this thread had before.
+    unsafe {
+        let mut blocked = std::mem::zeroed::<libc::sigset_t>();
+        let mut previous = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigemptyset(&raw mut blocked);
+        libc::sigaddset(&raw mut blocked, libc::SIGTTOU);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const blocked, &raw mut previous);
+        for (fd, settings) in taken {
+            _ = termios::tcsetattr(borrowed(*fd), OptionalActions::Now, settings);
+        }
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const previous, std::ptr::null_mut());
     }
 }
 
