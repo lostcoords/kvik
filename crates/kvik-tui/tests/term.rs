@@ -90,19 +90,16 @@ impl TestFromJs for Vec<Vec<u32>> {
     }
 }
 
+/// Run `body` as the body of an async function, wait for its promise, and give its value. The wait also covers work
+/// that only a thread of the terminal finishes, which [`kvik_core::wait_for_settled`] does not see. After the promise,
+/// the runtime settles, so the frames that `body` asked for are drawn.
 async fn evaluate<T: TestFromJs + 'static>(runtime: &Runtime, body: &str) -> Result<T, kvik_core::Error> {
-    let source = format!("globalThis.__kvik_test_value = undefined; globalThis.__kvik_test_error = undefined; Promise.resolve((async () => {{ {body} }})()).then(value => globalThis.__kvik_test_value = value, error => globalThis.__kvik_test_error = error);
-");
-    runtime.with(|ctx| kvik_core::error::caught(ctx, ctx.eval(&source, "test.js")).map(drop))?;
+    let source = format!("(async () => {{ {body} }})()");
+    let value = runtime
+        .settle(|ctx| ctx.eval(&source, "test.js"), |ctx, value| T::read(ctx, &value))
+        .await;
     kvik_core::wait_for_settled().await;
-    runtime.with(|ctx| {
-        let error: Value<'_> = kvik_core::error::caught(ctx, ctx.globals().get("__kvik_test_error"))?;
-        if !error.is_undefined() {
-            return Err(kvik_core::Error::Script(ScriptError::from_value(ctx, &error)));
-        }
-        let value: Value<'_> = kvik_core::error::caught(ctx, ctx.globals().get("__kvik_test_value"))?;
-        T::read(ctx, &value)
-    })
+    value
 }
 
 /// The next fault. A missing fault fails the test after five seconds.
