@@ -1,40 +1,41 @@
-Error ENOENT: no such file or directory, open '~/none' | errno,code,syscall,path -2
-Error EISDIR: illegal operation on a directory, read | errno,code,syscall -21
-Error ENOENT: no such file or directory, open '~/no/x' | errno,code,syscall,path -2
-Error EEXIST: file already exists, open '~/exists' | errno,code,syscall,path -17
-Error ENOTDIR: not a directory, scandir '~/exists' | errno,code,syscall,path -20
-Error ENOTDIR: not a directory, scandir '~/exists' | errno,code,syscall,path -20
-Error ENOENT: no such file or directory, stat '~/none' | errno,code,syscall,path -2
-Error ENOTDIR: not a directory, stat '~/exists/x' | errno,code,syscall,path -20
-Error ENOENT: no such file or directory, lstat '~/none' | errno,code,syscall,path -2
-Error ENOTDIR: not a directory, lstat '~/exists/x' | errno,code,syscall,path -20
-Error EEXIST: file already exists, mkdir '~/full' | errno,code,syscall,path -17
-Error ENOENT: no such file or directory, lstat '~/none' | errno,code,syscall,path -2
-Error ENOTDIR: not a directory, lstat '~/exists/x' | errno,code,syscall,path -20
-Error ENOTEMPTY: directory not empty, rmdir '~/full' | errno,code,syscall,path -66
-Error ENOENT: no such file or directory, rename '~/none' -> '~/other' | errno,code,syscall,path,dest -2
-Error EEXIST: file already exists, copyfile '~/exists' -> '~/exists' | errno,code,syscall,path,dest -17
-Error EBADF: bad file descriptor, close | errno,code,syscall -9
-Error EBADF: bad file descriptor, read | errno,code,syscall -9
-Error ENOENT: no such file or directory, lstat '~/none' | errno,code,syscall,path -2
+Error ENOENT: no such file or directory, open '~/none' | errno,code,syscall,path -errno(code)
+Error EISDIR: illegal operation on a directory, read | errno,code,syscall -errno(code)
+Error ENOENT: no such file or directory, open '~/no/x' | errno,code,syscall,path -errno(code)
+Error EEXIST: file already exists, open '~/exists' | errno,code,syscall,path -errno(code)
+Error ENOTDIR: not a directory, scandir '~/exists' | errno,code,syscall,path -errno(code)
+Error ENOTDIR: not a directory, scandir '~/exists' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, stat '~/none' | errno,code,syscall,path -errno(code)
+Error ENOTDIR: not a directory, stat '~/exists/x' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, lstat '~/none' | errno,code,syscall,path -errno(code)
+Error ENOTDIR: not a directory, lstat '~/exists/x' | errno,code,syscall,path -errno(code)
+Error EEXIST: file already exists, mkdir '~/full' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, lstat '~/none' | errno,code,syscall,path -errno(code)
+Error ENOTDIR: not a directory, lstat '~/exists/x' | errno,code,syscall,path -errno(code)
+Error ENOTEMPTY: directory not empty, rmdir '~/full' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, rename '~/none' -> '~/other' | errno,code,syscall,path,dest -errno(code)
+Error EEXIST: file already exists, copyfile '~/exists' -> '~/exists' | errno,code,syscall,path,dest -errno(code)
+Error EBADF: bad file descriptor, close | errno,code,syscall -errno(code)
+Error EBADF: bad file descriptor, read | errno,code,syscall -errno(code)
+Error ENOENT: no such file or directory, lstat '~/none' | errno,code,syscall,path -errno(code)
 returned ~/exists
-Error ENOENT: no such file or directory, realpath '~/none' | errno,code,syscall,path -2
-Error EISDIR: illegal operation on a directory, open '~/full' | errno,code,syscall,path -21
-Error ENOENT: no such file or directory, link '~/none' -> '~/other' | errno,code,syscall,path,dest -2
-Error EEXIST: file already exists, symlink 'a' -> '~/exists' | errno,code,syscall,path,dest -17
-Error EINVAL: invalid argument, readlink '~/exists' | errno,code,syscall,path -22
-Error ENOENT: no such file or directory, chown '~/none' | errno,code,syscall,path -2
-Error ENOENT: no such file or directory, utime '~/none' | errno,code,syscall,path -2
-Error ENOENT: no such file or directory, mkdtemp '~/no/x-XXXXXX' | errno,code,syscall,path -2
-Error ENOENT: no such file or directory, access '~/none' | errno,code,syscall,path -2
-Error ENOENT: no such file or directory, open '~/none' | errno,code,syscall,path -2
-Error EISDIR: illegal operation on a directory, read '~/full' | errno,code,syscall,path -21
-Error ENOENT: no such file or directory, realpath '~/none' | errno,code,syscall,path -2
+Error ENOENT: no such file or directory, realpath '~/none' | errno,code,syscall,path -errno(code)
+Error EISDIR: illegal operation on a directory, open '~/full' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, link '~/none' -> '~/other' | errno,code,syscall,path,dest -errno(code)
+Error EEXIST: file already exists, symlink 'a' -> '~/exists' | errno,code,syscall,path,dest -errno(code)
+Error EINVAL: invalid argument, readlink '~/exists' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, chown '~/none' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, utime '~/none' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, mkdtemp '~/no/x-XXXXXX' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, access '~/none' | errno,code,syscall,path -errno(code)
+Error EACCES: permission denied, access '~/exists' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, open '~/none' | errno,code,syscall,path -errno(code)
+Error EISDIR: illegal operation on a directory, read '~/full' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, realpath '~/none' | errno,code,syscall,path -errno(code)
 SystemError Path is a directory: rm returned EISDIR (is a directory) ~/full | code,info,errno,syscall,path 21
-Error ENOENT: no such file or directory, lstat '~/none' | errno,code,syscall,path -2
-Error ENOENT: no such file or directory, mkdtemp '~/no/x-?' | errno,code,syscall,path -2
-Error EISDIR: illegal operation on a directory, read '~/full' | errno,code,syscall,path -21
-Error ENOENT: no such file or directory, lstat '~/none' | errno,code,syscall,path -2
-Error ENOENT: no such file or directory, realpath '~/none' | errno,code,syscall,path -2
+Error ENOENT: no such file or directory, lstat '~/none' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, mkdtemp '~/no/x-?' | errno,code,syscall,path -errno(code)
+Error EISDIR: illegal operation on a directory, read '~/full' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, lstat '~/none' | errno,code,syscall,path -errno(code)
+Error ENOENT: no such file or directory, realpath '~/none' | errno,code,syscall,path -errno(code)
 undefined
 stat:stat readFile:readFile realpath:realpath stat:stat

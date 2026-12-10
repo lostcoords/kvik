@@ -46,13 +46,15 @@ export function plain(value: unknown): unknown {
   return value;
 }
 
-/** What a case gives as JSON text: its value, or `threw` and its error. */
+/** What a case gives as JSON text: its value, or `threw` and its error, with the name of the system as `<platform>`. */
 export function outcome(run: () => unknown): string {
+  let text: string;
   try {
-    return JSON.stringify(plain(run()));
+    text = JSON.stringify(plain(run()));
   } catch (error) {
-    return `threw ${JSON.stringify(plain(error))}`;
+    text = `threw ${JSON.stringify(plain(error))}`;
   }
+  return text.replace(/darwin|linux/g, "<platform>");
 }
 
 /** The text of an outcome, or for a long one its length and a 53-bit hash, to keep `expected.json` small. */

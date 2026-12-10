@@ -194,7 +194,7 @@ fn add_memory<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
             if next.is_none() {
                 rustix::process::umask(previous);
             }
-            u32::from(previous.bits()).into_js(ctx)
+            f64::from(previous.bits()).into_js(ctx)
         })?,
     )
 }

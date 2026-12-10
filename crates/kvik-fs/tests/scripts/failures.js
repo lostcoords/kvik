@@ -1,12 +1,13 @@
 import fs from "node:fs";
 import * as promises from "node:fs/promises";
+import os from "node:os";
 const base = fs.realpathSync(FOLDER);
 fs.mkdirSync(`${base}/full`, { recursive: true });
 fs.writeFileSync(`${base}/full/a`, "");
 fs.writeFileSync(`${base}/exists`, "");
 const at = (name) => `${base}/${name}`;
 const show = (error) =>
-  `${error.constructor.name} ${error.message.replaceAll(base, "~")} | ${Object.keys(error).filter((key) => key !== "stack").join(",")} ${error.errno}`;
+  `${error.constructor.name} ${error.message.replaceAll(base, "~")} | ${Object.keys(error).filter((key) => key !== "stack").join(",")} ${error.errno === -os.constants.errno[error.code] ? "-errno(code)" : error.errno}`;
 const sync = [
   () => fs.readFileSync(at("none")),
   () => fs.readFileSync(at("full")),
@@ -37,6 +38,7 @@ const sync = [
   () => fs.utimesSync(at("none"), 1, 1),
   () => fs.mkdtempSync(at("no/x-")),
   () => fs.accessSync(at("none")),
+  () => fs.accessSync(at("exists"), fs.constants.X_OK),
 ];
 const lines = [];
 for (const run of sync) {

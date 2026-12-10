@@ -149,22 +149,28 @@ fn on_fd<T>(fd: RawFd, syscall: &'static str, call: impl FnOnce(BorrowedFd<'_>) 
         .map_err(|errno| SystemError::from_errno(errno, syscall))
 }
 
+/// The bits of `access(2)` by the names of Node. Each Unix gives them the same values.
+const ACCESS: [(&str, u32, rustix::fs::Access); 3] = [
+    ("R_OK", 4, rustix::fs::Access::READ_OK),
+    ("W_OK", 2, rustix::fs::Access::WRITE_OK),
+    ("X_OK", 1, rustix::fs::Access::EXEC_OK),
+];
+
 /// `access(path, mode)`: check that the process can reach `path` with the bits of `mode`, such as `R_OK`.
 fn access(path: &str, mode: u32) -> Done<()> {
-    rustix::fs::access(path, rustix::fs::Access::from_bits_retain(mode.cast_signed()))
-        .map_err(|errno| path_failure(errno, "access", path))
+    let wanted = ACCESS
+        .into_iter()
+        .filter(|(_, bit, _)| mode & bit != 0)
+        .fold(rustix::fs::Access::EXISTS, |all, (_, _, flag)| all | flag);
+    rustix::fs::access(path, wanted).map_err(|errno| path_failure(errno, "access", path))
 }
 
 /// The facts of a path, which `node:fs` makes a `Stats` of. Each time is in milliseconds since the epoch.
 type Facts = Vec<f64>;
 
 /// The milliseconds of `seconds` and `nanoseconds`.
-#[expect(
-    clippy::cast_precision_loss,
-    reason = "a time in milliseconds is a number in JavaScript"
-)]
-fn milliseconds(seconds: i64, nanoseconds: i64) -> f64 {
-    seconds as f64 * 1000.0 + nanoseconds as f64 / 1_000_000.0
+fn milliseconds(seconds: f64, nanoseconds: f64) -> f64 {
+    seconds * 1000.0 + nanoseconds / 1_000_000.0
 }
 
 /// Make the facts of `stat` in the order that `node:fs` gives them.
@@ -175,9 +181,9 @@ fn milliseconds(seconds: i64, nanoseconds: i64) -> f64 {
 )]
 fn facts(stat: &Stat) -> Facts {
     #[cfg(target_vendor = "apple")]
-    let birthtime_ms = milliseconds(stat.st_birthtime, stat.st_birthtime_nsec);
+    let birthtime_ms = milliseconds(stat.st_birthtime as f64, stat.st_birthtime_nsec as f64);
     #[cfg(not(target_vendor = "apple"))]
-    let birthtime_ms = milliseconds(stat.st_ctime, stat.st_ctime_nsec);
+    let birthtime_ms = milliseconds(stat.st_ctime as f64, stat.st_ctime_nsec as f64);
     vec![
         stat.st_dev as f64,
         stat.st_mode as f64,
@@ -189,9 +195,9 @@ fn facts(stat: &Stat) -> Facts {
         stat.st_ino as f64,
         stat.st_size as f64,
         stat.st_blocks as f64,
-        milliseconds(stat.st_atime, stat.st_atime_nsec),
-        milliseconds(stat.st_mtime, stat.st_mtime_nsec),
-        milliseconds(stat.st_ctime, stat.st_ctime_nsec),
+        milliseconds(stat.st_atime as f64, stat.st_atime_nsec as f64),
+        milliseconds(stat.st_mtime as f64, stat.st_mtime_nsec as f64),
+        milliseconds(stat.st_ctime as f64, stat.st_ctime_nsec as f64),
         birthtime_ms,
     ]
 }
@@ -538,14 +544,9 @@ fn constants<'js>(ctx: Ctx<'js>, _args: &kvik_core::engine::Args<'_, 'js>) -> Re
     for (name, flag) in flags {
         object.set(name, flag.bits())?;
     }
-    let access = [
-        ("F_OK", rustix::fs::Access::EXISTS),
-        ("R_OK", rustix::fs::Access::READ_OK),
-        ("W_OK", rustix::fs::Access::WRITE_OK),
-        ("X_OK", rustix::fs::Access::EXEC_OK),
-    ];
-    for (name, bits) in access {
-        object.set(name, bits.bits())?;
+    object.set("F_OK", 0)?;
+    for (name, bit, _) in ACCESS {
+        object.set(name, bit)?;
     }
     #[cfg(target_vendor = "apple")]
     object.set("O_SYMLINK", 0x20_0000_u32)?;

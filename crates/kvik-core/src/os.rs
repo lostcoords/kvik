@@ -312,7 +312,7 @@ mod tests {
             );
         }
         assert_eq!(
-            SystemError::from_errno(Errno::from_raw_os_error(9999), "read").code,
+            SystemError::from_errno(Errno::from_raw_os_error(4000), "read").code,
             "UNKNOWN"
         );
     }
