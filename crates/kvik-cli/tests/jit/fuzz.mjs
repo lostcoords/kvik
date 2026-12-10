@@ -60,7 +60,7 @@ function generateCase(k, r) {
   const pick = (list) => list[Math.floor(r() * list.length)]
 
   /** The names that an expression may read, the locals it may write, the arrays, and the loop variables. */
-  const scope = { reads: [], writes: [], bools: [], arrays: [], plain: [], strings: [], loops: [], helper: null }
+  const scope = { reads: [], writes: [], bools: [], arrays: [], plain: [], strings: [], loops: [], helper: null, calls: [] }
 
   /**
    * A number constant, in parentheses when it is negative.
@@ -96,6 +96,11 @@ function generateCase(k, r) {
     if (scope.strings.length && r() < 0.04) {
       const name = pick(scope.strings)
       return r() < 0.3 ? `${name}.length` : `${name}.charCodeAt(${r() < 0.1 ? '' : expr(depth - 1)})`
+    }
+    if (scope.calls.length && r() < 0.05) return `${pick(scope.calls)}(${expr(depth - 1)})`
+    if (r() < 0.015) {
+      const text = pick(['"ab"', '"é→"', '""', '"\\x1b[38;2;"'])
+      return r() < 0.4 ? `${text}.length` : `${text}.charCodeAt(${expr(depth - 1)})`
     }
     if (depth <= 0 || roll < 0.25) {
       if (scope.bools.length && r() < 0.1) return pick(scope.bools)
@@ -144,6 +149,7 @@ function generateCase(k, r) {
     if (depth > 0 && roll < 0.15) return `(${cond(depth - 1)} ${pick(['&&', '||'])} ${cond(depth - 1)})`
     if (scope.bools.length && roll < 0.25) return pick(scope.bools)
     if (roll < 0.3) return `(${pick(scope.reads)} ${pick(['===', '!==', '==', '!='])} ${pick(['undefined', 'null'])})`
+    if (scope.strings.length && roll < 0.42) return `(${pick(scope.strings)} ${pick(['===', '!==', '===', '=='])} ${pick(['"abc"', '"xyz"', '""', '"h€llo"', '7'])})`
     if (depth > 0 && roll < 0.36) return `(!${cond(depth - 1)})`
     return `(${expr(depth)} ${pick(COMPARE)} ${expr(depth)})`
   }
@@ -176,6 +182,12 @@ function generateCase(k, r) {
     if (roll < 0.47 && scope.loops.length) return `${pad}if (${cond(1)}) ${pick(['break', 'continue'])};\n`
     // an operation outside the subset on a rare path: compiled code bails there
     if (roll < 0.48 && scope.writes.length) return `${pad}if (${cond(1)}) ${pick(scope.writes)} = ${pick(['[1, 2].length', 'String(7).length'])};\n`
+    if (roll < 0.5 && scope.strings.length && scope.loops.length) return `${pad}if (${cond(1)}) ${pick(scope.strings)} = "q";\n`
+    if (depth > 0 && roll < 0.53) {
+      // a block's const: after the block, its value differs between the paths, and no path reads it
+      const name = `t${Math.floor(r() * 1000)}`
+      return `${pad}if (${cond(1)}) {\n${pad}  const ${name} = ${expr(2)};\n${pad}  ${pick(scope.writes)} += ${name};\n${pad}}\n`
+    }
     if (roll < 0.55) return `${pad}${pick(scope.writes)}${pick(['++', '++', '--'])};\n`
     if (roll < 0.6 && scope.bools.length) return `${pad}${pick(scope.bools)} = ${r() < 0.4 ? pick(['true', 'false']) : cond(2)};\n`
     return `${pad}${pick(scope.writes)} ${pick(ASSIGN)} ${expr(3)};\n`
@@ -199,7 +211,9 @@ function generateCase(k, r) {
   let source = `// case ${k}\n{\n`
   /** An object whose fields the code reads and writes, and that changes between calls. */
   const object = r() < 0.35
-  const literal = () => `{ x: ${constant(CONSTANTS)}, y: ${constant(SMALL)}, f: ${pick(['true', 'false'])}, a: new Float64Array(4), p: { q: ${constant(SMALL)} } }`
+  /** The object has a method that reads `this`, inlined at o0.m(...) and replaced between calls. */
+  const method = r() < 0.4
+  const literal = () => `{ x: ${constant(CONSTANTS)}, y: ${constant(SMALL)}, f: ${pick(['true', 'false'])}, a: new Float64Array(4), p: { q: ${constant(SMALL)} }${method ? ', m(v) { return v * this.y + 1 }' : ''} }`
   if (object) source += `  let o0 = ${literal()};\n`
   /** A plain array that the code reads, sometimes with an element that is not a number, or a hole. */
   const plain = r() < 0.35
@@ -217,6 +231,10 @@ function generateCase(k, r) {
   const strings = r() < 0.3
   if (strings) source += `  let cs = ${pick(['"abc"', '"h€llo"', '""', '"é".repeat(9)'])};\n`
   source += `  let t0 = new ${captured}(8);\n  for (let n = 0; n < 8; n++) t0[n] = n * 0.75 - 2;\n`
+  // small functions that call each other past the depth of large functions, and two that a function argument holds
+  source += '  const d4 = (v) => v + 1;\n'
+  for (let n = 3; n >= 0; n--) source += `  const d${n} = (v) => d${n + 1}(v) * ${n % 2 ? 2 : -1};\n`
+  source += `  const sq = (v) => v * v;\n  const shift = (v) => v + c0;\n`
 
   if (r() < 0.5) {
     scope.reads = object ? ['x', 'y', 'c0', 'c1', 'o0.x', 'o0.p.q'] : ['x', 'y', 'c0', 'c1']
@@ -245,6 +263,9 @@ function generateCase(k, r) {
   if (object) scope.reads.push('o0.x', 'o0.y', 'o0.p.q')
   scope.plain = plain ? ['pa'] : []
   scope.strings = strings ? ['cs'] : []
+  /** A function argument g, which the calls change: inlined with a guard on its code. */
+  const fnArg = r() < 0.3
+  scope.calls = [...(fnArg ? ['g'] : []), ...(r() < 0.2 ? ['d0'] : []), ...(object && method ? ['o0.m'] : [])]
   /** Code that reads a plain array compiles only when it writes no array: mostly none. */
   scope.pure = plain && r() < 0.8
   scope.writes = r() < 0.3 ? ['p1'] : []
@@ -267,7 +288,7 @@ function generateCase(k, r) {
   body += block(3, '    ', 2 + Math.floor(r() * 4))
   const roll = r()
   const end = roll < 0.1 ? '' : `    return ${roll < 0.17 ? cond(2) : roll < 0.6 ? pick(scope.writes) : expr(3)};\n`
-  const params = withDefault ? `p0, p1, p2, a, d = ${constant(CONSTANTS)}` : 'p0, p1, p2, a'
+  const params = (withDefault ? `p0, p1, p2, a, d = ${constant(CONSTANTS)}` : 'p0, p1, p2, a') + (fnArg ? ', g' : '')
   source += `  function f${k}(${params}) {\n${body}${end}  }\n`
   source += `  const a = new ${kind}(8);\n  for (let n = 0; n < 8; n++) a[n] = 3 - n * 1.25;\n`
 
@@ -280,7 +301,8 @@ function generateCase(k, r) {
     if (n >= 2 && r() < 0.1) args[Math.floor(r() * 3)] = pick(['"7"', 'undefined', 'true', 'null'])
     if (n >= 2 && r() < 0.08) array = pick(['new Float32Array(8)', 'new Float64Array(3)', '[1, 2]'])
     let extra = ''
-    if (withDefault && n >= 2 && r() < 0.4) extra = `, ${r() < 0.3 ? 'undefined' : constant(CONSTANTS)}`
+    if (withDefault && (fnArg || (n >= 2 && r() < 0.4))) extra = `, ${r() < 0.3 ? 'undefined' : constant(CONSTANTS)}`
+    if (fnArg) extra += `, ${n < 2 ? 'sq' : pick(['sq', 'sq', 'shift', 'd0', '7'])}`
     source += `  call("${k} ${n}", () => f${k}(${args.join(', ')}, ${array}${extra}), a, t0, ${object ? 'o0' : 'null'}, () => show(c0) + " " + show(c1) + " " + cb);\n`
     if (object && n >= 2 && r() < 0.25) {
       // a frozen object throws on the next change: the change, not the case, fails
@@ -289,8 +311,9 @@ function generateCase(k, r) {
     }
     if (n >= 2 && r() < 0.3) source += `  c0 = ${r() < 0.1 ? '"s"' : constant(CONSTANTS)};\n`
     if (n >= 2 && r() < 0.05) source += '  cb = 1;\n'
-    if (strings && n >= 2 && r() < 0.2) source += `  cs = ${pick(['"xyz"', '"€"', '"a".repeat(600) + "b".repeat(600)', '7'])};\n`
+    if (strings && n >= 2 && r() < 0.5) source += `  cs = ${pick(['"xyz"', '"abc"', '["ab", "c"].join("")', '""', '"€"', '"a".repeat(600) + "b".repeat(600)', '7'])};\n`
     if (n >= 2 && r() < 0.05) source += `  t0 = new ${pick(ARRAYS)}(${pick(['8', '2'])});\n`
+    if (object && method && n >= 2 && r() < 0.15) source += '  try { o0.m = (v) => v - 1 } catch {}\n'
   }
   return `${source}}\n// end ${k}\n`
 }

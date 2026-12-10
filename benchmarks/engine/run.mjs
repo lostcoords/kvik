@@ -19,8 +19,8 @@ const scripts = readdirSync(folder).filter((name) => name.endsWith(".js") && nam
 
 /** The binaries to compare, in the column order of the table. */
 const binaries = [];
-if (process.env.KVIK_BEFORE) binaries.push({ name: "before", command: [process.env.KVIK_BEFORE, "run"] });
-binaries.push({ name: process.env.KVIK_BEFORE ? "after" : "kvik", command: [process.env.KVIK ?? "kvik", "run"] });
+if (process.env.KVIK_BEFORE) binaries.push({ name: "before", command: [process.env.KVIK_BEFORE] });
+binaries.push({ name: process.env.KVIK_BEFORE ? "after" : "kvik", command: [process.env.KVIK ?? "kvik"] });
 binaries.push({ name: "node", command: [process.env.NODE ?? "node"] });
 
 /**
