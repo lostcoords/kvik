@@ -2,21 +2,21 @@
 const make = (source) => (0, eval)(source)
 const range = (n, f) => Array.from({ length: n }, (_, i) => f(i)).join("")
 
-// 65 captured numbers: more than the 64 captures.
-const tooManyCaptures = make(`(() => { ${range(65, (i) => `let c${i} = ${i};`)}
-  return function tooManyCaptures(n) { let s = 0; for (let i = 0; i < n; i++) s += ${range(65, (i) => `c${i} + `)}0; return s } })()`)
+// 129 captured numbers: more than the 128 captures.
+const tooManyCaptures = make(`(() => { ${range(129, (i) => `let c${i} = ${i};`)}
+  return function tooManyCaptures(n) { let s = 0; for (let i = 0; i < n; i++) s += ${range(129, (i) => `c${i} + `)}0; return s } })()`)
 
-// 33 captured typed arrays: more than the 32 array slots.
-const tooManyArrays = make(`(() => { ${range(33, (i) => `const a${i} = new Float64Array(1).fill(${i});`)}
-  return function tooManyArrays(n) { let s = 0; for (let i = 0; i < n; i++) s += ${range(33, (i) => `(a${i}[0] ?? 0) + `)}0; return s } })()`)
+// 65 captured typed arrays: more than the 64 array slots.
+const tooManyArrays = make(`(() => { ${range(65, (i) => `const a${i} = new Float64Array(1).fill(${i});`)}
+  return function tooManyArrays(n) { let s = 0; for (let i = 0; i < n; i++) s += ${range(65, (i) => `(a${i}[0] ?? 0) + `)}0; return s } })()`)
 
 // 17 Math functions: more than the 16 guards.
 const names = ["sin", "cos", "tan", "exp", "log", "sqrt", "abs", "floor", "ceil", "round", "trunc", "atan", "asin", "acos", "cbrt", "log2", "log10"]
 const tooManyMath = make(`(function tooManyMath(x) { let s = 0; for (let i = 0; i < 2; i++) s += ${names.map((m) => `Math.${m}(x)`).join(" + ")}; return s })`)
 
-// Six functions that inline each other: deeper than 4.
-const tooDeep = make(`(() => { ${range(6, (i) => `const d${i} = (x) => ${i === 5 ? "x + 1" : `d${i + 1}(x) + 1`};`)}
-  return function tooDeep(n) { let s = 0; for (let i = 0; i < n; i++) s += d0(i); return s } })()`)
+// Eight small functions that inline each other: deeper than 4, and than the 2 more levels of a small function.
+const tooDeep = make(`(() => { ${range(8, (i) => `const d${i} = (x) => ${i === 7 ? "x + 1" : `d${i + 1}(x) + 1`};`)}
+  return function tooDeep(n) { let s = d0(n); for (let i = 0; i < n; i++) s += i; return s } })()`)
 
 // 257 locals: more than 256.
 const tooManyLocals = make(`(function tooManyLocals(n) { ${range(257, (i) => `let v${i} = n + ${i}; `)} let s = 0; for (let i = 0; i < n; i++) s += v0 + v256; return s })`)

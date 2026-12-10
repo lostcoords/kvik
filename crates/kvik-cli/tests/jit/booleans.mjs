@@ -17,11 +17,12 @@ function negated(c) { for (let i = 0; i < 2; i++) c += 0; return -isControl(c) }
 function code(s, at) { return s.charCodeAt(at) }
 for (let k = 0; k < 3; k++) console.log(Object.is(negated(65), -0), negated(1), code("ab", true), code("ab", false))
 
-// A boolean where a number is wanted: === with a number, ++, and a write to a captured number stay in the interpreter.
+// A boolean where a number is wanted: === with a number and ++ stay in the interpreter, and a write to a captured
+// number leaves for it.
 function strictOne(c) { for (let i = 0; i < 2; i++) c += 0; return isControl(c) === 1 }
 function bump(flag) { for (let i = 0; i < 2; i++) flag++; return flag }
 let count = 0
-function store(c) { for (let i = 0; i < 2; i++) count = isControl(c); count = 0; return 0 }
+function store(c) { let s = 0; for (let i = 0; i < 8; i++) { if (i === 5) count = isControl(c); s += i } return s }
 for (let k = 0; k < 3; k++) console.log(strictOne(3), bump(true), store(3), count)
 
 // A function that returns a boolean on one path and a number on another stays in the interpreter.

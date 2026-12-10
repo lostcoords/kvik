@@ -547,10 +547,10 @@ fn booleans_are_returned_and_passed_as_booleans() {
         ("mixed", "two kinds"),
         ("strictOne", "a strict comparison of a boolean and a number"),
         ("bump", "++ or --"),
-        ("store", "a write to a captured variable of another kind"),
     ] {
         assert!(refused(&on, function, reason), "{function}: {}", on.stderr);
     }
+    assert!(logged(&on, "compiled", "store"), "{}", on.stderr);
 }
 
 /// Compiled code leaves for the interpreter in the middle of a call, and the interpreter goes on with the frames that
@@ -664,4 +664,21 @@ fn passed_functions_and_methods_are_inlined_with_a_guard_on_their_code() {
         "{}",
         on.stderr
     );
+}
+
+/// What tui's renderer does: string constants are values of the code, an equality of strings is known at compile time
+/// with the strings that are not constants pinned at entry, the length of a string from a plain array and a string
+/// written to a captured variable leave on their rare path, a small bounds check is inlined past the depth of large
+/// functions, a callee that leaves on each path ends the path of its caller, and one function holds more than 32
+/// strings.
+#[test]
+fn string_constants_and_equalities_compile_as_a_terminal_renderer_needs() {
+    let on = on_and_off("texts", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in [
+        "line", "mode", "same", "kinds", "cells", "deep", "rare", "many", "spaced",
+    ] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    assert!(!logged(&on, "left", "deep"), "{}", on.stderr);
+    assert!(!logged(&on, "dropped", "spaced"), "{}", on.stderr);
 }

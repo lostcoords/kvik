@@ -44,7 +44,7 @@ typedef struct {
     size_t len;
 } irarr;
 
-#define IR_MAX_ARRAYS 32
+#define IR_MAX_ARRAYS 64
 /* The code may use regs[nregs .. nregs + IR_SAVE_SLOTS) to save its scratch registers around the interrupt poll. */
 #define IR_SAVE_SLOTS 32
 
