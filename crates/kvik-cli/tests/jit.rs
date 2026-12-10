@@ -722,6 +722,27 @@ fn left_with_frames(run: &Run, function: &str) -> bool {
         .any(|line| line.starts_with(&format!("kvik jit: left {function} (")) && !line.contains("with 0 frames"))
 }
 
+/// An element of a plain array that is an array takes a slot, with the checks of an entry: another class, an index past
+/// the end, and a value that is no array leave for the interpreter. A variable that an inlined function captures too
+/// is one slot, so the entry holds. Destructuring a plain array reads its elements, and leaves in the middle of the
+/// pattern with an iterator at its index.
+#[test]
+fn elements_that_are_arrays_are_read_into_slots() {
+    let on = on_and_off("elements", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in ["sum", "grid", "poke", "flipAll", "arc", "short", "pairs"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    for function in ["sum", "grid", "poke", "short", "pairs"] {
+        assert!(left_with_frames(&on, function), "{function}:\n{}", on.stderr);
+    }
+    assert!(!logged(&on, "left", "arc"), "{}", on.stderr);
+    assert!(
+        !logged(&on, "missed", "flipAll") && !logged(&on, "left", "flipAll"),
+        "{}",
+        on.stderr
+    );
+}
+
 /// Array literals that stay in compiled code are values: swaps of numbers and of captured arrays, destructuring with
 /// defaults and holes, constant indexes. An exit makes the literal it holds; a for-of loop, and destructuring that
 /// would run JS (a `return` to close the iterator, another iterator or next), stay in the interpreter.

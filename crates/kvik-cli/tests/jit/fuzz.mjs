@@ -201,6 +201,10 @@ function generateCase(k, r) {
       return `${pad}{\n${pad}  const [s, , d = ${expr(1)}] = ${r() < 0.5 ? `two(${expr(2)}, ${expr(2)})` : `[${expr(2)}, 1]`};\n${pad}  ${w0} += s * d;\n${pad}}\n`
     }
     if (roll < 0.565 && scope.arrays.includes('t0') && !scope.pure) return `${pad}[t0, t1] = [t1, t0];\n`
+    if (roll < 0.57 && scope.plain.length && scope.writes.length) {
+      // a plain array, destructured: elements read with a hole and a default
+      return `${pad}{\n${pad}  const [q0, , q2 = ${expr(1)}] = pa;\n${pad}  ${pick(scope.writes)} += q0 * q2;\n${pad}}\n`
+    }
     if (roll < 0.575) return `${pad}${pick(scope.writes)}${pick(['++', '++', '--'])};\n`
     if (roll < 0.6 && scope.bools.length) return `${pad}${pick(scope.bools)} = ${r() < 0.4 ? pick(['true', 'false']) : cond(2)};\n`
     return `${pad}${pick(scope.writes)} ${pick(ASSIGN)} ${expr(3)};\n`
@@ -245,6 +249,9 @@ function generateCase(k, r) {
   if (strings) source += `  let cs = ${pick(['"abc"', '"h€llo"', '""', '"é".repeat(9)'])};\n`
   source += `  let t0 = new ${captured}(8);\n  for (let n = 0; n < 8; n++) t0[n] = n * 0.75 - 2;\n`
   source += `  let t1 = new ${captured}(8).fill(5);\n`
+  /** A plain array of two typed arrays, whose elements the code reads and writes. */
+  const nested = r() < 0.3
+  if (nested) source += `  let pq = [new ${captured}(8).fill(1), new ${captured}(8).fill(2)];\n`
   // small functions that call each other past the depth of large functions, and two that a function argument holds
   source += '  const d4 = (v) => v + 1;\n'
   for (let n = 3; n >= 0; n--) source += `  const d${n} = (v) => d${n + 1}(v) * ${n % 2 ? 2 : -1};\n`
@@ -275,6 +282,8 @@ function generateCase(k, r) {
   if (boolArg) scope.reads = scope.reads.filter((name) => name !== 'p2')
   scope.bools = boolArg ? ['p2'] : []
   scope.arrays = object ? ['a', 't0', 'o0.a'] : ['a', 't0']
+  // typed arrays read through an element of a plain array
+  if (nested) scope.arrays.push('pq[0]', `pq[${pick(['1', '(p0 & 1)', '(c0 | 0)'])}]`)
   if (object) scope.reads.push('o0.x', 'o0.y', 'o0.p.q')
   scope.plain = plain ? ['pa'] : []
   scope.strings = strings ? ['cs'] : []
@@ -328,6 +337,7 @@ function generateCase(k, r) {
     if (n >= 2 && r() < 0.05) source += '  cb = 1;\n'
     if (strings && n >= 2 && r() < 0.5) source += `  cs = ${pick(['"xyz"', '"abc"', '["ab", "c"].join("")', '""', '"€"', '"a".repeat(600) + "b".repeat(600)', '7'])};\n`
     if (n >= 2 && r() < 0.05) source += `  t0 = new ${pick(ARRAYS)}(${pick(['8', '2'])});\n`
+    if (nested && n >= 2 && r() < 0.15) source += `  pq[1] = ${pick([`new ${pick(ARRAYS)}(8)`, '[1, 2]', '7', 'new Float64Array(2)'])};\n`
     if (object && method && n >= 2 && r() < 0.15) source += '  try { o0.m = (v) => v - 1 } catch {}\n'
   }
   return `${source}}\n// end ${k}\n`

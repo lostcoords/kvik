@@ -41,7 +41,7 @@ static opnd V(ctx *x, uint16_t v)
 
 static int is_call(uint32_t k)
 {
-    return k == IR_CALL1 || k == IR_CALL2 || k == IR_FILL;
+    return k == IR_CALL1 || k == IR_CALL2 || k == IR_FILL || k == IR_LOADA;
 }
 
 static int is_jump(uint32_t k)
@@ -78,6 +78,7 @@ static int uses(const irop *o, uint16_t *out)
     case IR_LEN: out[0] = o->d; return 1;
     case IR_STOREI: out[0] = o->a; out[1] = o->b; return 2;
     case IR_FILL: out[0] = o->a; return 1;
+    case IR_LOADA: out[0] = o->d; out[1] = o->a; return 2;
     case IR_JNOT: out[0] = o->a; out[1] = o->b; return 2;
     case IR_JFALSE: case IR_RET: out[0] = o->a; return 1;
     default: return 0;
@@ -605,6 +606,14 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             sljit_set_label(frac, skip);
             break;
         }
+        case IR_LOADA:
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S0, 0);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, o->c);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, o->b);
+            sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR0, 0, O(a));
+            sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS4(W, P, W, W, F64), SLJIT_IMM, (sljit_sw)o->fn);
+            sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, O(d), SLJIT_RETURN_REG, 0);
+            break;
         case IR_FILL:
             sljit_emit_op2(c, SLJIT_ADD, SLJIT_R0, 0, SLJIT_S0, 0, SLJIT_IMM, ARRAY(o->c));
             sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR0, 0, O(a));

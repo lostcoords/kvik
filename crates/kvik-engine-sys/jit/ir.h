@@ -27,6 +27,8 @@ enum {
     IR_LEAVE, /* exit t: an operation outside the subset, on a path that may not run */
     IR_CHAR,  /* d = element trunc(a) of the string of slot c (a NaN index is 0), or regs[b] past its ends */
     IR_ASET,  /* array slot c holds the array of slot a: a write of an array to a variable */
+    IR_LOADA, /* array slot c holds element a of the plain array of slot b, and d = 1, when it is an array of the class
+                 of slot c (fn checks it, as an entry does), else d = 0 */
 };
 
 
@@ -77,6 +79,7 @@ typedef struct irenv {
     int *counter;
     int (*poll)(struct irenv *);
     void *link; /* the return address of the shared slow path of ToInt32 */
+    void *owner; /* the compiled function, for the checks of IR_LOADA */
     int exit;   /* the exit that the code took, for IR_BAIL */
     irarr arrays[IR_MAX_ARRAYS];
 } irenv;
