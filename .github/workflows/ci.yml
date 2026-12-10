@@ -7,20 +7,9 @@ on:
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
-    inputs:
-      rounds:
-        description: Rounds of the JIT fuzzer
-        default: '300'
-
-concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
 
 permissions:
   contents: read
-
-env:
-  CARGO_TERM_COLOR: always
 
 jobs:
   check:
@@ -57,7 +46,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: jdx/mise-action@v5
       - uses: Swatinem/rust-cache@v2
-      - run: mise run fuzz-jit random ${{ github.event_name == 'schedule' && '3000' || inputs.rounds || '300' }} 200
+      - run: mise run fuzz-jit random ${{ github.event_name == 'schedule' && 3000 || 300 }}
       - if: failure()
         uses: actions/upload-artifact@v7
         with:
