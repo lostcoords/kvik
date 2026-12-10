@@ -1,10 +1,12 @@
-/* The report of the JIT (kvik run --jit-report): where the time of the program went, and why the functions that ran
+/* The report of the JIT (kvik run --jit-report): where the work of the program ran, and why the functions that ran
    most in the interpreter did not compile. compile.c includes this file.
 
-   Each interrupt poll, every 10000 calls and backward jumps, is a sample of the running function: in its compiled code
-   or in the interpreter. Each decision of the JIT about a function (kj_say) becomes its verdict. A row is a function by
-   its name and place in the source, so the copies of one function in several runtimes add up. At exit the rows with
-   the most samples in the interpreter go to stderr. */
+   Each interrupt poll is a sample of the running function: in the interpreter about every 10000 calls and backward
+   jumps, in compiled code about every 10000 loop iterations. A sample counts work, not time: the time inside a C function is not in
+   it. The poll at the entry of a call runs in the frame of the caller, so a function called from native code, such as
+   a callback of Array.prototype.map, gives its entry samples to the native bucket. Each decision of the JIT about a
+   function (kj_say) becomes its verdict. A row is a function by its name and place in the source, so the copies of one
+   function in several runtimes add up. At exit the rows with the most samples in the interpreter go to stderr. */
 
 typedef struct {
     char *where;
@@ -16,12 +18,14 @@ static int kj_report;
 static pthread_mutex_t kj_report_lock = PTHREAD_MUTEX_INITIALIZER;
 static kjrow *kj_rows;
 static size_t kj_nrows, kj_rows_cap;
-/* The samples outside a bytecode function: native code, such as a C function or the collector. */
+/* The samples outside a bytecode frame: in native code, or at the entry of a call from it. */
 static uint64_t kj_elsewhere;
 /* The function whose compiled code polls, on this thread. */
 static _Thread_local JSFunctionBytecode *kj_running;
+/* The state of the sequence that spreads the samples (xorshift32, with the same start at each run). */
+static _Thread_local uint32_t kj_spread = 2463534242u;
 
-/* `<name> (<file>:<line>)` of `b`, with `<top level>` for the top level of a module. */
+/* `<name> (<file>:<line>:<column>)` of `b`, with `<top level>` for the top level of a module. */
 static void kj_where(JSContext *ctx, JSFunctionBytecode *b, char *out, size_t size)
 {
     char name[64] = "", file[192] = "?";
@@ -30,7 +34,7 @@ static void kj_where(JSContext *ctx, JSFunctionBytecode *b, char *out, size_t si
     if (b->filename != JS_ATOM_NULL)
         JS_AtomGetStr(ctx, file, sizeof file, b->filename);
     const char *shown = b->func_name == JS_ATOM__eval_ ? "<top level>" : name[0] ? name : "<anonymous>";
-    snprintf(out, size, "%s (%s:%d)", shown, file, b->line_num);
+    snprintf(out, size, "%s (%s:%d:%d)", shown, file, b->line_num, b->col_num);
 }
 
 /* Why `b` never compiles, whatever its calls, or NULL. */
@@ -83,6 +87,12 @@ static void kvik_jit_sample(JSContext *ctx)
 {
     if (!kj_report)
         return;
+    /* The next sample comes after 9500 to 10500 ticks: with a fixed period, a loop whose ticks divide it would give
+       each sample to the same point of its iteration. */
+    kj_spread ^= kj_spread << 13;
+    kj_spread ^= kj_spread >> 17;
+    kj_spread ^= kj_spread << 5;
+    ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT - 500 + (int)(kj_spread % 1001);
     JSFunctionBytecode *b = kj_running;
     int compiled = b != NULL;
     if (!b) {
@@ -91,7 +101,7 @@ static void kvik_jit_sample(JSContext *ctx)
         if (o && js_class_has_bytecode(o->class_id))
             b = o->u.func.function_bytecode;
     }
-    char where[256];
+    char where[320];
     if (b)
         kj_where(ctx, b, where, sizeof where);
     pthread_mutex_lock(&kj_report_lock);
@@ -102,9 +112,10 @@ static void kvik_jit_sample(JSContext *ctx)
         *(compiled ? &row->compiled : &row->interpreted) += 1;
         if (!row->verdict) {
             /* No decision yet: a generator never reaches the JIT, and a function waits for its second call. */
-            const char *why = kj_never(b)               ? kj_never(b)
-                              : b->kvik_jit_calls < 2 ? "it ran once, and a function compiles at its second call"
-                                                      : "it has not compiled yet";
+            const char *why = kj_never(b);
+            if (!why)
+                why = (b->kvik_jit_calls & 0xffffff) < 2 ? "it ran once, and a function compiles at its second call"
+                                                         : "it has not compiled yet";
             char verdict[256];
             snprintf(verdict, sizeof verdict, "not compiled: %s", why);
             row->verdict = strdup(verdict);
@@ -131,8 +142,8 @@ static void kj_report_print(void)
     uint64_t total = compiled + interpreted + kj_elsewhere;
     double share = total ? 100.0 / (double)total : 0;
     fprintf(stderr,
-            "kvik jit report: %llu samples, %.0f%% in compiled code, %.0f%% in the interpreter, %.0f%% in native "
-            "code\n",
+            "kvik jit report: %llu samples, about one per 10000 calls and loop iterations: %.0f%% in compiled code, %.0f%% in "
+            "the interpreter, %.0f%% in native code or at a call from it\n",
             (unsigned long long)total, compiled * share, interpreted * share, kj_elsewhere * share);
     qsort(kj_rows, kj_nrows, sizeof *kj_rows, kj_by_interpreted);
     char cwd[1024];

@@ -24,7 +24,7 @@ kvik --help
 
 - `<file>` is a `.js`, `.mjs`, `.cjs`, `.ts`, or `.mts` file. A path is relative to the current folder.
 - `kvik run` gives every argument after `<file>` to the program unchanged. A flag of `kvik` comes before `<file>`, and
-  `process.execArgv` holds them, as it holds the flags of `node`.
+  `process.execArgv` holds them, as it holds the flags of `node`. `--` ends the flags, so the file can start with `-`.
 - `kvik compile` writes one executable. `--output` (`-o`) names it; an output ending in `/` is a folder for it.
 - `--include <path>` adds a module that no static import reaches. It can repeat.
 - A compiled program gives every argument to the program. It has no `kvik` subcommands or flags.
@@ -46,8 +46,10 @@ top of `crates/kvik-engine-sys/jit/compile.c`.
 - `--jitless` runs every function in the interpreter, as `node --jitless` does.
 - `--jit-report` prints a report to stderr at exit: the share of samples in compiled code, in the interpreter, and in
   native code, then the 20 functions with the most samples in the interpreter, each with the last decision of the JIT
-  about it, such as `not compiled: a generator or an async function`. A sample is taken every 10000 calls and
-  backward jumps, so the report counts work, not time, and is the same at each run of a program.
+  about it, such as `not compiled: a generator or an async function`. A sample is taken about every 10000 calls and loop
+  iterations, so the report counts work, not time (a C function such as a regular expression is not in it), and is the
+  same at each run of a program. The entry of a function that native code calls, such as a callback of `map`, counts
+  as native code.
 
 ### Exit codes
 

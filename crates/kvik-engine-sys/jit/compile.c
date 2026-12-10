@@ -298,7 +298,7 @@ static const char *kj_kind(JSValueConst v)
         if (o->class_id == JS_CLASS_ARRAY)
             return o->fast_array ? "a plain array" : "an array with holes or extra properties";
         if (o->class_id >= JS_CLASS_UINT8C_ARRAY && o->class_id <= JS_CLASS_FLOAT64_ARRAY)
-            return "a BigInt or Float16 typed array";
+            return "a typed array of a class outside the subset";
         return js_class_has_bytecode(o->class_id) || o->class_id == JS_CLASS_C_FUNCTION ? "a function"
                : o->class_id == JS_CLASS_OBJECT                                         ? "an object"
                                                                                         : "an object of a class";
@@ -1808,7 +1808,7 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
 __attribute__((format(printf, 4, 5))) static void kj_say(JSContext *ctx, JSFunctionBytecode *b, const char *what,
                                                          const char *fmt, ...)
 {
-    char where[256], details[256];
+    char where[320], details[256];
     kj_where(ctx, b, where, sizeof where);
     va_list ap;
     va_start(ap, fmt);
@@ -2400,10 +2400,10 @@ static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode 
             b->kvik_jit_state = KS_NEVER;
             if (kj_log || kj_report)
                 kj_say(ctx, b, "not compiled", "%s",
-                       !kj_enabled                  ? "the JIT is off"
-                       : kj_never(b)                ? kj_never(b)
-                       : atomic_load(&kj_no_memory) ? "the system gives no executable memory"
-                                                    : "the compiled code of the program is at its limit");
+                       !kj_enabled                           ? "the JIT is off"
+                       : b->func_kind != JS_FUNC_NORMAL      ? kj_never(b)
+                       : atomic_load(&kj_no_memory)          ? "the system gives no executable memory"
+                                                             : "the compiled code of the program is at its limit");
             return 0;
         }
         b->kvik_jit_calls++;

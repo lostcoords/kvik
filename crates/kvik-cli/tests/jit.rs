@@ -639,6 +639,7 @@ fn the_report_names_the_hot_functions_of_the_interpreter_and_why() {
         "{on}"
     );
     assert_eq!(line(&on, "add"), None, "{on}");
+    assert_eq!(on.matches("%  <anonymous> (").count(), 2, "{on}");
 
     let (_, off) = report(&["--jitless", "--jit-report"]);
     assert_eq!(

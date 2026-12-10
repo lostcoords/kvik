@@ -26,7 +26,7 @@ Commands:
                              --test-only                    Run only the tests with `only`.
                              --test-concurrency <n>         Run <n> files at once.
                              --test-timeout <ms>            Fail each test that runs longer.
-                             --jitless                      Run the files with kvik run --jitless.
+                             --jitless                      Run the files with kvik run --jitless. It comes first.
   compile <file>             Write one executable that runs <file>.
                              -o, --output <path>  The executable. The default is inferred from the name of <file>.
                              --include <path>     Add a module that no static import reaches. It can repeat.
@@ -69,6 +69,14 @@ fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, String>
             loop {
                 match arguments.next() {
                     Some(flag) if flag == "--jitless" || flag == "--jit-report" => flags.push(flag),
+                    Some(flag) if flag == "--" => {
+                        let file = arguments.next().ok_or("run needs a file")?;
+                        return Ok(Command::Run {
+                            file,
+                            args: arguments.collect(),
+                            flags,
+                        });
+                    }
                     Some(flag) if flag.starts_with('-') => return Err(format!("run has no option {flag}")),
                     Some(file) => {
                         return Ok(Command::Run {
@@ -82,8 +90,15 @@ fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, String>
             }
         }
         Some("test") => {
-            let (flags, args) = arguments.partition(|argument| argument == "--jitless");
-            Ok(Command::Test { args, flags })
+            let mut arguments = arguments.peekable();
+            let mut flags = Vec::new();
+            while let Some(flag) = arguments.next_if(|argument| argument == "--jitless") {
+                flags.push(flag);
+            }
+            Ok(Command::Test {
+                args: arguments.collect(),
+                flags,
+            })
         }
         Some("compile") => {
             let (mut file, mut output, mut includes) = (None, None, Vec::new());
@@ -500,9 +515,17 @@ mod tests {
             })
         );
         assert_eq!(
-            parsed(&["test", "a", "--jitless", "--test-only"]),
+            parsed(&["test", "--jitless", "--test-name-pattern", "--jitless"]),
             Ok(Command::Test {
-                args: vec!["a".to_owned(), "--test-only".to_owned()],
+                args: vec!["--test-name-pattern".to_owned(), "--jitless".to_owned()],
+                flags: vec!["--jitless".to_owned()],
+            })
+        );
+        assert_eq!(
+            parsed(&["run", "--jitless", "--", "-file.ts", "x"]),
+            Ok(Command::Run {
+                file: "-file.ts".to_owned(),
+                args: vec!["x".to_owned()],
                 flags: vec!["--jitless".to_owned()],
             })
         );

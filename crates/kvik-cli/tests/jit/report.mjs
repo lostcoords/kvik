@@ -13,4 +13,7 @@ for (let i = 0; i < 20000; i++) {
   for (const n of numbers(20)) total += n
 }
 for (let i = 0; i < 3e6; i++) total += i & 3
+// Two functions on one line are two rows.
+const pair = [function* () { for (let i = 0; i < 1e6; i++) yield i }, function* () { for (let i = 0; i < 1e6; i++) yield 1 }]
+for (const make of pair) for (const n of make()) total += n
 console.log(total, process.execArgv)
