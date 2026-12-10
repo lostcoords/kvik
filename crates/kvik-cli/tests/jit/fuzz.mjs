@@ -351,9 +351,10 @@ function generate(seed, count) {
  * @returns {{ status: number | null, signal: string | null, stdout: string, stderr: string }}
  */
 function execute(kvik, file, jit) {
-  const env = { ...process.env, KVIK_JIT: jit ? '1' : '0', KVIK_JIT_MIN_OPS: '0', KVIK_JIT_LOG: '1' }
+  const env = { ...process.env, KVIK_JIT_MIN_OPS: '0', KVIK_JIT_LOG: '1' }
+  const args = jit ? ['run', file] : ['run', '--jitless', file]
   // A JIT bug can loop forever: a run that takes a minute fails, killed by SIGTERM.
-  return spawnSync(kvik, ['run', file], { env, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 60000 })
+  return spawnSync(kvik, args, { env, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 60000 })
 }
 
 /**

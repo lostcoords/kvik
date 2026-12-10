@@ -8,7 +8,7 @@
 //!   value of QuickJS has all 8 bytes of the union set, and each bit pattern is valid for each field.
 //!
 //! - `kvik.c` compiles `quickjs/quickjs.c` with the helpers of kvik, which read its module records:
-//!   [`kvik_module_sync_check`].
+//!   [`kvik_module_sync_check`], and with the JIT of `jit/`: [`kvik_jit_configure`].
 //!
 //! The inline functions and the bindgen options come from rquickjs-sys 0.15 (MIT); `NOTICE` holds its license.
 
@@ -36,4 +36,9 @@ unsafe extern "C" {
     /// [`KVIK_SYNC_OK`], [`KVIK_SYNC_CYCLE`], and [`KVIK_SYNC_ASYNC`]. A link that reaches a module that evaluates now
     /// breaks the engine.
     pub fn kvik_module_sync_check(m: *mut JSModuleDef) -> core::ffi::c_int;
+
+    /// Turn the JIT of the process on or off, and its report on when `report` is not 0: at exit, the functions that
+    /// ran most in the interpreter go to stderr with the reason that each one did not compile. Call it before the
+    /// first call of a JavaScript function.
+    pub fn kvik_jit_configure(enabled: core::ffi::c_int, report: core::ffi::c_int);
 }

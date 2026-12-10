@@ -1,0 +1,151 @@
+/* The report of the JIT (kvik run --jit-report): where the time of the program went, and why the functions that ran
+   most in the interpreter did not compile. compile.c includes this file.
+
+   Each interrupt poll, every 10000 calls and backward jumps, is a sample of the running function: in its compiled code
+   or in the interpreter. Each decision of the JIT about a function (kj_say) becomes its verdict. A row is a function by
+   its name and place in the source, so the copies of one function in several runtimes add up. At exit the rows with
+   the most samples in the interpreter go to stderr. */
+
+typedef struct {
+    char *where;
+    uint64_t compiled, interpreted;
+    char *verdict; /* the last decision, or NULL */
+} kjrow;
+
+static int kj_report;
+static pthread_mutex_t kj_report_lock = PTHREAD_MUTEX_INITIALIZER;
+static kjrow *kj_rows;
+static size_t kj_nrows, kj_rows_cap;
+/* The samples outside a bytecode function: native code, such as a C function or the collector. */
+static uint64_t kj_elsewhere;
+/* The function whose compiled code polls, on this thread. */
+static _Thread_local JSFunctionBytecode *kj_running;
+
+/* `<name> (<file>:<line>)` of `b`, with `<top level>` for the top level of a module. */
+static void kj_where(JSContext *ctx, JSFunctionBytecode *b, char *out, size_t size)
+{
+    char name[64] = "", file[192] = "?";
+    if (b->func_name != JS_ATOM_NULL)
+        JS_AtomGetStr(ctx, name, sizeof name, b->func_name);
+    if (b->filename != JS_ATOM_NULL)
+        JS_AtomGetStr(ctx, file, sizeof file, b->filename);
+    const char *shown = b->func_name == JS_ATOM__eval_ ? "<top level>" : name[0] ? name : "<anonymous>";
+    snprintf(out, size, "%s (%s:%d)", shown, file, b->line_num);
+}
+
+/* Why `b` never compiles, whatever its calls, or NULL. */
+static const char *kj_never(JSFunctionBytecode *b)
+{
+    if (b->func_name == JS_ATOM__eval_)
+        return "the top level of a module runs once";
+    if (b->func_kind != JS_FUNC_NORMAL)
+        return "a generator or an async function";
+    return NULL;
+}
+
+/* The row of `where`, made when it is new. NULL when memory runs out. Under kj_report_lock. */
+static kjrow *kj_row(const char *where)
+{
+    for (size_t i = 0; i < kj_nrows; i++)
+        if (!strcmp(kj_rows[i].where, where))
+            return &kj_rows[i];
+    if (kj_nrows == kj_rows_cap) {
+        size_t cap = kj_rows_cap ? kj_rows_cap * 2 : 256;
+        kjrow *rows = realloc(kj_rows, cap * sizeof *rows);
+        if (!rows)
+            return NULL;
+        kj_rows = rows;
+        kj_rows_cap = cap;
+    }
+    char *copy = strdup(where);
+    if (!copy)
+        return NULL;
+    kj_rows[kj_nrows] = (kjrow){.where = copy};
+    return &kj_rows[kj_nrows++];
+}
+
+/* Make `<what>: <details>` the verdict of the function at `where`. */
+static void kj_report_verdict(const char *where, const char *what, const char *details)
+{
+    char verdict[512];
+    snprintf(verdict, sizeof verdict, "%s: %s", what, details);
+    pthread_mutex_lock(&kj_report_lock);
+    kjrow *row = kj_row(where);
+    if (row) {
+        free(row->verdict);
+        row->verdict = strdup(verdict);
+    }
+    pthread_mutex_unlock(&kj_report_lock);
+}
+
+/* Called by __js_poll_interrupts (patches/0001-jit-hooks.patch) at each poll: a sample of the running function. */
+static void kvik_jit_sample(JSContext *ctx)
+{
+    if (!kj_report)
+        return;
+    JSFunctionBytecode *b = kj_running;
+    int compiled = b != NULL;
+    if (!b) {
+        JSStackFrame *sf = ctx->rt->current_stack_frame;
+        JSObject *o = sf && JS_VALUE_GET_TAG(sf->cur_func) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(sf->cur_func) : NULL;
+        if (o && js_class_has_bytecode(o->class_id))
+            b = o->u.func.function_bytecode;
+    }
+    char where[256];
+    if (b)
+        kj_where(ctx, b, where, sizeof where);
+    pthread_mutex_lock(&kj_report_lock);
+    kjrow *row = b ? kj_row(where) : NULL;
+    if (!row) {
+        kj_elsewhere++;
+    } else {
+        *(compiled ? &row->compiled : &row->interpreted) += 1;
+        if (!row->verdict) {
+            /* No decision yet: a generator never reaches the JIT, and a function waits for its second call. */
+            const char *why = kj_never(b)               ? kj_never(b)
+                              : b->kvik_jit_calls < 2 ? "it ran once, and a function compiles at its second call"
+                                                      : "it has not compiled yet";
+            char verdict[256];
+            snprintf(verdict, sizeof verdict, "not compiled: %s", why);
+            row->verdict = strdup(verdict);
+        }
+    }
+    pthread_mutex_unlock(&kj_report_lock);
+}
+
+static int kj_by_interpreted(const void *a, const void *b)
+{
+    uint64_t x = ((const kjrow *)a)->interpreted, y = ((const kjrow *)b)->interpreted;
+    return x < y ? 1 : x > y ? -1 : 0;
+}
+
+/* Print the report to stderr, at exit. The paths in the current folder are relative to it. */
+static void kj_report_print(void)
+{
+    pthread_mutex_lock(&kj_report_lock);
+    uint64_t compiled = 0, interpreted = 0;
+    for (size_t i = 0; i < kj_nrows; i++) {
+        compiled += kj_rows[i].compiled;
+        interpreted += kj_rows[i].interpreted;
+    }
+    uint64_t total = compiled + interpreted + kj_elsewhere;
+    double share = total ? 100.0 / (double)total : 0;
+    fprintf(stderr,
+            "kvik jit report: %llu samples, %.0f%% in compiled code, %.0f%% in the interpreter, %.0f%% in native "
+            "code\n",
+            (unsigned long long)total, compiled * share, interpreted * share, kj_elsewhere * share);
+    qsort(kj_rows, kj_nrows, sizeof *kj_rows, kj_by_interpreted);
+    char cwd[1024];
+    size_t cut = getcwd(cwd, sizeof cwd) ? strlen(cwd) : 0;
+    for (size_t i = 0; i < kj_nrows && i < 20 && kj_rows[i].interpreted; i++) {
+        kjrow *row = &kj_rows[i];
+        char *where = row->where, *file = strstr(where, " (");
+        fprintf(stderr, "%5.1f%%  ", row->interpreted * share);
+        if (cut && file && !strncmp(file + 2, cwd, cut) && file[2 + cut] == '/')
+            fprintf(stderr, "%.*s (%s", (int)(file - where), where, file + 3 + cut);
+        else
+            fputs(where, stderr);
+        fprintf(stderr, ": %s\n", row->verdict ? row->verdict : "");
+    }
+    pthread_mutex_unlock(&kj_report_lock);
+}

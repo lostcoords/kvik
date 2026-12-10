@@ -265,7 +265,6 @@ fn jit_log_of(name: &str) -> Option<String> {
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([name, "--exact", "--nocapture"])
         .env("KVIK_JIT_LOG", "1")
-        .env_remove("KVIK_JIT")
         .output()
         .unwrap();
     let log = String::from_utf8_lossy(&output.stderr).into_owned();

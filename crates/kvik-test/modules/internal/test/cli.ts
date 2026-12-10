@@ -229,7 +229,7 @@ function eventReader(emit: (event: TestEvent) => void): { read: (text: string) =
 function runFile(file: string, settings: Settings, emit: (event: TestEvent) => void): Promise<FileEnd> {
   const started = process.hrtime.bigint();
   const options = { namePatterns: settings.namePatterns, skipPatterns: settings.skipPatterns, only: settings.only };
-  const child = spawn(process.execPath, ["run", file], {
+  const child = spawn(process.execPath, ["run", ...process.execArgv, file], {
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,

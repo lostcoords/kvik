@@ -10,20 +10,23 @@ use std::process::ExitCode;
 use kvik::{Options, Program, Runtime};
 
 const USAGE: &str = "\
-Usage: kvik run <file> [arguments...]
-       kvik test [--test-name-pattern <pattern>] [--test-only] [patterns...]
+Usage: kvik run [--jitless] [--jit-report] <file> [arguments...]
+       kvik test [--jitless] [--test-name-pattern <pattern>] [--test-only] [patterns...]
        kvik compile [--output <path>] [--include <path>]... <file>
 
 Run a JavaScript or TypeScript program with every module of kvik.
 
 Commands:
   run <file> [arguments...]  Run <file>, a .ts or .js file. Each argument after <file> goes to the program.
+                             --jitless     Run each function in the interpreter, as node --jitless does.
+                             --jit-report  At exit, print the functions that ran most in the interpreter, and why.
   test [patterns...]         Run the node:test files of each glob or folder, or of the current folder, as node --test.
                              --test-name-pattern <pattern>  Run only the tests whose name matches. It can repeat.
                              --test-skip-pattern <pattern>  Skip the tests whose name matches. It can repeat.
                              --test-only                    Run only the tests with `only`.
                              --test-concurrency <n>         Run <n> files at once.
                              --test-timeout <ms>            Fail each test that runs longer.
+                             --jitless                      Run the files with kvik run --jitless.
   compile <file>             Write one executable that runs <file>.
                              -o, --output <path>  The executable. The default is inferred from the name of <file>.
                              --include <path>     Add a module that no static import reaches. It can repeat.
@@ -39,9 +42,13 @@ enum Command {
     Run {
         file: String,
         args: Vec<String>,
+        /// The flags of the runtime, which `process.execArgv` gives: `--jitless` and `--jit-report`.
+        flags: Vec<String>,
     },
     Test {
         args: Vec<String>,
+        /// The flags of the runtime that each test file runs with: `--jitless`.
+        flags: Vec<String>,
     },
     Compile {
         file: String,
@@ -57,17 +64,27 @@ fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, String>
     match arguments.next().as_deref() {
         Some("-h" | "--help") => Ok(Command::Help),
         Some("-V" | "--version") => Ok(Command::Version),
-        Some("run") => match arguments.next() {
-            Some(flag) if flag.starts_with('-') => Err(format!("run has no option {flag}")),
-            Some(file) => Ok(Command::Run {
-                file,
-                args: arguments.collect(),
-            }),
-            None => Err("run needs a file".to_owned()),
-        },
-        Some("test") => Ok(Command::Test {
-            args: arguments.collect(),
-        }),
+        Some("run") => {
+            let mut flags = Vec::new();
+            loop {
+                match arguments.next() {
+                    Some(flag) if flag == "--jitless" || flag == "--jit-report" => flags.push(flag),
+                    Some(flag) if flag.starts_with('-') => return Err(format!("run has no option {flag}")),
+                    Some(file) => {
+                        return Ok(Command::Run {
+                            file,
+                            args: arguments.collect(),
+                            flags,
+                        });
+                    }
+                    None => return Err("run needs a file".to_owned()),
+                }
+            }
+        }
+        Some("test") => {
+            let (flags, args) = arguments.partition(|argument| argument == "--jitless");
+            Ok(Command::Test { args, flags })
+        }
         Some("compile") => {
             let (mut file, mut output, mut includes) = (None, None, Vec::new());
             while let Some(argument) = arguments.next() {
@@ -152,9 +169,15 @@ fn main() -> ExitCode {
         }
         Ok(command) => command,
     };
+    if let Command::Run { flags, .. } | Command::Test { flags, .. } = &command {
+        kvik::engine::configure_jit(
+            !flags.iter().any(|flag| flag == "--jitless"),
+            flags.iter().any(|flag| flag == "--jit-report"),
+        );
+    }
     on_engine_thread(async move || match command {
-        Command::Run { file, args } => run(&file, args).await,
-        Command::Test { args } => test(args).await,
+        Command::Run { file, args, flags } => run(&file, args, flags).await,
+        Command::Test { args, flags } => test(args, flags).await,
         Command::Compile { file, output, includes } => compile(&file, output, &includes),
         Command::Help | Command::Version => 0,
     })
@@ -187,8 +210,8 @@ fn on_engine_thread(work: impl AsyncFnOnce() -> i32 + Send + 'static) -> ExitCod
     }
 }
 
-/// Run the program `file` with `args`, and give its exit code.
-async fn run(file: &str, args: Vec<String>) -> i32 {
+/// Run the program `file` with `args` and the runtime `flags`, and give its exit code.
+async fn run(file: &str, args: Vec<String>, flags: Vec<String>) -> i32 {
     let path = match std::fs::canonicalize(file) {
         Ok(path) => path,
         Err(error) => {
@@ -200,7 +223,7 @@ async fn run(file: &str, args: Vec<String>) -> i32 {
         warn(&format!("kvik: the path {} is not valid UTF-8", path.display()));
         return 1;
     };
-    run_main(path, file, path, args, Options::default()).await
+    run_main(path, file, path, args, flags, Options::default()).await
 }
 
 /// Run the compiled `program` with `args`, and give its exit code.
@@ -211,13 +234,13 @@ async fn run_program(program: Program, args: Vec<String>) -> i32 {
         program: Some(program),
         ..Options::default()
     };
-    run_main(&entry, &entry, &shown, args, options).await
+    run_main(&entry, &entry, &shown, args, Vec::new(), options).await
 }
 
-/// Run the main module `path`, which the user knows as `file` and `process.argv` shows as `main`, with `args` in a
-/// runtime of `options`, and give the exit code.
-async fn run_main(path: &str, file: &str, main: &str, args: Vec<String>, options: Options) -> i32 {
-    let runtime = match start(Some(main), args, options).await {
+/// Run the main module `path`, which the user knows as `file` and `process.argv` shows as `main`, with `args` and the
+/// runtime `flags` in a runtime of `options`, and give the exit code.
+async fn run_main(path: &str, file: &str, main: &str, args: Vec<String>, flags: Vec<String>, options: Options) -> i32 {
+    let runtime = match start(Some(main), args, flags, options).await {
         Ok(runtime) => runtime,
         Err(error) => {
             warn(&format!("kvik: the runtime did not start: {error}"));
@@ -287,12 +310,20 @@ const UNSETTLED: i32 = 13;
 
 /// Run the test files of `args`, as `node --test` does with its patterns and flags, and give the exit code: the runner of
 /// `kvik_test` runs each file in its own `kvik run`.
-async fn test(args: Vec<String>) -> i32 {
+async fn test(args: Vec<String>, flags: Vec<String>) -> i32 {
     let options = Options {
         internal_imports: true,
         ..Options::default()
     };
-    run_main(kvik::test::RUNNER, "kvik test", kvik::test::RUNNER, args, options).await
+    run_main(
+        kvik::test::RUNNER,
+        "kvik test",
+        kvik::test::RUNNER,
+        args,
+        flags,
+        options,
+    )
+    .await
 }
 
 /// Write the executable of the program `file`, with the modules of `includes`, to `output` or its inferred name, and
@@ -385,13 +416,20 @@ fn inferred_name(file: &str) -> String {
     name
 }
 
-/// A runtime of `options` with every module of kvik, the path of the main module, and the arguments of the program.
-async fn start(main: Option<&str>, args: Vec<String>, options: Options) -> Result<Runtime, kvik::Error> {
+/// A runtime of `options` with every module of kvik, the path of the main module, the arguments of the program, and
+/// the runtime `flags`.
+async fn start(
+    main: Option<&str>,
+    args: Vec<String>,
+    flags: Vec<String>,
+    options: Options,
+) -> Result<Runtime, kvik::Error> {
     let runtime = Runtime::new(options)?;
     if let Some(main) = main {
         kvik::process::set_main(&runtime, main);
     }
     kvik::process::set_args(&runtime, args);
+    kvik::process::set_exec_args(&runtime, flags);
     kvik::install(&runtime).await?;
     kvik::tui::install(&runtime, kvik::tui::Terminal::Auto).await?;
     Ok(runtime)
@@ -412,6 +450,7 @@ mod tests {
             Ok(Command::Run {
                 file: "main.ts".to_owned(),
                 args: vec!["--help".to_owned(), "-V".to_owned(), "x".to_owned()],
+                flags: Vec::new(),
             })
         );
     }
@@ -447,6 +486,25 @@ mod tests {
         assert_eq!(
             parsed(&["compile", "main.ts", "other.ts"]),
             Err("compile takes one file, and other.ts is a second one".to_owned())
+        );
+    }
+
+    #[test]
+    fn the_flags_of_the_runtime_come_before_the_file_and_the_others_go_to_the_program() {
+        assert_eq!(
+            parsed(&["run", "--jitless", "--jit-report", "main.ts", "--jitless"]),
+            Ok(Command::Run {
+                file: "main.ts".to_owned(),
+                args: vec!["--jitless".to_owned()],
+                flags: vec!["--jitless".to_owned(), "--jit-report".to_owned()],
+            })
+        );
+        assert_eq!(
+            parsed(&["test", "a", "--jitless", "--test-only"]),
+            Ok(Command::Test {
+                args: vec!["a".to_owned(), "--test-only".to_owned()],
+                flags: vec!["--jitless".to_owned()],
+            })
         );
     }
 

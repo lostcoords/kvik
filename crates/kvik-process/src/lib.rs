@@ -53,6 +53,12 @@ pub fn set_args(runtime: &Runtime, args: Vec<String>) {
     *host(runtime).args.borrow_mut() = args.into();
 }
 
+/// Give `args`, the flags of `kvik` before the script such as `--jitless`, to the script as `process.execArgv`. The
+/// default is none. Call it before [`install`], which makes the global `process`.
+pub fn set_exec_args(runtime: &Runtime, args: Vec<String>) {
+    *host(runtime).exec_args.borrow_mut() = args.into();
+}
+
 /// Give `path`, the absolute path of the main module, to the script as the second item of `process.argv`, after the
 /// path of the executable. Call it before [`install`], which makes the global `process`.
 pub fn set_main(runtime: &Runtime, path: &str) {
@@ -136,6 +142,8 @@ pub fn exit_code(runtime: &Runtime) -> impl Fn() -> i32 + Clone + 'static {
 /// The part of the process modules that the host gives and reads.
 struct Host {
     args: RefCell<Rc<[String]>>,
+    /// The flags of `kvik` before the script, `process.execArgv`.
+    exec_args: RefCell<Rc<[String]>>,
     /// The path of the main module, the second item of `process.argv`.
     main: RefCell<Option<String>>,
     exit_code: Rc<Cell<i32>>,
@@ -177,6 +185,7 @@ impl Default for Host {
     fn default() -> Self {
         Self {
             args: RefCell::default(),
+            exec_args: RefCell::default(),
             main: RefCell::default(),
             exit_code: Rc::new(Cell::new(0)),
             exit: RefCell::new(Rc::new(|code| {

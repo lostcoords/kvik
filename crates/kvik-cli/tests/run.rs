@@ -585,11 +585,7 @@ fn a_bad_command_line_gives_the_usage_and_code_2() {
         let run = kvik("usage", &[], arguments);
 
         assert!(run.stderr.starts_with("kvik: "), "{arguments:?}: {}", run.stderr);
-        assert!(
-            run.stderr.contains("Usage: kvik run <file>"),
-            "{arguments:?}: {}",
-            run.stderr
-        );
+        assert!(run.stderr.contains("Usage: kvik run "), "{arguments:?}: {}", run.stderr);
         assert_eq!(run.code, Some(2), "{arguments:?}");
     }
 }
@@ -599,7 +595,7 @@ fn help_and_version_write_to_stdout() {
     let help = kvik("help", &[], &["--help"]);
     let version = kvik("version", &[], &["--version"]);
 
-    assert!(help.stdout.starts_with("Usage: kvik run <file>"), "{}", help.stdout);
+    assert!(help.stdout.starts_with("Usage: kvik run "), "{}", help.stdout);
     assert_eq!(version.stdout, format!("kvik {}\n", env!("CARGO_PKG_VERSION")));
     assert_eq!((help.code, version.code), (Some(0), Some(0)));
 }
@@ -635,6 +631,21 @@ fn kvik_test_ends_with_code_1_only_when_a_test_fails() {
     );
     assert_eq!(failing.code, Some(1), "{}", failing.stdout);
     assert!(failing.stdout.contains("✖ fails"), "{}", failing.stdout);
+}
+
+/// `kvik test --jitless` runs each file with the flag, which the file sees in `process.execArgv`, as a child of
+/// `node --test` gets the flags of its parent.
+#[test]
+fn kvik_test_runs_each_file_with_its_runtime_flags() {
+    let file = (
+        "a.test.mjs",
+        r#"import { test } from "node:test"; import assert from "node:assert";
+           test("flags", () => assert.deepStrictEqual(process.execArgv, ["--jitless"]));"#,
+    );
+    let jitless = kvik("node-test-jitless", &[file], &["test", "--jitless"]);
+    assert_eq!(jitless.code, Some(0), "{}", jitless.stdout);
+    let plain = kvik("node-test-plain", &[file], &["test"]);
+    assert_eq!(plain.code, Some(1), "{}", plain.stdout);
 }
 
 /// A test that throws later, outside of its function, fails, and the other tests of the file still run.

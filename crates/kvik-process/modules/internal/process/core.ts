@@ -236,7 +236,7 @@ Object.assign(process, {
   execPath: facts.execPath,
   argv0: facts.argv0,
   argv: native.processArgv(),
-  execArgv: [],
+  execArgv: native.processExecArgv(),
   env: environment(),
   cwd: () => native.processCwd(),
   chdir(directory: unknown): void {

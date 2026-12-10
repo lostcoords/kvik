@@ -228,6 +228,13 @@ fn add_facts<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
         })?,
     )?;
     object.set(
+        "processExecArgv",
+        Function::new(ctx, "processExecArgv", 0, |ctx, _args| {
+            let host = state::<Rc<Host>>(ctx)?;
+            host.exec_args.borrow().to_vec().into_js(ctx)
+        })?,
+    )?;
+    object.set(
         "processEnvironment",
         Function::new(ctx, "processEnvironment", 0, |ctx, _args| {
             let pairs: Vec<String> = std::env::vars_os()

@@ -13,17 +13,30 @@
    Code meets an operation outside the subset, or a read past the end of an array, at an exit: the interpreter goes on
    from there in the frame of the call, with one frame for each inlined function, as compiled code left them.
 
-   KVIK_JIT=0 turns the JIT off. KVIK_JIT_LOG=1 prints each decision to stderr. */
+   kvik_jit_configure turns the JIT off (kvik run --jitless) and turns on the report of report.c (--jit-report).
+   KVIK_JIT_LOG=1 prints each decision to stderr, and KVIK_JIT_MIN_OPS sets the smallest function that compiles. */
 
 #include <pthread.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 
 #include "ir.h"
+#include "report.c"
 
 _Static_assert(sizeof(JSValue) == 1 << IR_JSV_SHIFT && offsetof(JSValue, tag) == IR_JSV_TAG,
                "the code reads the elements of a plain array as ir.h says");
 _Static_assert(JS_TAG_INT == IR_TAG_INT && JS_TAG_FLOAT64 == IR_TAG_FLOAT64, "the tags of ir.h");
+
+/* The name of each opcode of the final bytecode, for the log and the report. */
+static const char *const kj_opnames[OP_COUNT] = {
+#define FMT(f)
+#define DEF(id, size, n_pop, n_push, f) [OP_##id] = #id,
+#define def(id, size, n_pop, n_push, f)
+#include "quickjs-opcode.h"
+#undef def
+#undef DEF
+#undef FMT
+};
 
 #define KJ_MAX_STACK 64
 #define KJ_MAX_ARRAYS IR_MAX_ARRAYS
@@ -129,6 +142,7 @@ typedef struct kjfunc {
     irfn fn;
     size_t code_size;
     JSContext *ctx; /* the realm of the function: its interrupt counter and handler */
+    JSFunctionBytecode *b; /* the function, for the report */
     int ret; /* what the code returns: KR_NUM, KR_BOOL, or KR_UNDEF */
     uint64_t hits, misses, bails; /* bails: the misses whose code ran and left for the interpreter */
     int nparams;
@@ -234,7 +248,7 @@ typedef struct F {
 } F;
 
 static pthread_once_t kj_once = PTHREAD_ONCE_INIT;
-static int kj_enabled;
+static int kj_enabled = 1;
 static int kj_log;
 /* A function with no loop pays the entry of compiled code at each call: below this many ops, the interpreter wins. */
 static int kj_min_ops = 24;
@@ -246,8 +260,6 @@ static atomic_size_t kj_code_bytes;
 
 static void kj_settings(void)
 {
-    const char *e = getenv("KVIK_JIT");
-    kj_enabled = !(e && e[0] == '0');
     const char *l = getenv("KVIK_JIT_LOG");
     kj_log = l && l[0] && l[0] != '0';
     const char *m = getenv("KVIK_JIT_MIN_OPS");
@@ -255,12 +267,54 @@ static void kj_settings(void)
         kj_min_ops = atoi(m);
 }
 
+/* Turn the JIT on or off, and the report on, before the first call of a function. */
+void kvik_jit_configure(int enabled, int report)
+{
+    pthread_once(&kj_once, kj_settings);
+    kj_enabled = enabled;
+    if (report && !kj_report) {
+        kj_report = 1;
+        atexit(kj_report_print);
+    }
+}
+
 /* Each loop head of the code comes here when the interrupt counter of the context runs out, as the interpreter does
    at a backward jump: the handler of the runtime may stop the code with the error of an interrupt. */
 static int kj_poll(irenv *env)
 {
     kjfunc *k = (kjfunc *)((char *)env - offsetof(kjfunc, env));
-    return __js_poll_interrupts(k->ctx) != 0;
+    kj_running = k->b;
+    int stop = __js_poll_interrupts(k->ctx) != 0;
+    kj_running = NULL;
+    return stop;
+}
+
+/* What `v` is, for a reason: "a function", "null", and so on. */
+static const char *kj_kind(JSValueConst v)
+{
+    switch (JS_VALUE_GET_TAG(v)) {
+    case JS_TAG_OBJECT: {
+        JSObject *o = JS_VALUE_GET_OBJ(v);
+        if (o->class_id == JS_CLASS_ARRAY)
+            return o->fast_array ? "a plain array" : "an array with holes or extra properties";
+        if (o->class_id >= JS_CLASS_UINT8C_ARRAY && o->class_id <= JS_CLASS_FLOAT64_ARRAY)
+            return "a BigInt or Float16 typed array";
+        return js_class_has_bytecode(o->class_id) || o->class_id == JS_CLASS_C_FUNCTION ? "a function"
+               : o->class_id == JS_CLASS_OBJECT                                         ? "an object"
+                                                                                        : "an object of a class";
+    }
+    case JS_TAG_STRING_ROPE:
+        return "a string made by concatenation";
+    case JS_TAG_NULL:
+        return "null";
+    case JS_TAG_SYMBOL:
+        return "a symbol";
+    case JS_TAG_BIG_INT:
+    case JS_TAG_SHORT_BIG_INT:
+        return "a BigInt";
+    default:
+        return "a value outside the subset";
+    }
 }
 
 /* The first reason that the translation stops. Returns -1. */
@@ -524,7 +578,7 @@ static int kj_capture(T *t, F *f, int idx)
             c.r = (uint16_t)o;
         } else {
             t->kinds = 1;
-            return kj_fail(t, "a captured variable outside the subset (tag %d)", JS_VALUE_GET_TAG(v));
+            return kj_fail(t, "a captured variable is %s", kj_kind(v));
         }
         t->caps[t->ncaps++] = c;
     }
@@ -1630,7 +1684,7 @@ static int kj_body(T *t, F *f)
             dead = 1;
             break;
         default:
-            LEAVE(kj_fail(t, "opcode %d is outside the subset", op));
+            LEAVE(kj_fail(t, "the opcode %s is outside the subset", op < OP_COUNT ? kj_opnames[op] : "?"));
         }
         pos = next;
         continue;
@@ -1749,23 +1803,21 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
     return r;
 }
 
-/* A line of the log: `kvik jit: <what> <name> (<file>:<line>): <details>`. */
+/* A decision of the JIT about `b`: a line of the log, `kvik jit: <what> <name> (<file>:<line>): <details>`, and the
+   verdict of `b` in the report. */
 __attribute__((format(printf, 4, 5))) static void kj_say(JSContext *ctx, JSFunctionBytecode *b, const char *what,
                                                          const char *fmt, ...)
 {
-    char name[64] = "", file[128];
-    if (b->func_name != JS_ATOM_NULL)
-        JS_AtomGetStr(ctx, name, sizeof name, b->func_name);
-    if (b->filename != JS_ATOM_NULL)
-        JS_AtomGetStr(ctx, file, sizeof file, b->filename);
-    else
-        strcpy(file, "?");
-    fprintf(stderr, "kvik jit: %s %s (%s:%d): ", what, name[0] ? name : "<anonymous>", file, b->line_num);
+    char where[256], details[256];
+    kj_where(ctx, b, where, sizeof where);
     va_list ap;
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    vsnprintf(details, sizeof details, fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    if (kj_log)
+        fprintf(stderr, "kvik jit: %s %s: %s\n", what, where, details);
+    if (kj_report)
+        kj_report_verdict(where, what, details);
 }
 
 /* Whether exit 0, which runs the call again from the start, can follow a store to an array or a fill on some path: the
@@ -1867,7 +1919,7 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
             args[i] = (sv){.k = V_STR, .r = (uint16_t)kj_string_slot(&t, v)};
         } else {
             t.kinds = 1;
-            kj_fail(&t, "argument %d is not a number, a boolean, an array, a string, an object, or undefined", i);
+            kj_fail(&t, "argument %d is %s", i, kj_kind(v));
             goto out;
         }
         t.k.param_kind[i] = (uint8_t)args[i].k;
@@ -1921,6 +1973,7 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     k->fn = fn;
     k->code_size = size;
     k->ctx = ctx;
+    k->b = b;
     if (k->fills)
         JS_DupAtom(ctx, k->fill);
     k->caps = ir_must(malloc(t.ncaps * sizeof(kcap) + 1));
@@ -1966,7 +2019,7 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     for (int i = 0; i < t.nregs; i++)
         if (t.livein[i] == 2)
             k->env.regs[i] = t.constv[i];
-    if (kj_log)
+    if (kj_log || kj_report)
         kj_say(ctx, b, "compiled", "%d ops, %d registers, %d captures, %zu bytes", t.nops, t.nregs, t.ncaps, size);
 out:
     if (!k)
@@ -2345,6 +2398,12 @@ static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode 
         if (!kj_enabled || b->func_kind != JS_FUNC_NORMAL || atomic_load(&kj_no_memory) ||
             atomic_load(&kj_code_bytes) >= KJ_CODE_BUDGET) {
             b->kvik_jit_state = KS_NEVER;
+            if (kj_log || kj_report)
+                kj_say(ctx, b, "not compiled", "%s",
+                       !kj_enabled                  ? "the JIT is off"
+                       : kj_never(b)                ? kj_never(b)
+                       : atomic_load(&kj_no_memory) ? "the system gives no executable memory"
+                                                    : "the compiled code of the program is at its limit");
             return 0;
         }
         b->kvik_jit_calls++;
@@ -2358,7 +2417,7 @@ static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode 
                 kj_retry(b);
             else
                 b->kvik_jit_state = KS_NEVER;
-            if (kj_log)
+            if (kj_log || kj_report)
                 kj_say(ctx, b, "not compiled", "%s", err);
             return 0;
         }
@@ -2379,7 +2438,7 @@ static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode 
     kexit *e = status == IR_BAIL ? &k->exits[k->env.exit] : NULL;
     int nlev = e ? e->nlev : 0;
     kjframe *fr = nlev ? kj_frames(k, e) : NULL;
-    if (e && kj_log && !e->taken)
+    if (e && (kj_log || kj_report) && !e->taken)
         kj_say(ctx, b, "left", "at exit %d, with %d frames", k->env.exit, nlev);
     if (e)
         e->taken = 1;
@@ -2393,7 +2452,7 @@ static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode 
            compile would take again: no retry. */
         if (++k->misses > KJ_DROP_MISSES && k->misses > k->hits) {
             int left = k->bails * 2 > k->misses;
-            if (kj_log)
+            if (kj_log || kj_report)
                 kj_say(ctx, b, "dropped", "it missed %llu times (%llu left for the interpreter), held %llu times",
                        (unsigned long long)k->misses, (unsigned long long)k->bails, (unsigned long long)k->hits);
             kvik_jit_free(ctx->rt, b);

@@ -35,10 +35,11 @@ fn run(name: &str, jit: bool, env: &[(&str, &str)]) -> Run {
     let folder = kvik_core::testing::folder(&format!("kvik-cli-jit-{name}"));
     let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
     command
-        .args(["run", &format!("{root}.mjs")])
+        .arg("run")
+        .args(if jit { None } else { Some("--jitless") })
+        .arg(format!("{root}.mjs"))
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
-        .env("KVIK_JIT", if jit { "1" } else { "0" })
         .env("KVIK_JIT_LOG", "1")
         .env_remove("KVIK_JIT_MIN_OPS");
     for (key, value) in env {
@@ -56,8 +57,8 @@ fn run(name: &str, jit: bool, env: &[(&str, &str)]) -> Run {
     }
 }
 
-/// Run the script `name` with the JIT on and off. Both outputs are the expected text, and the JIT off does not even
-/// log. Returns the run with the JIT on.
+/// Run the script `name` with the JIT on and off (`--jitless`). Both outputs are the expected text, and with the JIT off
+/// each decision of the log is that it is off. Returns the run with the JIT on.
 fn on_and_off(name: &str, env: &[(&str, &str)]) -> Run {
     let expected =
         std::fs::read_to_string(format!("{}/tests/jit/{name}.expected", env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -66,8 +67,11 @@ fn on_and_off(name: &str, env: &[(&str, &str)]) -> Run {
     assert_eq!(off.stdout, expected, "{name}, JIT off");
     assert_eq!(on.stdout, expected, "{name}, JIT on");
     assert!(
-        !off.stderr.contains("kvik jit:"),
-        "{name}: KVIK_JIT=0 compiled a function:\n{}",
+        off.stderr
+            .lines()
+            .filter(|line| line.starts_with("kvik jit:"))
+            .all(|line| line.ends_with(": the JIT is off")),
+        "{name}: --jitless compiled a function:\n{}",
         off.stderr
     );
     on
@@ -591,4 +595,55 @@ fn exits_rebuild_every_frame_and_only_an_early_one_is_a_miss() {
     }
     assert!(!logged(&on, "dropped", "sum"), "{}", on.stderr);
     assert!(logged(&on, "dropped", "early"), "{}", on.stderr);
+}
+
+/// The report of `--jit-report` names the functions that ran most in the interpreter, each with the reason that it did
+/// not compile, and leaves out a hot function that compiled. With `--jitless`, that function is in it too.
+#[test]
+fn the_report_names_the_hot_functions_of_the_interpreter_and_why() {
+    let report = |flags: &[&str]| {
+        let folder = kvik_core::testing::folder("kvik-cli-jit-report");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
+        command
+            .arg("run")
+            .args(flags)
+            .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/jit/report.mjs"))
+            .current_dir(&folder)
+            .env("XDG_CACHE_HOME", folder.join("cache"))
+            .env_remove("KVIK_JIT_LOG");
+        let output = output(command);
+        assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+        (
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    };
+    let line = |stderr: &str, name: &str| {
+        stderr
+            .lines()
+            .find(|line| line.contains(&format!("%  {name} (")))
+            .map(|line| line[line.rfind("): ").unwrap() + 3..].to_owned())
+    };
+
+    let (stdout, on) = report(&["--jit-report"]);
+    assert!(stdout.ends_with("[ '--jit-report' ]\n"), "{stdout}");
+    assert!(on.starts_with("kvik jit report: "), "{on}");
+    assert_eq!(
+        line(&on, "<top level>").as_deref(),
+        Some("not compiled: the top level of a module runs once"),
+        "{on}"
+    );
+    assert_eq!(
+        line(&on, "numbers").as_deref(),
+        Some("not compiled: a generator or an async function"),
+        "{on}"
+    );
+    assert_eq!(line(&on, "add"), None, "{on}");
+
+    let (_, off) = report(&["--jitless", "--jit-report"]);
+    assert_eq!(
+        line(&off, "add").as_deref(),
+        Some("not compiled: the JIT is off"),
+        "{off}"
+    );
 }

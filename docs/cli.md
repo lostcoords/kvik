@@ -15,15 +15,16 @@ The commands in this document describe the `kvik` binary.
 ## Commands
 
 ```text
-kvik run <file> [arguments...]
-kvik test [--filter <text>] [--fail-fast] [paths...]
+kvik run [--jitless] [--jit-report] <file> [arguments...]
+kvik test [--jitless] [flags] [patterns...]
 kvik compile [--output <path>] [--include <path>]... <file>
 kvik --version
 kvik --help
 ```
 
 - `<file>` is a `.js`, `.mjs`, `.cjs`, `.ts`, or `.mts` file. A path is relative to the current folder.
-- `kvik run` gives every argument after `<file>` to the program unchanged. A flag of `kvik` comes before `<file>`.
+- `kvik run` gives every argument after `<file>` to the program unchanged. A flag of `kvik` comes before `<file>`, and
+  `process.execArgv` holds them, as it holds the flags of `node`.
 - `kvik compile` writes one executable. `--output` (`-o`) names it; an output ending in `/` is a folder for it.
 - `--include <path>` adds a module that no static import reaches. It can repeat.
 - A compiled program gives every argument to the program. It has no `kvik` subcommands or flags.
@@ -36,6 +37,17 @@ kvik --help
 
 `console.log`, `console.info`, and `console.debug` write to stdout. `console.warn` and `console.error` write to
 stderr. A program that imports no `kvik:tui` does not touch the terminal.
+
+### The JIT
+
+Hot functions of a numeric subset run as machine code, from their second call. The subset is in the comment at the
+top of `crates/kvik-engine-sys/jit/compile.c`.
+
+- `--jitless` runs every function in the interpreter, as `node --jitless` does.
+- `--jit-report` prints a report to stderr at exit: the share of samples in compiled code, in the interpreter, and in
+  native code, then the 20 functions with the most samples in the interpreter, each with the last decision of the JIT
+  about it, such as `not compiled: a generator or an async function`. A sample is taken every 10000 calls and
+  backward jumps, so the report counts work, not time, and is the same at each run of a program.
 
 ### Exit codes
 
@@ -135,8 +147,8 @@ const again = await import("../package.json", { with: { type: "json" } });
   `pass`, `fail`, `cancelled`, `skipped`, `todo`, `duration_ms`), and the failing tests with their place and error.
   A file that reports no test, or that fails outside of its tests, is a test named by its path.
 - **Flags.** `--test-name-pattern`, `--test-skip-pattern` (each can repeat; `/source/flags` or the source of a
-  pattern), `--test-only`, `--test-concurrency <n>`, `--test-timeout <ms>`, and `--test-reporter spec`. Another flag
-  is a bad command line, with code 2.
+  pattern), `--test-only`, `--test-concurrency <n>`, `--test-timeout <ms>`, and `--test-reporter spec`. `--jitless`
+  runs each file with `kvik run --jitless`. Another flag is a bad command line, with code 2.
 - **Exit codes.** 1 when a test fails or is cancelled, else 0.
 
 A test file also runs alone, as `kvik run file.test.ts`, which prints the same report for that file and sets the exit

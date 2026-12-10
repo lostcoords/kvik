@@ -101,6 +101,8 @@ declare module "kvik:internal/process/native" {
 
   /** The arguments of `process.argv`: the path of the executable, the path of the main module, and the arguments. */
   export function processArgv(): string[];
+  /** The flags of `kvik` before the script, such as `--jitless`. */
+  export function processExecArgv(): string[];
 
   /** The variables of the environment that are valid Unicode, as pairs of a name and a value, one after the other. */
   export function processEnvironment(): string[];
