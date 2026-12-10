@@ -1,4 +1,5 @@
-// A hot function that compiles, a hot generator, which does not, and a hot loop at the top level, which runs once.
+// A hot function that compiles, a hot generator, which does not, and hot loops at the top level, which runs once: one
+// compiles by itself, and one calls the generator, which keeps it in the interpreter.
 function add(a, b) {
   let s = 0
   for (let i = 0; i < 100; i++) s += a * i + b

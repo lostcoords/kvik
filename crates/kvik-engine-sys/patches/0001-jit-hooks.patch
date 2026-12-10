@@ -1,6 +1,6 @@
 --- a/quickjs.c
 +++ b/quickjs.c
-@@ -911,6 +911,10 @@
+@@ -911,6 +911,13 @@
      int pc2line_len;
      uint8_t *pc2line_buf;
      char *source;
@@ -8,10 +8,13 @@
 +    struct kjfunc *kvik_jit;
 +    uint32_t kvik_jit_calls;
 +    uint8_t kvik_jit_state;
++    /* kvik: the compiled loops of this function, and its count of jumps back, which calls the JIT at 0 */
++    struct kjloop *kvik_jit_loops;
++    int32_t kvik_jit_backs;
  } JSFunctionBytecode;
  
  typedef struct JSBoundFunction {
-@@ -1296,6 +1300,13 @@
+@@ -1296,6 +1303,14 @@
                                 int atom_type);
  static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p);
  static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b);
@@ -19,13 +22,14 @@
 +static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode *b, JSValueConst this_obj,
 +                         JSValueConst new_target, int argc, JSValueConst *argv, int flags, JSValue *ret);
 +static int kvik_jit_resume(JSFunctionBytecode *b, JSStackFrame *sf, JSValue **sp, uint8_t **pc, JSValue *ret);
++static int kvik_jit_loop(JSFunctionBytecode *b, JSStackFrame *sf, JSValue **sp, uint8_t **pc, JSValue *ret);
 +static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b);
 +static void kvik_jit_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mark_func);
 +static void kvik_jit_sample(JSContext *ctx);
  static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
                                    JSValueConst this_obj,
                                    int argc, JSValueConst *argv, int flags);
-@@ -7556,6 +7567,7 @@
+@@ -7556,6 +7571,7 @@
              }
              if (b->realm)
                  mark_func(rt, &b->realm->header);
@@ -33,7 +37,7 @@
          }
          break;
      case JS_GC_OBJ_TYPE_VAR_REF:
-@@ -8900,6 +8912,7 @@
+@@ -8900,6 +8916,7 @@
  {
      JSRuntime *rt = ctx->rt;
      ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT;
@@ -41,16 +45,24 @@
      if (rt->interrupt_handler) {
          if (rt->interrupt_handler(ctx, rt->interrupt_opaque)) {
              JS_ThrowInterrupted(ctx);
-@@ -18108,6 +18121,8 @@
+@@ -18108,6 +18125,16 @@
  
  #define JS_CALL_FLAG_COPY_ARGV   (1 << 1)
  #define JS_CALL_FLAG_GENERATOR   (1 << 2)
 +/* kvik: the frame goes on where compiled code left it (jit/compile.c) */
 +#define JS_CALL_FLAG_KVIK_RESUME (1 << 7)
++/* kvik: a jump back from `at` to a loop head: the JIT counts it, and may run the loop as machine code from there */
++#define KVIK_JIT_LOOP(at)                                                       \
++    if (pc < (at) && unlikely(++b->kvik_jit_backs >= 0)) {                      \
++        switch (kvik_jit_loop(b, sf, &sp, &pc, &ret_val)) {                     \
++        case 1: goto done;                                                      \
++        case 2: goto exception;                                                 \
++        }                                                                       \
++    }
  
  static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
                                    JSValueConst this_obj,
-@@ -18382,6 +18397,13 @@
+@@ -18382,6 +18409,13 @@
      }
      b = p->u.func.function_bytecode;
  
@@ -64,7 +76,7 @@
      if (unlikely(argc < b->arg_count || (flags & JS_CALL_FLAG_COPY_ARGV))) {
          arg_allocated_size = b->arg_count;
      } else {
-@@ -18438,6 +18460,14 @@
+@@ -18438,6 +18472,14 @@
          print_func_name(b);
  #endif
  
@@ -79,7 +91,107 @@
   restart:
      for(;;) {
          int call_argc;
-@@ -37631,6 +37661,7 @@
+@@ -19419,24 +19461,37 @@
+             BREAK;
+ 
+         CASE(OP_goto):
+-            pc += (int32_t)get_u32(pc);
+-            if (unlikely(js_poll_interrupts(ctx)))
+-                goto exception;
++            {
++                const uint8_t *at = pc;
++                pc += (int32_t)get_u32(pc);
++                if (unlikely(js_poll_interrupts(ctx)))
++                    goto exception;
++                KVIK_JIT_LOOP(at);
++            }
+             BREAK;
+         CASE(OP_goto16):
+-            pc += (int16_t)get_u16(pc);
+-            if (unlikely(js_poll_interrupts(ctx)))
+-                goto exception;
++            {
++                const uint8_t *at = pc;
++                pc += (int16_t)get_u16(pc);
++                if (unlikely(js_poll_interrupts(ctx)))
++                    goto exception;
++                KVIK_JIT_LOOP(at);
++            }
+             BREAK;
+         CASE(OP_goto8):
+-            pc += (int8_t)pc[0];
+-            if (unlikely(js_poll_interrupts(ctx)))
+-                goto exception;
++            {
++                const uint8_t *at = pc;
++                pc += (int8_t)pc[0];
++                if (unlikely(js_poll_interrupts(ctx)))
++                    goto exception;
++                KVIK_JIT_LOOP(at);
++            }
+             BREAK;
+         CASE(OP_if_true):
+             {
+                 int res;
+                 JSValue op1;
++                const uint8_t *at = pc;
+ 
+                 op1 = sp[-1];
+                 pc += 4;
+@@ -19451,12 +19506,14 @@
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                KVIK_JIT_LOOP(at);
+             }
+             BREAK;
+         CASE(OP_if_false):
+             {
+                 int res;
+                 JSValue op1;
++                const uint8_t *at = pc;
+ 
+                 op1 = sp[-1];
+                 pc += 4;
+@@ -19471,12 +19528,14 @@
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                KVIK_JIT_LOOP(at);
+             }
+             BREAK;
+         CASE(OP_if_true8):
+             {
+                 int res;
+                 JSValue op1;
++                const uint8_t *at = pc;
+ 
+                 op1 = sp[-1];
+                 pc += 1;
+@@ -19491,12 +19550,14 @@
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                KVIK_JIT_LOOP(at);
+             }
+             BREAK;
+         CASE(OP_if_false8):
+             {
+                 int res;
+                 JSValue op1;
++                const uint8_t *at = pc;
+ 
+                 op1 = sp[-1];
+                 pc += 1;
+@@ -19511,6 +19572,7 @@
+                 }
+                 if (unlikely(js_poll_interrupts(ctx)))
+                     goto exception;
++                KVIK_JIT_LOOP(at);
+             }
+             BREAK;
+         CASE(OP_catch):
+@@ -37631,6 +37693,7 @@
  
  static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b)
  {

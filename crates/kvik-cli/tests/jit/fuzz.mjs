@@ -60,7 +60,7 @@ function generateCase(k, r) {
   const pick = (list) => list[Math.floor(r() * list.length)]
 
   /** The names that an expression may read, the locals it may write, the arrays, and the loop variables. */
-  const scope = { reads: [], writes: [], bools: [], arrays: [], plain: [], strings: [], loops: [], helper: null, calls: [] }
+  const scope = { reads: [], writes: [], bools: [], arrays: [], plain: [], strings: [], loops: [], helper: null, calls: [], hot: false }
 
   /**
    * A number constant, in parentheses when it is negative.
@@ -166,7 +166,8 @@ function generateCase(k, r) {
     const roll = r()
     if (depth > 0 && roll < 0.15 && scope.loops.length < 2) {
       const name = scope.loops.length ? 'j' : 'i'
-      const end = pick(['0', '1', '3', '5'])
+      // a hot outer loop compiles by itself in the first call, which the interpreter runs (OSR)
+      const end = pick(scope.hot && !scope.loops.length ? ['3', '70', '130'] : ['0', '1', '3', '5'])
       scope.loops.push(name)
       scope.reads.push(name)
       const body = block(depth - 1, `${pad}  `, 1 + Math.floor(r() * 3))
@@ -294,7 +295,9 @@ function generateCase(k, r) {
   /** Code that reads a plain array compiles only when it writes no array: mostly none. */
   scope.pure = plain && r() < 0.8
   scope.writes = r() < 0.3 ? ['p1'] : []
-  let body = ''
+  scope.hot = r() < 0.3
+  // a call of String keeps the function in the interpreter at each call: only its loops compile
+  let body = scope.hot && r() < 0.25 ? '    String(p0);\n' : ''
   for (let n = 0, locals = 1 + Math.floor(r() * 3); n < locals; n++) {
     body += `    let v${n} = ${expr(2)};\n`
     scope.reads.push(`v${n}`)

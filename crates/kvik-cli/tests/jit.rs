@@ -76,9 +76,19 @@ fn on_and_off(name: &str, env: &[(&str, &str)]) -> Run {
     on
 }
 
-/// The log line of `what` for the function `function`: `kvik jit: compiled f (`.
+/// Whether the log has a line of `what` for the code of the function `function`, not of one of its loops: `kvik jit:
+/// compiled f (`.
 fn logged(run: &Run, what: &str, function: &str) -> bool {
-    run.stderr.contains(&format!("kvik jit: {what} {function} ("))
+    lines(run, what, function, false) > 0
+}
+
+/// The lines of the log of `what` for the code of the function `function`, or with `of_loop` for the code of its loops.
+fn lines(run: &Run, what: &str, function: &str, of_loop: bool) -> usize {
+    let prefix = format!("kvik jit: {what} {function} (");
+    run.stderr
+        .lines()
+        .filter(|line| line.starts_with(&prefix) && line.contains("): the loop at line ") == of_loop)
+        .count()
 }
 
 /// Each function of `functions` has compiled code, and after the script changed what that code assumed, its guards failed
@@ -404,10 +414,7 @@ fn the_length_of_an_array_is_read_by_compiled_code_while_it_is_the_count_of_its_
 #[test]
 fn a_dropped_or_refused_function_compiles_again_for_later_calls() {
     let on = on_and_off("retry", &[]);
-    let lines = |what: &str, function: &str| {
-        let prefix = format!("kvik jit: {what} {function} (");
-        on.stderr.lines().filter(|line| line.starts_with(&prefix)).count()
-    };
+    let lines = |what: &str, function: &str| lines(&on, what, function, false);
     assert_eq!(
         (lines("compiled", "sum"), lines("dropped", "sum")),
         (2, 1),
@@ -573,9 +580,9 @@ fn an_exit_gives_the_interpreter_the_frames_of_the_inlined_functions() {
 /// (the interpreter goes on from there).
 fn left_at(run: &Run, function: &str, zero: bool) -> bool {
     let prefix = format!("kvik jit: left {function} (");
-    run.stderr
-        .lines()
-        .any(|line| line.starts_with(&prefix) && line.contains("at exit 0,") == zero)
+    run.stderr.lines().any(|line| {
+        line.starts_with(&prefix) && !line.contains("): the loop at line ") && line.contains("at exit 0,") == zero
+    })
 }
 
 /// Exits from the review of the side exits: outer frames that hold objects, strings, and arrays, an exit in a loop of
@@ -596,7 +603,8 @@ fn exits_rebuild_every_frame_and_only_an_early_one_is_a_miss() {
 }
 
 /// The report of `--jit-report` names the functions that ran most in the interpreter, each with the reason that it did
-/// not compile, and leaves out a hot function that compiled. With `--jitless`, that function is in it too.
+/// not compile and the decision about each of its loops, and leaves out a hot function that compiled. With `--jitless`,
+/// that function is in it too.
 #[test]
 fn the_report_names_the_hot_functions_of_the_interpreter_and_why() {
     let report = |flags: &[&str]| {
@@ -638,14 +646,18 @@ fn the_report_names_the_hot_functions_of_the_interpreter_and_why() {
         "{on}"
     );
     assert!(!compiles.contains(" at most 0.0 KB"), "{on}");
-    assert_eq!(
-        line(&on, "<top level>").as_deref(),
-        Some("not compiled: the top level of a module runs once"),
+    let top = line(&on, "<top level>").unwrap_or_default();
+    assert!(
+        top.starts_with("not compiled: the top level of a module runs once, and only its loops compile; ")
+            && top.contains("; the loop at line 16: compiled: "),
         "{on}"
     );
     assert_eq!(
         line(&on, "numbers").as_deref(),
-        Some("not compiled: a generator or an async function"),
+        Some(
+            "not compiled: a generator or an async function, whose loops alone compile; the loop at line 9: not \
+             compiled: a bail on every path: the opcode yield is outside the subset"
+        ),
         "{on}"
     );
     assert_eq!(line(&on, "add"), None, "{on}");
@@ -786,4 +798,67 @@ fn array_literals_that_stay_in_compiled_code_are_values() {
     for function in ["swapThenLeave", "made", "loop"] {
         assert!(left_with_frames(&on, function), "{function}:\n{}", on.stderr);
     }
+}
+
+/// A hot loop of code that the interpreter runs compiles by itself, and runs from its head in the frame of the
+/// interpreter (OSR): at the top level, in a function outside the subset, in a generator and an async function. Its
+/// exits go on in that frame, with the frames of the functions that it inlined. A local that a closure captures is
+/// read and written through its cell; a variable outside the subset that the loop leaves alone stays as it was. Nested
+/// loops compile inner first, then outer. A frame with another count of arguments misses until the code is dropped,
+/// then the loop compiles for it. A loop in a try block has the catch offset on its stack, and stays in the
+/// interpreter.
+#[test]
+fn a_hot_loop_compiles_by_itself_and_leaves_in_the_frame_of_the_interpreter() {
+    let on = on_and_off("loops", &[]);
+    let says = |text: &str| on.stderr.lines().any(|line| line.contains(text));
+    assert!(says("compiled <top level> ("), "{}", on.stderr);
+    assert!(says("loops.mjs:1:1): the loop at line 7: "), "{}", on.stderr);
+    for function in [
+        "main",
+        "shared",
+        "found",
+        "firstAbove",
+        "hasSquare",
+        "sumAt",
+        "temps",
+        "evens",
+        "waits",
+    ] {
+        assert_eq!(lines(&on, "compiled", function, true), 1, "{function}:\n{}", on.stderr);
+    }
+    assert_eq!(lines(&on, "compiled", "grid", true), 2, "{}", on.stderr);
+    assert!(
+        says("left sumAt (") && says("at exit 2, with 2 frames: an element read"),
+        "{}",
+        on.stderr
+    );
+    assert!(
+        says("left waits (") && says("the opcode await is outside the subset"),
+        "{}",
+        on.stderr
+    );
+    assert_eq!(lines(&on, "dropped", "kinds", true), 1, "{}", on.stderr);
+    assert_eq!(
+        (
+            lines(&on, "compiled", "extra", true),
+            lines(&on, "dropped", "extra", true)
+        ),
+        (2, 1),
+        "{}",
+        on.stderr
+    );
+    assert!(
+        says("an exit with a value that the interpreter cannot take"),
+        "{}",
+        on.stderr
+    );
+    assert!(logged(&on, "compiled", "doubling"), "{}", on.stderr);
+    assert_eq!(lines(&on, "compiled", "shifted", true), 2, "{}", on.stderr);
+    assert_eq!(lines(&on, "compiled", "swapped", true), 1, "{}", on.stderr);
+    assert!(
+        lines(&on, "compiled", "keep", true) == 1 && lines(&on, "left", "keep", true) == 1,
+        "{}",
+        on.stderr
+    );
+    assert_eq!(lines(&on, "compiled", "guarded", true), 0, "{}", on.stderr);
 }

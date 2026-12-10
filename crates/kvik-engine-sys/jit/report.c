@@ -4,14 +4,22 @@
    Each interrupt poll is a sample of the running function: in the interpreter about every 10000 calls and backward
    jumps, in compiled code about every 10000 loop iterations. A sample counts work, not time: the time inside a C function is not in
    it. The poll at the entry of a call runs in the frame of the caller, so a function called from native code, such as
-   a callback of Array.prototype.map, gives its entry samples to the native bucket. Each decision of the JIT about a
-   function (kj_say) becomes its verdict. A row is a function by its name and place in the source, so the copies of one
+   a callback of Array.prototype.map, gives its entry samples to the native bucket. Each decision of the JIT about the
+   code of a function (kj_say) becomes its verdict, and each one about a loop of it the verdict of that loop. A row is a function by its name and place in the source, so the copies of one
    function in several runtimes add up. At exit the rows with the most samples in the interpreter go to stderr. */
+
+/* The last decision about the code of a loop that starts at a line. */
+typedef struct {
+    int line;
+    char *verdict;
+} kjloopverdict;
 
 typedef struct {
     char *where;
     uint64_t compiled, interpreted;
-    char *verdict; /* the last decision, or NULL */
+    char *verdict; /* the last decision about the code of the function, or NULL */
+    kjloopverdict *loops; /* by line */
+    size_t nloops;
 } kjrow;
 
 static int kj_report;
@@ -50,13 +58,13 @@ static void kj_where(JSContext *ctx, JSFunctionBytecode *b, char *out, size_t si
     snprintf(out, size, "%s (%s:%d:%d)", shown, file, b->line_num, b->col_num);
 }
 
-/* Why `b` never compiles, whatever its calls, or NULL. */
+/* Why the code of `b` never compiles as a whole, whatever its calls, or NULL: only its loops do. */
 static const char *kj_never(JSFunctionBytecode *b)
 {
     if (b->func_name == JS_ATOM__eval_)
-        return "the top level of a module runs once";
+        return "the top level of a module runs once, and only its loops compile";
     if (b->func_kind != JS_FUNC_NORMAL)
-        return "a generator or an async function";
+        return "a generator or an async function, whose loops alone compile";
     return NULL;
 }
 
@@ -81,16 +89,34 @@ static kjrow *kj_row(const char *where)
     return &kj_rows[kj_nrows++];
 }
 
-/* Make `<what>: <details>` the verdict of the function at `where`. */
-static void kj_report_verdict(const char *where, const char *what, const char *details)
+/* Make `<what>: <details>` the verdict of the function at `where`, or of its loop at `line` (0: none). */
+static void kj_report_verdict(const char *where, int line, const char *what, const char *details)
 {
     char verdict[512];
     snprintf(verdict, sizeof verdict, "%s: %s", what, details);
     pthread_mutex_lock(&kj_report_lock);
     kjrow *row = kj_row(where);
-    if (row) {
-        free(row->verdict);
-        row->verdict = strdup(verdict);
+    char **slot = row ? &row->verdict : NULL;
+    if (row && line) {
+        size_t i = 0;
+        while (i < row->nloops && row->loops[i].line < line)
+            i++;
+        if (i == row->nloops || row->loops[i].line != line) {
+            kjloopverdict *loops = realloc(row->loops, (row->nloops + 1) * sizeof *loops);
+            if (loops) {
+                memmove(loops + i + 1, loops + i, (row->nloops - i) * sizeof *loops);
+                loops[i] = (kjloopverdict){line, NULL};
+                row->loops = loops;
+                row->nloops++;
+            }
+            slot = loops ? &loops[i].verdict : NULL;
+        } else {
+            slot = &row->loops[i].verdict;
+        }
+    }
+    if (slot) {
+        free(*slot);
+        *slot = strdup(verdict);
     }
     pthread_mutex_unlock(&kj_report_lock);
 }
@@ -172,7 +198,10 @@ static void kj_report_print(void)
             fprintf(stderr, "%.*s (%s", (int)(file - where), where, file + 3 + cut);
         else
             fputs(where, stderr);
-        fprintf(stderr, ": %s\n", row->verdict ? row->verdict : "");
+        fprintf(stderr, ": %s", row->verdict ? row->verdict : "");
+        for (size_t l = 0; l < row->nloops; l++)
+            fprintf(stderr, "; the loop at line %d: %s", row->loops[l].line, row->loops[l].verdict);
+        fputc('\n', stderr);
     }
     pthread_mutex_unlock(&kj_report_lock);
 }

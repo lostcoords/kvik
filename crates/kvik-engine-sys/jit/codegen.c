@@ -126,7 +126,8 @@ static void allocate(const irop *ops, size_t n, const int *lw, int nregs, const 
                 weight[v] += lw[k];
         }
     }
-    /* A value that lives into a loop lives through the whole loop. */
+    /* A value that lives into a loop lives through the whole loop: one from before its head, or from before op 0, which
+       a loop may start at. */
     for (int changed = 1; changed;) {
         changed = 0;
         for (size_t k = 0; k < n; k++) {
@@ -137,7 +138,7 @@ static void allocate(const irop *ops, size_t n, const int *lw, int nregs, const 
                 if (last[v] < 0)
                     continue;
                 int inside = last[v] >= ls && first[v] <= le;
-                if (inside && first[v] < ls && last[v] < le) {
+                if (inside && (first[v] < ls || livein[v]) && last[v] < le) {
                     last[v] = le;
                     changed = 1;
                 }
