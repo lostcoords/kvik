@@ -408,7 +408,9 @@ impl Program {
     }
 
     /// Write to `output` a copy of the executable `binary` with this program at its end. In a Mach-O file the program
-    /// goes inside `__LINKEDIT`, and a signed binary gives a copy with a new ad-hoc signature, made on any host.
+    /// goes inside `__LINKEDIT`, and a signed binary gives a copy with a new ad-hoc signature, made on any host. The copy
+    /// replaces `output` by a rename, so a failure keeps an old `output`, and macOS meets a new file and not a changed
+    /// one, whose old signature it may keep.
     ///
     /// # Errors
     ///
@@ -467,8 +469,17 @@ impl Program {
             None if mach_o => grow_link_edit(&mut bytes)?,
             None => {}
         }
-        std::fs::write(output, &bytes).map_err(written)?;
-        executable(output).map_err(written)
+        let partial = output.with_file_name(format!(
+            ".{}.kvik-partial",
+            output.file_name().map_or_default(|name| name.to_string_lossy())
+        ));
+        let replaced = std::fs::write(&partial, &bytes)
+            .and_then(|()| executable(&partial))
+            .and_then(|()| std::fs::rename(&partial, output));
+        if replaced.is_err() {
+            _ = std::fs::remove_file(&partial);
+        }
+        replaced.map_err(written)
     }
 
     /// The block that goes at the end of an executable of `start` bytes.

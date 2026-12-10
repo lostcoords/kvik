@@ -12,7 +12,7 @@ use kvik::{Options, Program, Runtime};
 const USAGE: &str = "\
 Usage: kvik [--jitless] [--jit-report] <file> [arguments...]
        kvik test [--jitless] [--test-name-pattern <pattern>] [--test-only] [patterns...]
-       kvik compile [--output <path>] [--include <path>]... <file>
+       kvik compile [--output <path>] [--include <path>]... [--target-binary <path>] <file>
 
 Run <file>, a .ts or .js file. Each argument after <file> goes to the program.
   --jitless     Run each function in the interpreter, as node --jitless does.
@@ -27,8 +27,9 @@ Commands:
                              --test-timeout <ms>            Fail each test that runs longer.
                              --jitless                      Run the files with --jitless. It comes first.
   compile <file>             Write one executable that runs <file>.
-                             -o, --output <path>  The executable. The default is inferred from the name of <file>.
-                             --include <path>     Add a module that no static import reaches. It can repeat.
+                             -o, --output <path>     The executable. The default is inferred from the name of <file>.
+                             --include <path>        Add a module that no static import reaches. It can repeat.
+                             --target-binary <path>  Build on this kvik binary, such as one for another platform.
 
 Options:
   -h, --help     Print this help.
@@ -53,6 +54,8 @@ enum Command {
         file: String,
         output: Option<PathBuf>,
         includes: Vec<PathBuf>,
+        /// The kvik binary that the executable copies; the default is the running one.
+        binary: Option<PathBuf>,
     },
     Help,
     Version,
@@ -78,13 +81,19 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, String> {
         }
         Some("compile") => {
             arguments.next();
-            let (mut file, mut output, mut includes) = (None, None, Vec::new());
+            let (mut file, mut output, mut includes, mut binary) = (None, None, Vec::new(), None);
             while let Some(argument) = arguments.next() {
                 match argument.as_str() {
                     "-o" | "--output" => output = Some(PathBuf::from(arguments.next().ok_or("--output needs a path")?)),
                     flag if flag.starts_with("--output=") => output = Some(PathBuf::from(&flag["--output=".len()..])),
                     "--include" => includes.push(PathBuf::from(arguments.next().ok_or("--include needs a path")?)),
                     flag if flag.starts_with("--include=") => includes.push(PathBuf::from(&flag["--include=".len()..])),
+                    "--target-binary" => {
+                        binary = Some(PathBuf::from(arguments.next().ok_or("--target-binary needs a path")?));
+                    }
+                    flag if flag.starts_with("--target-binary=") => {
+                        binary = Some(PathBuf::from(&flag["--target-binary=".len()..]));
+                    }
                     flag if flag.starts_with('-') => return Err(format!("compile has no option {flag}")),
                     path if file.is_none() => file = Some(path.to_owned()),
                     extra => return Err(format!("compile takes one file, and {extra} is a second one")),
@@ -94,6 +103,7 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, String> {
                 file: file.ok_or("compile needs a file")?,
                 output,
                 includes,
+                binary,
             })
         }
         _ => {
@@ -184,7 +194,12 @@ fn main() -> ExitCode {
     on_engine_thread(async move || match command {
         Command::Run { file, args, flags } => run(&file, args, flags).await,
         Command::Test { args, flags } => test(args, flags).await,
-        Command::Compile { file, output, includes } => compile(&file, output, &includes),
+        Command::Compile {
+            file,
+            output,
+            includes,
+            binary,
+        } => compile(&file, output, &includes, binary),
         Command::Help | Command::Version => 0,
     })
 }
@@ -332,9 +347,9 @@ async fn test(args: Vec<String>, flags: Vec<String>) -> i32 {
     .await
 }
 
-/// Write the executable of the program `file`, with the modules of `includes`, to `output` or its inferred name, and
-/// give the exit code.
-fn compile(file: &str, output: Option<PathBuf>, includes: &[PathBuf]) -> i32 {
+/// Write the executable of the program `file`, with the modules of `includes`, to `output` or its inferred name, on a
+/// copy of `binary` or of the running kvik, and give the exit code.
+fn compile(file: &str, output: Option<PathBuf>, includes: &[PathBuf], binary: Option<PathBuf>) -> i32 {
     let output = match output {
         Some(output) if output.as_os_str().to_string_lossy().ends_with('/') => output.join(inferred_name(file)),
         Some(output) => output,
@@ -344,7 +359,8 @@ fn compile(file: &str, output: Option<PathBuf>, includes: &[PathBuf]) -> i32 {
         warn(&format!("kvik: {error}"));
         return 1;
     }
-    let written = std::env::current_exe()
+    let written = binary
+        .map_or_else(std::env::current_exe, Ok)
         .map_err(|error| format!("cannot find the kvik binary: {error}"))
         .and_then(|binary| {
             let program = Program::compile(Path::new(file), includes).map_err(|error| error.to_string())?;
@@ -358,15 +374,14 @@ fn compile(file: &str, output: Option<PathBuf>, includes: &[PathBuf]) -> i32 {
             0
         }
         Err(error) => {
-            _ = std::fs::remove_file(&output);
             warn(&format!("kvik: {error}"));
             1
         }
     }
 }
 
-/// Make room for the executable `output`: a folder and a file that is no compiled program stay, an old compiled program
-/// goes, so the new one is a new file, and a missing parent folder comes.
+/// Make room for the executable `output`: a folder and a file that is no compiled program stop the compile, an old
+/// compiled program stays until the new one replaces it, and a missing parent folder comes.
 fn prepare_output(output: &Path) -> Result<(), String> {
     if output.is_dir() {
         return Err(format!(
@@ -382,7 +397,7 @@ fn prepare_output(output: &Path) -> Result<(), String> {
                 output.display()
             ));
         }
-        return std::fs::remove_file(output).map_err(|error| format!("cannot remove {}: {error}", output.display()));
+        return Ok(());
     }
     match output.parent().filter(|parent| !parent.as_os_str().is_empty()) {
         Some(parent) if parent.is_file() => Err(format!(
@@ -482,11 +497,31 @@ mod tests {
     #[test]
     fn compile_takes_its_options_in_any_order() {
         assert_eq!(
-            parsed(&["compile", "--include", "a.ts", "main.ts", "-o", "out", "--include=b.ts"]),
+            parsed(&[
+                "compile",
+                "--include",
+                "a.ts",
+                "main.ts",
+                "-o",
+                "out",
+                "--include=b.ts",
+                "--target-binary",
+                "k"
+            ]),
             Ok(Command::Compile {
                 file: "main.ts".to_owned(),
                 output: Some("out".into()),
                 includes: vec!["a.ts".into(), "b.ts".into()],
+                binary: Some("k".into()),
+            })
+        );
+        assert_eq!(
+            parsed(&["compile", "--target-binary=k", "main.ts"]),
+            Ok(Command::Compile {
+                file: "main.ts".to_owned(),
+                output: None,
+                includes: Vec::new(),
+                binary: Some("k".into()),
             })
         );
         assert_eq!(

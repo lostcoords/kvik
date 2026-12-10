@@ -191,6 +191,32 @@ fn a_compile_keeps_a_file_that_is_no_compiled_program() {
 }
 
 #[test]
+fn a_compile_builds_on_the_target_binary_and_a_refused_one_keeps_the_old_output() {
+    let folder = project("target-binary", &[("main.ts", "console.log('on the target');")]);
+    std::fs::copy(kvik(), folder.join("other-kvik")).unwrap();
+    std::fs::write(folder.join("notes.txt"), "no kvik here").unwrap();
+
+    let built = run(
+        kvik(),
+        &folder,
+        &["compile", "--target-binary", "other-kvik", "-o", "app", "main.ts"],
+    );
+    let refused = run(
+        kvik(),
+        &folder,
+        &["compile", "--target-binary=notes.txt", "-o", "app", "main.ts"],
+    );
+
+    assert_eq!(built.code, Some(0), "{}", built.stderr);
+    assert_eq!(
+        (refused.code, refused.stderr.as_str()),
+        (Some(1), "kvik: notes.txt is no kvik binary: it has no engine stamp\n")
+    );
+    assert_eq!(run(&folder.join("app"), &folder, &[]).stdout, "on the target\n");
+    assert!(!folder.join(".app.kvik-partial").exists());
+}
+
+#[test]
 fn a_program_of_another_build_stops_with_an_error() {
     let folder = project("stamp", &[("main.ts", "console.log(1);")]);
     assert_eq!(run(kvik(), &folder, &["compile", "-o", "app", "main.ts"]).code, Some(0));

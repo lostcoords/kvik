@@ -68,6 +68,13 @@ jobs:
           name: jit-fuzz-${{ matrix.target }}
           path: target/jit-fuzz
           if-no-files-found: ignore
+      - if: startsWith(matrix.target, 'aarch64')
+        uses: actions/upload-artifact@v7
+        with:
+          name: binary-${{ matrix.target }}
+          path: target/release/kvik
+          if-no-files-found: error
+          retention-days: 1
       - if: github.event_name == 'push'
         run: tar -czf kvik-${{ matrix.target }}.tar.gz -C target/release kvik
       - if: github.event_name == 'push'
@@ -78,3 +85,65 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  # kvik compile --target-binary: each host writes a program for the other platform, with the release binaries of the
+  # package job, and the target runs it. The macOS program made on Linux must also pass codesign --verify --strict.
+  cross-compile:
+    needs: package
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: aarch64-unknown-linux-gnu
+            host-runner: ubuntu-24.04-arm
+            target: aarch64-apple-darwin
+            target-runner: macos-15
+          - host: aarch64-apple-darwin
+            host-runner: macos-15
+            target: aarch64-unknown-linux-gnu
+            target-runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.host-runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: binary-${{ matrix.host }}
+          path: host
+      - uses: actions/download-artifact@v8
+        with:
+          name: binary-${{ matrix.target }}
+          path: target
+      - run: |
+          chmod +x host/kvik target/kvik
+          printf 'import os from "node:os";\nconsole.log(process.platform, os.arch(), process.argv.slice(2).join(","));\n' > main.ts
+          host/kvik compile --target-binary target/kvik -o app main.ts
+      - uses: actions/upload-artifact@v7
+        with:
+          name: cross-${{ matrix.target }}
+          path: app
+          if-no-files-found: error
+          retention-days: 1
+
+  cross-run:
+    needs: cross-compile
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            runner: macos-15
+            platform: darwin
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            platform: linux
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: cross-${{ matrix.target }}
+      - if: runner.os == 'macOS'
+        run: codesign --verify --strict -v app
+      - run: |
+          chmod +x app
+          test "$(./app a b)" = "${{ matrix.platform }} arm64 a,b"
