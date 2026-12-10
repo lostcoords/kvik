@@ -43,12 +43,12 @@ for (let k = 0; k < 3; k++) console.log(missing(10))
 function spread(o, n) { let s = 0; for (let i = 0; i < n; i++) { const { x, y } = o; s += x * y } return s }
 for (let k = 0; k < 3; k++) console.log(spread({ x: 2, y: 5 }, 4))
 
-// A literal that a later exit still holds: the call starts again in the interpreter, before any write.
+// A literal that a later exit holds: the interpreter takes an object made from its values.
 function held(n) {
   let s = 0
   for (let i = 0; i < n; i++) {
     const p = { a: i }
-    if (i === 7) s += [p].length
+    if (i === 7) s += Array.of(p).length
     s += p.a
   }
   return s

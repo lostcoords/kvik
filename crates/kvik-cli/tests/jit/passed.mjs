@@ -43,14 +43,14 @@ function picks(o, n) { let s = 0; for (let i = 0; i < n; i++) s += o.pick(i); re
 for (let k = 0; k < 3; k++) console.log(picks(box, 20), picks(box, 40))
 
 // It leaves for the interpreter on a rare path, before it reads `this`: the interpreter gets the receiver.
-const rare = { limit: 9, pick(x) { if (x > 30) { const t = [x].length; return this.limit + t } return x + this.limit } }
+const rare = { limit: 9, pick(x) { if (x > 30) { const t = Array.of(x).length; return this.limit + t } return x + this.limit } }
 function picksRare(o, n) { let s = 0; for (let i = 0; i < n; i++) s += o.pick(i); return s }
 for (let k = 0; k < 3; k++) console.log(picksRare(rare, 20), picksRare(rare, 40))
 
 // The same, called in tail position, under one more inlined function: three frames go on in the interpreter.
 function pickTail(o, x) { return o.pick(x) }
 function picksTail(o, n) { let s = 0; for (let i = 0; i < n; i++) s += pickTail(o, i); return s }
-const tail = { limit: 4, pick(x) { if (x > 30) { const t = [x].length; return this.limit + t } return x + this.limit } }
+const tail = { limit: 4, pick(x) { if (x > 30) { const t = Array.of(x).length; return this.limit + t } return x + this.limit } }
 for (let k = 0; k < 3; k++) console.log(picksTail(tail, 20), picksTail(tail, 40))
 
 // The method changes to one that reads `this`: the guard sees another function.
@@ -67,7 +67,7 @@ function block(a, n) {
       const t = i * 2
       s += t
     }
-    if (i === 30) s += [i].length
+    if (i === 30) s += Array.of(i).length
   }
   return s
 }

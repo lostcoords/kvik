@@ -712,4 +712,39 @@ fn object_literals_that_stay_in_compiled_code_are_values() {
     for function in ["made", "store"] {
         assert!(!logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }
+    assert!(left_with_frames(&on, "held"), "{}", on.stderr);
+}
+
+/// The exit of `function` gave the interpreter its frames: it did not run the call again from the start.
+fn left_with_frames(run: &Run, function: &str) -> bool {
+    run.stderr
+        .lines()
+        .any(|line| line.starts_with(&format!("kvik jit: left {function} (")) && !line.contains("with 0 frames"))
+}
+
+/// Array literals that stay in compiled code are values: swaps of numbers and of captured arrays, destructuring with
+/// defaults and holes, constant indexes. An exit makes the literal it holds; a for-of loop, and destructuring that
+/// would run JS (a `return` to close the iterator, another iterator or next), stay in the interpreter.
+#[test]
+fn array_literals_that_stay_in_compiled_code_are_values() {
+    let on = on_and_off("arrays", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in [
+        "fib",
+        "flip",
+        "swap",
+        "rotate",
+        "swapThenLeave",
+        "parts",
+        "made",
+        "loop",
+        "two",
+    ] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    for function in ["fib", "flip", "swap", "rotate", "parts", "two"] {
+        assert!(!logged(&on, "left", function), "{function}:\n{}", on.stderr);
+    }
+    for function in ["swapThenLeave", "made", "loop"] {
+        assert!(left_with_frames(&on, function), "{function}:\n{}", on.stderr);
+    }
 }

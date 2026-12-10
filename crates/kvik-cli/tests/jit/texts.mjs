@@ -73,7 +73,7 @@ function deep(o, n) { for (let i = 0; i < n; i++) d2(o); return o.length }
 for (let k = 0; k < 3; k++) { out.length = 0; console.log(deep(out, 20), sum(out)) }
 
 // A callee that leaves on each of its paths: the rest of the caller's path after the call is dead.
-function never(x) { if (x > 40) return [x].length; return [x, x].length }
+function never(x) { if (x > 40) return Array.of(x).length; return Array.of(x, x).length }
 function rare(n) { let s = 0; for (let i = 0; i < n; i++) { const v = i === 30 ? never(i) : i > 3; s += v ? i : 1 } return s }
 for (let k = 0; k < 3; k++) console.log(rare(50))
 

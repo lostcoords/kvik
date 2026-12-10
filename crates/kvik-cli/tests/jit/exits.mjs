@@ -17,13 +17,13 @@ const counter = { n: 0 }
 for (let k = 0; k < 3; k++) console.log(run(counter, f64, 3), run(counter, f64, 5), counter.n, hits)
 
 // A let before its declaration stays in its dead zone after the exit.
-function tdz(a, i) { if (i > 5) { const y = [i].length; return late + y } let late = 1; return (a[i] ?? 0) + late }
+function tdz(a, i) { if (i > 5) { const y = Array.of(i).length; return late + y } let late = 1; return (a[i] ?? 0) + late }
 for (let k = 0; k < 3; k++) {
   try { console.log(tdz(f64, 1), tdz(f64, 9)) } catch (e) { console.log(e.name) }
 }
 
 // A var that the loop wrote holds its last value at the exit, which compiled code never read.
-function carry(a, n) { let s = 0; var last; for (let i = 0; i < n; i++) { if (i === 2) { s += [i].length; return last + s } last = a[i] ?? 0; s += last } return s }
+function carry(a, n) { let s = 0; var last; for (let i = 0; i < n; i++) { if (i === 2) { s += Array.of(i).length; return last + s } last = a[i] ?? 0; s += last } return s }
 for (let k = 0; k < 3; k++) console.log(carry(f64, 1), carry(f64, 2), carry(f64, 3))
 
 // An error after the exit names the inlined callers too.
@@ -46,7 +46,7 @@ function tail(a, i) { const j = i + 1; return last2(a, j) }
 for (let k = 0; k < 3; k++) console.log(tail(f64, 0), tail(f64, 2))
 
 // After an exit, the interpreter calls the function again, whose code leaves again.
-function again(a, i, d) { const s = a[i] ?? 0; if (d > 0 && i > 5) { const y = [d].length; return y + again(a, i - 1, d - 1) } return s }
+function again(a, i, d) { const s = a[i] ?? 0; if (d > 0 && i > 5) { const y = Array.of(d).length; return y + again(a, i - 1, d - 1) } return s }
 for (let k = 0; k < 3; k++) console.log(again(f64, 1, 3), again(f64, 9, 3))
 
 // A parameter that the code wrote goes to the interpreter with its new value.

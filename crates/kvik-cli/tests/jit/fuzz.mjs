@@ -193,7 +193,15 @@ function generateCase(k, r) {
       // an object literal, destructured: values in registers
       return `${pad}{\n${pad}  const { s, d } = pair(${expr(2)}, ${expr(2)});\n${pad}  ${pick(scope.writes)} += s * d;\n${pad}}\n`
     }
-    if (roll < 0.55) return `${pad}${pick(scope.writes)}${pick(['++', '++', '--'])};\n`
+    if (roll < 0.555 && scope.writes.length) {
+      // an array literal, destructured with a hole and a default past its end; or a swap, which may write fields and
+      // captured variables
+      const [w0, w1] = [pick(scope.writes), pick(scope.writes)]
+      if (r() < 0.5 && w0 !== w1) return `${pad}[${w0}, ${w1}] = [${w1}, ${w0}${r() < 0.5 ? '' : ` + ${expr(1)}`}];\n`
+      return `${pad}{\n${pad}  const [s, , d = ${expr(1)}] = ${r() < 0.5 ? `two(${expr(2)}, ${expr(2)})` : `[${expr(2)}, 1]`};\n${pad}  ${w0} += s * d;\n${pad}}\n`
+    }
+    if (roll < 0.565 && scope.arrays.includes('t0') && !scope.pure) return `${pad}[t0, t1] = [t1, t0];\n`
+    if (roll < 0.575) return `${pad}${pick(scope.writes)}${pick(['++', '++', '--'])};\n`
     if (roll < 0.6 && scope.bools.length) return `${pad}${pick(scope.bools)} = ${r() < 0.4 ? pick(['true', 'false']) : cond(2)};\n`
     return `${pad}${pick(scope.writes)} ${pick(ASSIGN)} ${expr(3)};\n`
   }
@@ -236,10 +244,12 @@ function generateCase(k, r) {
   const strings = r() < 0.3
   if (strings) source += `  let cs = ${pick(['"abc"', '"h€llo"', '""', '"é".repeat(9)'])};\n`
   source += `  let t0 = new ${captured}(8);\n  for (let n = 0; n < 8; n++) t0[n] = n * 0.75 - 2;\n`
+  source += `  let t1 = new ${captured}(8).fill(5);\n`
   // small functions that call each other past the depth of large functions, and two that a function argument holds
   source += '  const d4 = (v) => v + 1;\n'
   for (let n = 3; n >= 0; n--) source += `  const d${n} = (v) => d${n + 1}(v) * ${n % 2 ? 2 : -1};\n`
   source += `  const sq = (v) => v * v;\n  const shift = (v) => v + c0;\n  const pair = (u, v) => ({ s: u + v, d: u - v });\n`
+  source += '  const two = (u, v) => [u + v, u - v];\n'
 
   if (r() < 0.5) {
     scope.reads = object ? ['x', 'y', 'c0', 'c1', 'o0.x', 'o0.p.q'] : ['x', 'y', 'c0', 'c1']

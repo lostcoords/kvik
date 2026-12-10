@@ -26,6 +26,7 @@ enum {
     IR_LEN,   /* d = the length of the array of slot c */
     IR_LEAVE, /* exit t: an operation outside the subset, on a path that may not run */
     IR_CHAR,  /* d = element trunc(a) of the string of slot c (a NaN index is 0), or regs[b] past its ends */
+    IR_ASET,  /* array slot c holds the array of slot a: a write of an array to a variable */
 };
 
 
@@ -42,6 +43,7 @@ typedef struct {
 typedef struct {
     float *ptr;
     size_t len;
+    void *obj; /* the JSObject of a typed or plain array, which IR_ASET moves with it */
 } irarr;
 
 #define IR_MAX_ARRAYS 64

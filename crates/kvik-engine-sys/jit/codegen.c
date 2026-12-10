@@ -19,6 +19,7 @@ typedef struct {
     sljit_sw w;
 } opnd;
 
+_Static_assert(sizeof(irarr) % sizeof(sljit_sw) == 0, "IR_ASET moves an irarr in words");
 _Static_assert(SLJIT_NUMBER_OF_FLOAT_REGISTERS <= IR_SAVE_SLOTS, "the save area holds every scratch float register");
 
 #define ARRAY(slot) ((sljit_sw)offsetof(irenv, arrays) + (sljit_sw)(slot) * (sljit_sw)sizeof(irarr))
@@ -536,6 +537,12 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             sljit_set_label(done, sljit_emit_label(c));
             break;
         }
+        case IR_ASET:
+            for (sljit_sw w = 0; w < (sljit_sw)sizeof(irarr); w += (sljit_sw)sizeof(sljit_sw)) {
+                sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S0), ARRAY(o->a) + w);
+                sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_S0), ARRAY(o->c) + w, SLJIT_R0, 0);
+            }
+            break;
         case IR_LEN:
             array_len(&x, o->c);
             sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, O(d), SLJIT_R2, 0);

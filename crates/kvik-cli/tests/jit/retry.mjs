@@ -13,7 +13,7 @@ console.log(total)
 // Code whose runs keep starting again in the interpreter is dropped once and not compiled again: a new compile would
 // start again on the same path. v is an array on one path and a number on the other, which no exit can give while
 // a later read needs it.
-function boxed(a, n) { let s = 0; for (let i = 0; i < n; i++) s += i; let v = s; if (n > 5) v = a; if (n > 5) return [s].length + (v === a); return s }
+function boxed(a, n) { let s = 0; for (let i = 0; i < n; i++) s += i; let v = s; if (n > 5) v = a; if (n > 5) return Array.of(s).length + (v === a); return s }
 const box = new Float64Array(1)
 let left = boxed(box, 3) + boxed(box, 3)
 for (let k = 0; k < 1500; k++) left += boxed(box, 9)

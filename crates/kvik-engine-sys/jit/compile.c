@@ -7,8 +7,8 @@
 
    The subset: numbers and booleans, default parameters, typed arrays (each class but the BigInt and Float16 ones) and
    plain arrays of numbers, read, written, filled, and measured, flat strings read with charCodeAt, plain objects of a
-   fixed shape, Math functions, loops, calls to other functions of the subset (inlined), and captured variables. No
-   closures, exceptions, or `this`.
+   fixed shape, object and array literals that stay in the code (values, read by destructuring), Math functions, loops,
+   calls to other functions of the subset (inlined), and captured variables. No closures, exceptions, or `this`.
 
    Code meets an operation outside the subset, or a read past the end of an array, at an exit: the interpreter goes on
    from there in the frame of the call, with one frame for each inlined function, as compiled code left them.
@@ -86,26 +86,34 @@ static const uint32_t kj_waits[] = {2, 64, 1024};
 _Static_assert(KJ_MAX_ARRAYS <= 64, "fills is a mask of 64 array slots");
 _Static_assert(KJ_MAX_PARAMS <= KJ_MAX_ARRAYS, "each parameter can be an array");
 
-typedef enum { V_NUM, V_ARR, V_MATH, V_MATHFN, V_FILL, V_FUNC, V_CMP, V_UNDEF, V_NULL, V_NONE, V_OBJ, V_STR, V_CHARAT, V_LIT } vkind;
+typedef enum {
+    V_NUM, V_ARR, V_MATH, V_MATHFN, V_FILL, V_FUNC, V_CMP, V_UNDEF, V_NULL, V_NONE, V_OBJ, V_STR, V_CHARAT, V_LIT, V_ITER
+} vkind;
 
 /* A value on the stack of the translation. */
 typedef struct {
     vkind k;
-    uint16_t r;     /* V_NUM: register; V_ARR, V_FILL, V_STR, V_CHARAT: array slot; V_FUNC: the capture; V_OBJ: object */
+    uint16_t r;     /* V_NUM: register; V_ARR, V_FILL, V_STR, V_CHARAT: array slot; V_FUNC: the capture; V_OBJ: object;
+                       V_LIT, V_ITER: literal */
     uint8_t isbool; /* V_NUM */
     uint8_t known;  /* V_NUM: a boolean that the translation knows, `kval` */
     uint8_t kval;
     uint8_t cond;   /* V_CMP: ca <cond> cb */
     uint8_t neg;    /* V_CMP: !(ca <cond> cb), which is not the inverse condition when an operand is NaN */
     uint8_t none;   /* V_NONE: NONE_UNDEF, NONE_UNINIT, or NONE_UNKNOWN */
-    uint16_t ca, cb;
+    uint16_t ca, cb; /* V_CMP; V_ITER: ca is the index of the next element, or KJ_DONE */
     JSObject *obj;  /* V_MATH, V_MATHFN, V_FUNC, V_CHARAT */
 } sv;
 
-/* An object literal that the code makes and reads but never lets go (scalar replacement): its fields, in the order
-   that define_field gave them. A number field has a register of its own, so the literal never changes. */
+/* The index of an array iterator that ran past the end. */
+#define KJ_DONE 0xffff
+
+/* An object or array literal that the code makes and reads but never lets go (scalar replacement): its fields, in the
+   order that define_field gave them, or its elements. A number has a register of its own, so the literal never
+   changes. */
 typedef struct {
     int n;
+    int arr; /* an array literal: no atoms */
     JSAtom atoms[KJ_MAX_LIT_FIELDS];
     sv vals[KJ_MAX_LIT_FIELDS];
 } klit;
@@ -184,8 +192,9 @@ typedef struct kjfunc {
     uint16_t param_r[KJ_MAX_PARAMS]; /* register or array slot */
     uint32_t defaults;               /* the number parameters that take param_default[i] for undefined */
     double param_default[KJ_MAX_PARAMS];
-    JSObject *arrobj[KJ_MAX_ARRAYS]; /* the arrays of this entry */
     uint16_t arr_cls[KJ_MAX_ARRAYS];
+    uint64_t temps; /* the slots that hold an array for a value while the code writes another to its variable */
+    int iterates;   /* the code destructures an array: kj_iter_ok holds */
     uint64_t pinned;                 /* the string slots that must hold the text they held at compile time */
     JSString *pins[KJ_MAX_ARRAYS];   /* those strings, held by the code */
     uint64_t fills;   /* the slots whose fill the code calls */
@@ -208,6 +217,7 @@ typedef struct kjfunc {
     int cap_writes;  /* the code writes a captured variable */
     kexit *exits;
     int nexits;
+    klit *lits; /* the literals that an exit makes */
     /* What this entry took, which an exit gives the interpreter: the objects, the variables of the captures, and the
        strings of the array slots. */
     JSObject *objs[KJ_MAX_OBJS];
@@ -228,6 +238,7 @@ typedef struct {
     int nconsts, capconsts;
     kjfunc k; /* the parameters, arrays, and fill of the code */
     uint8_t arr_type[KJ_MAX_ARRAYS];
+    JSObject *arrobj[KJ_MAX_ARRAYS]; /* the array of each slot in this call */
     int narr;
     kcap caps[KJ_MAX_CAPS];
     JSValue *cells[KJ_MAX_CAPS]; /* the variable of each capture in this call */
@@ -472,7 +483,7 @@ static int kj_slot(T *t, JSObject *p)
 {
     if (t->narr == KJ_MAX_ARRAYS)
         return -1;
-    t->k.arrobj[t->narr] = p;
+    t->arrobj[t->narr] = p;
     t->arr_type[t->narr] = (uint8_t)kj_array_type(p);
     t->k.arr_cls[t->narr] = p->class_id;
     return t->narr++;
@@ -486,7 +497,7 @@ static int kj_string_slot(T *t, JSValueConst v)
         return -1;
     int wide = JS_VALUE_GET_STRING(v)->is_wide_char;
     t->strings[t->narr] = JS_VALUE_GET_STRING(v);
-    t->k.arrobj[t->narr] = NULL;
+    t->arrobj[t->narr] = NULL;
     t->arr_type[t->narr] = wide ? IRA_U16 : IRA_U8;
     t->k.arr_cls[t->narr] = wide ? KJ_CLS_STR16 : KJ_CLS_STR8;
     return t->narr++;
@@ -761,6 +772,33 @@ static int kj_length_ok(JSObject *a)
     return g && g->class_id == JS_CLASS_C_FUNCTION && g->u.cfunc.c_function.getter == js_typed_array_get_length;
 }
 
+/* The own data property obj[atom] holding an object: it, or NULL. Runs no JS. */
+static JSObject *kj_own_object(JSObject *obj, JSAtom atom)
+{
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, obj, atom);
+    return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_OBJECT
+               ? JS_VALUE_GET_OBJ(pr->u.value)
+               : NULL;
+}
+
+/* Destructuring an array of the realm runs no JS: Array.prototype[Symbol.iterator] and %ArrayIteratorPrototype%.next
+   are the built-in ones, and no object on the prototype chain of an array iterator has the `return` that closing it
+   would call (the checks of JavaScriptCore's array iterator watchpoint and SpiderMonkey's fuses). Runs no JS. */
+static int kj_iter_ok(JSContext *ctx)
+{
+    JSObject *values = kj_own_object(JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY]), JS_ATOM_Symbol_iterator);
+    JSObject *iter = JS_VALUE_GET_OBJ(ctx->class_proto[JS_CLASS_ARRAY_ITERATOR]);
+    JSObject *next = kj_own_object(iter, JS_ATOM_next);
+    if (!values || values != JS_VALUE_GET_OBJ(ctx->array_proto_values) || !next ||
+        next->class_id != JS_CLASS_C_FUNCTION || next->u.cfunc.c_function.iterator_next != js_array_iterator_next)
+        return 0;
+    for (JSObject *o = iter; o; o = o->shape->proto)
+        if (o->is_exotic || find_own_property1(o, JS_ATOM_return))
+            return 0;
+    return 1;
+}
+
 /* d = a <cond> b, as 0 or 1. */
 static void kj_bool(T *t, sv c, uint16_t d)
 {
@@ -834,6 +872,112 @@ static sv kj_assign(T *t, sv *st, int n, uint16_t r, sv v)
         kj_emit(t, kj_op(IR_MOV, r, v.r, 0));
     v.r = r;
     return v;
+}
+
+/* A value that a literal can hold: one that the interpreter can take, or another literal. */
+static int kj_held(sv v)
+{
+    return v.k != V_NONE && v.k != V_FILL && v.k != V_MATH && v.k != V_MATHFN && v.k != V_CHARAT && v.k != V_ITER &&
+           v.k != V_CMP;
+}
+
+/* v as a literal holds it: a number in a register of its own, so a later write to the variable that gave it leaves the
+   literal alone. */
+static sv kj_own_reg(T *t, sv v)
+{
+    if (v.k == V_NUM) {
+        uint16_t r = kj_reg(t);
+        kj_emit(t, kj_op(IR_MOV, r, v.r, 0));
+        v.r = r;
+        v.known = 0;
+    }
+    return v;
+}
+
+/* Whether literal l holds a value that names array slot s, also through a literal that it holds. */
+static int kj_lit_names(T *t, int l, int s)
+{
+    for (int i = 0; i < t->lits[l].n; i++) {
+        sv v = t->lits[l].vals[i];
+        if (((v.k == V_ARR || v.k == V_FILL) && v.r == s) || (v.k == V_LIT && kj_lit_names(t, v.r, s)))
+            return 1;
+    }
+    return 0;
+}
+
+/* The renames of kj_unalias_slot: the slot that takes the array of s, and the copy of each literal. */
+typedef struct {
+    int s, tmp;
+    int lit[KJ_MAX_LITS]; /* the copy of literal i, or -1 */
+} krename;
+
+/* v names slot tmp instead of s, or a copy of the literal that names s: a literal never changes, as the paths that the
+   translation has not reached yet may hold it too. */
+static int kj_rename(T *t, krename *m, sv *v)
+{
+    if ((v->k == V_ARR || v->k == V_FILL) && v->r == m->s) {
+        if (m->tmp < 0) {
+            if (t->narr == KJ_MAX_ARRAYS)
+                return kj_fail(t, "too many arrays");
+            m->tmp = t->narr++;
+            t->arrobj[m->tmp] = t->arrobj[m->s];
+            t->arr_type[m->tmp] = t->arr_type[m->s];
+            t->k.arr_cls[m->tmp] = t->k.arr_cls[m->s];
+            t->k.temps |= (uint64_t)1 << m->tmp;
+            irop o = kj_op(IR_ASET, 0, (uint16_t)m->s, 0);
+            o.c = (uint16_t)m->tmp;
+            kj_emit(t, o);
+        }
+        v->r = (uint16_t)m->tmp;
+    } else if ((v->k == V_LIT || v->k == V_ITER) && kj_lit_names(t, v->r, m->s)) {
+        int l = v->r;
+        if (m->lit[l] < 0) {
+            if (t->nlits == KJ_MAX_LITS)
+                return kj_fail(t, "too many literals");
+            int c = m->lit[l] = t->nlits++;
+            t->lits[c] = t->lits[l];
+            for (int i = 0; i < t->lits[c].n; i++)
+                if (kj_rename(t, m, &t->lits[c].vals[i]))
+                    return -1;
+        }
+        v->r = (uint16_t)m->lit[l];
+    }
+    return 0;
+}
+
+/* Whether op pos of f is in a loop of f. */
+static int kj_in_loop(F *f, int pos)
+{
+    for (int head = 0; head <= pos; head++)
+        if (f->head[head] && f->loop_end[head] >= pos)
+            return 1;
+    return 0;
+}
+
+/* Before a write of another array to array slot s at op pos of f: each value of this path that names s (on the stacks
+   and in the variables of the frames, also in a literal) names a new slot instead, which takes the array of s now, so
+   the value keeps it. The copy runs at each run of the write: a value of a caller, which a loop of an inlined function
+   does not make again, would take the array of a later iteration. */
+static int kj_unalias_slot(T *t, F *f, int pos, sv *st, int sp, int s)
+{
+    krename m = {.s = s, .tmp = -1};
+    memset(m.lit, -1, sizeof m.lit);
+    int loop = 0;
+    for (F *g = f; g; g = g->up) {
+        sv *lists[2] = {g == f ? st : (sv *)g->cst, g->var};
+        int lens[2] = {g == f ? sp : g->csp, g->nvars};
+        for (int l = 0; l < 2; l++)
+            for (int i = 0; i < lens[l]; i++) {
+                uint16_t was = lists[l][i].r;
+                if (kj_rename(t, &m, &lists[l][i]))
+                    return -1;
+                if (loop && lists[l][i].r != was)
+                    return kj_fail(t, "a write of an array in a loop of an inlined function, while its caller holds "
+                                      "the old one");
+            }
+        loop |= kj_in_loop(g, g == f ? pos : g->cpc);
+    }
+    return 0;
 }
 
 /* A variable at a join: the same value on both paths stays, a number or a boolean in its register stays known only
@@ -922,7 +1066,7 @@ static int kj_flow(T *t, F *f, int pos, sv *st, int n)
                 kj_emit(t, kj_op(IR_MOV, want->r, v.r, 0));
         } else if (first) {
             *want = v;
-        } else if (want->k != v.k || want->r != v.r || want->obj != v.obj) {
+        } else if (want->k != v.k || want->r != v.r || want->obj != v.obj || (v.k == V_ITER && want->ca != v.ca)) {
             return kj_fail(t, "two different values meet at %d", pos);
         }
     }
@@ -1247,13 +1391,28 @@ static int kj_dead(F *f, int pc, int i)
     return dead;
 }
 
-/* Whether an exit can give v to the interpreter. */
-static int kj_givable(sv v)
+/* Whether the interpreter can take v at an exit, and the registers that it reads into regs[*n...] (counted only, when
+   regs is NULL): a literal is made there from its values (as V8 and JavaScriptCore make an object that escape analysis
+   removed, at a deoptimization). */
+static int kj_exit_value(T *t, sv v, uint16_t *regs, int *n)
 {
     switch (v.k) {
     case V_NONE: return v.none != NONE_UNKNOWN;
     case V_MATH: case V_MATHFN: case V_CHARAT: return v.obj != NULL;
-    case V_FILL: case V_LIT: return 0;
+    case V_FILL: case V_ITER: return 0;
+    case V_NUM: case V_CMP:
+        if (regs)
+            regs[*n] = v.k == V_NUM ? v.r : v.ca;
+        if (regs && v.k == V_CMP)
+            regs[*n + 1] = v.cb;
+        *n += v.k == V_NUM ? 1 : 2;
+        return 1;
+    case V_LIT: {
+        int ok = 1;
+        for (int i = 0; i < t->lits[v.r].n; i++)
+            ok &= kj_exit_value(t, t->lits[v.r].vals[i], regs, n);
+        return ok;
+    }
     default: return 1;
     }
 }
@@ -1284,10 +1443,8 @@ static int kj_exit(T *t, F *f, const sv *st, int sp, int pos, const char *why)
         for (int i = 0; i < e->nvars; i++)
             if (e->v[i].k == V_NONE && e->v[i].none == NONE_UNKNOWN && kj_dead(g, e->pc, i))
                 e->v[i] = (sv){.k = V_UNDEF};
-        for (int i = 0; i < e->nvars + e->sp; i++) {
-            ok &= kj_givable(e->v[i]);
-            nregs += e->v[i].k == V_NUM ? 1 : e->v[i].k == V_CMP ? 2 : 0;
-        }
+        for (int i = 0; i < e->nvars + e->sp; i++)
+            ok &= kj_exit_value(t, e->v[i], NULL, &nregs);
     }
     if (!ok) {
         for (int i = 0; i < nlev; i++)
@@ -1298,15 +1455,8 @@ static int kj_exit(T *t, F *f, const sv *st, int sp, int pos, const char *why)
     uint16_t *regs = ir_must(malloc(nregs * sizeof(uint16_t) + 1));
     int n = 0;
     for (int i = 0; i < nlev; i++)
-        for (int j = 0; j < lev[i].nvars + lev[i].sp; j++) {
-            sv v = lev[i].v[j];
-            if (v.k == V_NUM)
-                regs[n++] = v.r;
-            if (v.k == V_CMP) {
-                regs[n++] = v.ca;
-                regs[n++] = v.cb;
-            }
-        }
+        for (int j = 0; j < lev[i].nvars + lev[i].sp; j++)
+            kj_exit_value(t, lev[i].v[j], regs, &n);
     if (t->nexits == t->capexits) {
         t->capexits *= 2;
         t->exits = ir_must(realloc(t->exits, t->capexits * sizeof(kexit)));
@@ -1341,7 +1491,17 @@ static int kj_body(T *t, F *f)
 #define PUSH(v) do { if (sp == KJ_MAX_STACK) REFUSE(kj_fail(t, "stack overflow")); st[sp++] = (v); } while (0)
 #define POP() (sp > 0 ? st[--sp] : (sv){.k = V_UNDEF})
 
-    for (int pos = 0; pos < len;) {
+    for (int pos = 0;;) {
+        if (pos == len) {
+            /* a conditional jump back to code that no path reached yet: the translation goes on there */
+            if (!dead)
+                return kj_fail(t, "the end of the code without a return");
+            pos = 0;
+            while (pos < len && !(f->snap[pos] && f->posmap[pos] < 0))
+                pos++;
+            if (pos == len)
+                break;
+        }
         if (f->posmap[pos] >= 0) {
             /* code that a jump back translated already: a path from above may not run into it */
             if (!dead)
@@ -1405,27 +1565,74 @@ static int kj_body(T *t, F *f)
             if (t->nlits == KJ_MAX_LITS)
                 REFUSE(kj_fail(t, "too many object literals"));
             t->lits[t->nlits].n = 0;
+            t->lits[t->nlits].arr = 0;
             PUSH(((sv){.k = V_LIT, .r = (uint16_t)t->nlits++}));
             break;
         case OP_define_field: {
             JSAtom atom = get_u32(arg);
             sv v = kj_value(t, POP()), o = sp ? st[sp - 1] : (sv){.k = V_NONE};
-            if (o.k != V_LIT || v.k == V_NONE || v.k == V_FILL || v.k == V_MATH || v.k == V_MATHFN || v.k == V_CHARAT)
+            if (o.k != V_LIT || t->lits[o.r].arr || !kj_held(v))
                 LEAVE(kj_fail(t, "a field of an object literal outside the subset, at %d", pos));
             klit *l = &t->lits[o.r];
             if (l->n == KJ_MAX_LIT_FIELDS)
                 REFUSE(kj_fail(t, "an object literal with too many fields"));
-            if (v.k == V_NUM) {
-                /* a register of its own: a later write to the variable that gave the value leaves the field alone */
-                uint16_t r = kj_reg(t);
-                kj_emit(t, kj_op(IR_MOV, r, v.r, 0));
-                v.r = r;
-                v.known = 0;
-            }
             l->atoms[l->n] = atom;
-            l->vals[l->n++] = v;
+            l->vals[l->n++] = kj_own_reg(t, v);
             break;
         }
+        case OP_array_from: {
+            int n = get_u16(arg);
+            if (n > KJ_MAX_LIT_FIELDS || n > sp)
+                REFUSE(kj_fail(t, "an array literal with too many elements"));
+            for (int i = sp - n; i < sp; i++)
+                if (!kj_held(st[i] = kj_value(t, st[i])))
+                    LEAVE(kj_fail(t, "an element of an array literal outside the subset, at %d", pos));
+            if (t->nlits == KJ_MAX_LITS)
+                REFUSE(kj_fail(t, "too many literals"));
+            klit *l = &t->lits[t->nlits];
+            l->arr = 1;
+            l->n = n;
+            for (int i = 0; i < n; i++)
+                l->vals[i] = kj_own_reg(t, st[sp - n + i]);
+            sp -= n;
+            PUSH(((sv){.k = V_LIT, .r = (uint16_t)t->nlits++}));
+            break;
+        }
+        case OP_for_of_start: {
+            /* destructuring an array literal: its iterator is an index that the translation knows; a for-of loop
+               jumps to its next step first */
+            sv a = sp ? st[sp - 1] : (sv){.k = V_NONE};
+            if (code[next] != OP_for_of_next)
+                LEAVE(kj_fail(t, "a for-of loop, at %d", pos));
+            if (a.k != V_LIT || !t->lits[a.r].arr)
+                LEAVE(kj_fail(t, "an iteration of a value other than an array literal, at %d", pos));
+            if (!kj_iter_ok(t->ctx))
+                LEAVE(kj_fail(t, "an array iteration that may run JS (a changed iterator or a `return`), at %d", pos));
+            t->k.iterates = 1;
+            st[sp - 1] = (sv){.k = V_ITER, .r = a.r};
+            /* the next method and the catch offset */
+            PUSH(((sv){.k = V_NONE, .none = NONE_UNKNOWN}));
+            PUSH(((sv){.k = V_NONE, .none = NONE_UNKNOWN}));
+            break;
+        }
+        case OP_for_of_next: {
+            int at = sp - 3 - arg[0];
+            if (at < 0 || st[at].k != V_ITER)
+                LEAVE(kj_fail(t, "an iteration of a value other than an array literal, at %d", pos));
+            sv *it = &st[at];
+            klit *l = &t->lits[it->r];
+            int done = it->ca >= l->n;
+            PUSH(done ? (sv){.k = V_UNDEF} : l->vals[it->ca]);
+            PUSH(kj_known(t, done));
+            it->ca = done ? KJ_DONE : it->ca + 1;
+            break;
+        }
+        case OP_iterator_close:
+            /* kj_iter_ok: no `return` to call */
+            if (sp < 3 || st[sp - 3].k != V_ITER)
+                LEAVE(kj_fail(t, "an iteration of a value other than an array literal, at %d", pos));
+            sp -= 3;
+            break;
         case OP_to_object: {
             /* destructuring: an object stays itself */
             sv o = sp ? st[sp - 1] : (sv){.k = V_NONE};
@@ -1536,13 +1743,26 @@ static int kj_body(T *t, F *f)
             int i = kj_capture(t, f, idx);
             if (i < 0)
                 goto refused;
-            /* the variable holds a number or a boolean at each entry, so put_var_ref_check finds it initialized */
+            /* the variable holds a value of the subset at each entry, so put_var_ref_check finds it initialized */
             kcap *c = &t->caps[i];
-            if (c->kind != V_NUM || v.k != V_NUM || c->isbool != v.isbool)
+            if (c->kind == V_ARR && v.k == V_ARR && t->k.arr_cls[c->r] == t->k.arr_cls[v.r]) {
+                /* an array of the same class: its slot takes the array, and the variable takes it when the code ends */
+                if (v.r != c->r) {
+                    if (kj_unalias_slot(t, f, pos, st, sp, c->r))
+                        goto refused;
+                    irop o = kj_op(IR_ASET, 0, v.r, 0);
+                    o.c = c->r;
+                    kj_emit(t, o);
+                    c->written = 1;
+                }
+                v.r = c->r;
+            } else if (c->kind != V_NUM || v.k != V_NUM || c->isbool != v.isbool) {
                 LEAVE(kj_fail(t, "a write to a captured variable of another kind, at %d", pos));
-            kj_emit(t, kj_op(IR_MOV, c->r, v.r, 0));
-            c->written = 1;
-            t->livein[c->r] |= 4;
+            } else {
+                kj_emit(t, kj_op(IR_MOV, c->r, v.r, 0));
+                c->written = 1;
+                t->livein[c->r] |= 4;
+            }
             if (op == OP_set_var_ref || (op >= OP_set_var_ref0 && op <= OP_set_var_ref3))
                 PUSH(v);
             break;
@@ -1594,7 +1814,7 @@ static int kj_body(T *t, F *f)
                 }
             } else if (o.k == V_ARR && op == OP_get_field2 && t->arr_type[o.r] != IRA_JSV) {
                 /* a.fill: kj_fill_ok checks the lookup at each entry */
-                if (!kj_fill_ok(t->k.arrobj[o.r], atom))
+                if (!kj_fill_ok(t->arrobj[o.r], atom))
                     LEAVE(kj_fail(t, "an array method other than fill, at %d", pos));
                 /* the guard checks one name: a second name of the same method stays in the interpreter */
                 if (t->k.fills && atom != t->k.fill)
@@ -1614,7 +1834,7 @@ static int kj_body(T *t, F *f)
                 /* get_field2 keeps the object for a write (o.n++, o.n += d) or a call, which wants a function */
                 if (kj_read(t, o.r, atom, &s))
                     goto refused;
-            } else if (o.k == V_LIT) {
+            } else if (o.k == V_LIT && !t->lits[o.r].arr) {
                 /* a field of a literal: a missing one would read the prototype chain */
                 klit *l = &t->lits[o.r];
                 int i = l->n - 1;
@@ -1784,6 +2004,8 @@ static int kj_body(T *t, F *f)
                         goto refused;
                     kj_jump(t, f, kj_op(IR_JMP, 0, 0, 0), target);
                     dead = 1;
+                    if (target < pos && f->posmap[target] < 0)
+                        next = target;
                 }
                 break;
             }
@@ -1797,8 +2019,8 @@ static int kj_body(T *t, F *f)
                 goto refused;
             kj_jump(t, f, kj_op(IR_JMP, 0, 0, 0), target);
             dead = 1;
-            /* a jump back to code that no path has reached yet, as the pattern of a destructuring before its
-               initializer: the translation goes on there */
+            /* a jump back to code that no path reached yet, as the pattern of a destructuring before its
+               initializer: the translation goes on there, so the code after the pattern joins the paths around it */
             if (target < pos && f->posmap[target] < 0)
                 next = target;
             break;
@@ -1806,6 +2028,15 @@ static int kj_body(T *t, F *f)
 
         case OP_get_array_el: {
             sv i = POP(), a = POP();
+            if (a.k == V_LIT && t->lits[a.r].arr && i.k == V_NUM && !i.isbool && t->livein[i.r] == 2) {
+                /* an element of an array literal at a constant index; another index reads the prototype chain */
+                double d = t->constv[i.r];
+                klit *l = &t->lits[a.r];
+                if (!(d >= 0 && d < l->n && d == (int)d))
+                    LEAVE(kj_fail(t, "an element that an array literal lacks, at %d", pos));
+                PUSH(l->vals[(int)d]);
+                break;
+            }
             /* a[true] reads the property "true", not a[1] */
             if (a.k != V_ARR || i.k != V_NUM || i.isbool)
                 REFUSE(kj_fail(t, "an element read outside the subset, at %d", pos));
@@ -1836,6 +2067,10 @@ static int kj_body(T *t, F *f)
         }
         case OP_get_length: {
             sv a = POP();
+            if (a.k == V_LIT && t->lits[a.r].arr) {
+                PUSH(kj_num(kj_const(t, t->lits[a.r].n)));
+                break;
+            }
             if (a.k == V_OBJ) {
                 sv s;
                 if (kj_read(t, a.r, JS_ATOM_length, &s))
@@ -1846,7 +2081,7 @@ static int kj_body(T *t, F *f)
             /* a string has a fixed length; an array's length is guarded */
             /* the length of another value, such as a string element that a plain-array read loads as a number and
                leaves at: the interpreter takes it, on a path that may not run */
-            if (a.k != V_STR && (a.k != V_ARR || !kj_length_ok(t->k.arrobj[a.r])))
+            if (a.k != V_STR && (a.k != V_ARR || !kj_length_ok(t->arrobj[a.r])))
                 LEAVE(kj_fail(t, "a length that is not the one of an array or a string, at %d", pos));
             if (a.k == V_ARR)
                 t->k.lengths |= (uint64_t)1 << a.r;
@@ -2012,8 +2247,6 @@ static int kj_body(T *t, F *f)
         dead = 1;
         pos += size;
     }
-    if (!dead)
-        return kj_fail(t, "the end of the code without a return");
 #undef REFUSE
 #undef LEAVE
 #undef PUSH
@@ -2330,6 +2563,22 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     for (int i = 0; i < t.nops; i++)
         if (t.ops[i].kind == IR_STOREI || t.ops[i].kind == IR_FILL)
             k->written |= (uint64_t)1 << t.ops[i].c;
+    /* A slot that takes the array of another (IR_ASET) needs the checks of both: each entry checks the arrays that it
+       takes, so each one that may reach a slot. */
+    for (int changed = 1; changed;) {
+        changed = 0;
+        for (int i = 0; i < t.nops; i++) {
+            if (t.ops[i].kind != IR_ASET)
+                continue;
+            uint64_t both = (uint64_t)1 << t.ops[i].a | (uint64_t)1 << t.ops[i].c;
+            uint64_t *masks[] = {&k->written, &k->fills, &k->lengths};
+            for (int m = 0; m < 3; m++)
+                if ((*masks[m] & both) && (*masks[m] & both) != both) {
+                    *masks[m] |= both;
+                    changed = 1;
+                }
+        }
+    }
     k->fn = fn;
     k->code_size = size;
     k->ctx = ctx;
@@ -2344,6 +2593,8 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
         k->cap_writes |= t.caps[i].written;
     k->exits = t.exits;
     k->nexits = t.nexits;
+    k->lits = ir_must(malloc(t.nlits * sizeof(klit) + 1));
+    memcpy(k->lits, t.lits, t.nlits * sizeof(klit));
     t.exits = NULL;
     t.nexits = 0;
     k->props = ir_must(malloc(t.nprops * sizeof(kprop) + 1));
@@ -2450,8 +2701,7 @@ static int kj_take_array(kjfunc *k, int s, JSValueConst v)
     if ((k->written >> s & 1) && typed_array_is_immutable(a))
         return 0;
     float *elements = a->class_id == JS_CLASS_ARRAY ? (float *)a->u.array.u.values : a->u.array.u.float_ptr;
-    k->env.arrays[s] = (irarr){elements, a->u.array.count};
-    k->arrobj[s] = a;
+    k->env.arrays[s] = (irarr){elements, a->u.array.count, a};
     return 1;
 }
 
@@ -2583,11 +2833,14 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv)
         for (int i = 0; i < k->nobjs; i++)
             if (i != __builtin_ctz(w) && objs[i] == objs[__builtin_ctz(w)])
                 return -1;
-    for (uint64_t m = k->fills | k->lengths; m; m &= m - 1) {
+    if (k->iterates && !kj_iter_ok(k->ctx))
+        return -1;
+    /* a temporary slot holds an array of another slot, which the same checks cover */
+    for (uint64_t m = (k->fills | k->lengths) & ~k->temps; m; m &= m - 1) {
         int s = __builtin_ctzll(m);
-        if ((k->fills >> s & 1) && !kj_fill_ok(k->arrobj[s], k->fill))
+        if ((k->fills >> s & 1) && !kj_fill_ok(k->env.arrays[s].obj, k->fill))
             return -1;
-        if ((k->lengths >> s & 1) && !kj_length_ok(k->arrobj[s]))
+        if ((k->lengths >> s & 1) && !kj_length_ok(k->env.arrays[s].obj))
             return -1;
     }
     for (int i = 0; i < k->nprops; i++)
@@ -2607,10 +2860,24 @@ static int kj_enter(kjfunc *k, JSObject *p, int argc, JSValueConst *argv)
     }
     for (int i = 0; k->cap_writes && i < k->ncaps; i++) {
         kcap *c = &k->caps[i];
-        if (c->written)
+        if (c->written && c->kind == V_NUM)
             set_value(k->ctx, cells[i], kj_box(k->ctx, c->isbool, regs[c->r]));
     }
     return status;
+}
+
+/* The captured variables that the code wrote an array to take the array of their slot, after the frames of an exit
+   took their values: an array that a variable lets go may be the value of a frame. Each new value is held before an
+   old one goes, which a swap of two variables needs. */
+static void kj_put_arrays(kjfunc *k)
+{
+    JSValue v[KJ_MAX_CAPS];
+    for (int i = 0; k->cap_writes && i < k->ncaps; i++)
+        if (k->caps[i].written && k->caps[i].kind == V_ARR)
+            v[i] = js_dup(JS_MKPTR(JS_TAG_OBJECT, k->env.arrays[k->caps[i].r].obj));
+    for (int i = 0; k->cap_writes && i < k->ncaps; i++)
+        if (k->caps[i].written && k->caps[i].kind == V_ARR)
+            set_value(k->ctx, k->cells[i], v[i]);
 }
 
 static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b)
@@ -2638,6 +2905,7 @@ static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b)
     free(k->refs);
     free(k->caps);
     free(k->props);
+    free(k->lits);
     kj_free_exits(k->exits, 0, k->nexits);
     free(k->exits);
     free(k->env.regs);
@@ -2675,11 +2943,29 @@ static _Thread_local struct {
     int n, next;
 } kj_resume;
 
-/* The value that v names when the code of k left. */
-static JSValue kj_give(kjfunc *k, sv v)
+/* The value that v names when the code of k left; made[i] is literal i, once an exit made it. */
+static JSValue kj_give(kjfunc *k, sv v, JSValue *made)
 {
     double *regs = k->env.regs;
     switch (v.k) {
+    case V_LIT: {
+        /* one object for each literal, as each value that names it is the same object */
+        if (JS_IsUndefined(made[v.r])) {
+            const klit *l = &k->lits[v.r];
+            JSValue o = l->arr ? JS_NewArray(k->ctx) : JS_NewObject(k->ctx);
+            if (JS_IsException(o))
+                abort();
+            for (int i = 0; i < l->n; i++) {
+                JSValue x = kj_give(k, l->vals[i], made);
+                int r = l->arr ? JS_DefinePropertyValueUint32(k->ctx, o, (uint32_t)i, x, JS_PROP_C_W_E)
+                               : JS_DefinePropertyValue(k->ctx, o, l->atoms[i], x, JS_PROP_C_W_E);
+                if (r < 0)
+                    abort();
+            }
+            made[v.r] = o;
+        }
+        return js_dup(made[v.r]);
+    }
     case V_NUM: return kj_box(k->ctx, v.isbool, regs[v.r]);
     case V_CMP: {
         double a = regs[v.ca], b = regs[v.cb];
@@ -2690,7 +2976,7 @@ static JSValue kj_give(kjfunc *k, sv v)
     case V_UNDEF: return JS_UNDEFINED;
     case V_NULL: return JS_NULL;
     case V_NONE: return v.none == NONE_UNINIT ? JS_UNINITIALIZED : JS_UNDEFINED;
-    case V_ARR: return js_dup(JS_MKPTR(JS_TAG_OBJECT, k->arrobj[v.r]));
+    case V_ARR: return js_dup(JS_MKPTR(JS_TAG_OBJECT, k->env.arrays[v.r].obj));
     case V_STR: return js_dup(JS_MKPTR(JS_TAG_STRING, k->strs[v.r]));
     case V_OBJ: return js_dup(JS_MKPTR(JS_TAG_OBJECT, k->objs[v.r]));
     case V_FUNC: return js_dup(*k->cells[v.r]);
@@ -2767,13 +3053,18 @@ static int kvik_jit_resume(JSFunctionBytecode *b, JSStackFrame *sf, JSValue **sp
 static kjframe *kj_frames(kjfunc *k, const kexit *e)
 {
     kjframe *fr = ir_must(calloc(e->nlev, sizeof(kjframe)));
+    JSValue made[KJ_MAX_LITS];
+    for (int i = 0; i < KJ_MAX_LITS; i++)
+        made[i] = JS_UNDEFINED;
     for (int l = 0; l < e->nlev; l++) {
         const klevel *lv = &e->lev[l];
         fr[l] = (kjframe){lv->b, lv->pc, lv->nargs, lv->nvars, lv->sp,
                           ir_must(malloc((lv->nvars + lv->sp) * sizeof(JSValue) + 1))};
         for (int i = 0; i < lv->nvars + lv->sp; i++)
-            fr[l].v[i] = kj_give(k, lv->v[i]);
+            fr[l].v[i] = kj_give(k, lv->v[i], made);
     }
+    for (int i = 0; i < KJ_MAX_LITS; i++)
+        JS_FreeValue(k->ctx, made[i]);
     return fr;
 }
 
@@ -2834,6 +3125,7 @@ static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode 
     int counter = ctx->interrupt_counter;
     int status = kj_enter(k, p, argc, argv);
     if (status == IR_OK || status == IR_STOP) {
+        kj_put_arrays(k);
         k->hits++;
         /* an interrupt stopped the code: its error is pending */
         *ret = status == IR_STOP   ? JS_EXCEPTION
@@ -2844,6 +3136,9 @@ static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode 
     kexit *e = status == IR_BAIL ? &k->exits[k->env.exit] : NULL;
     int nlev = e ? e->nlev : 0;
     kjframe *fr = nlev ? kj_frames(k, e) : NULL;
+    /* exit 0 runs the call again: the variables keep their arrays */
+    if (fr)
+        kj_put_arrays(k);
     if (e && (kj_log || kj_report) && !e->taken)
         kj_say(ctx, b, "left", "at exit %d, with %d frames%s%s", k->env.exit, nlev, e->why ? ": " : "",
                e->why ? e->why : "");

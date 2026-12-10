@@ -58,7 +58,7 @@ console.log(e)
 
 // An error in the outer frame after the inlined one returned names the outer function.
 function inn(a, i) { const v = a[i]; return v === undefined ? -1 : v }
-function out(a, i) { const r = inn(a, i); if (r < 0) { const y = [r].length; null.f } return r }
+function out(a, i) { const r = inn(a, i); if (r < 0) { const y = Array.of(r).length; null.f } return r }
 for (let k = 0; k < 3; k++) {
   try { console.log(out(ones, 1), out(ones, 5000)) } catch (e) { console.log(e.name, e.stack.split("\n")[1].trim().split(" ")[1]) }
 }
