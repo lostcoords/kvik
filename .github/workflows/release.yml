@@ -1,0 +1,77 @@
+name: release
+
+# A tag vX.Y.Z publishes the release X.Y.Z: the tag must be v plus the version of Cargo.toml, without -dev. ci.yml
+# builds and tests the tagged commit, and the release holds the archives and binaries that it tested, their checksums,
+# and the section `## X.Y.Z` of CHANGELOG.md as notes. A suffix such as v0.2.0-rc.1 makes a prerelease.
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1)
+          test "$TAG" = "v$version" || { echo "the tag $TAG is not v plus the version $version of Cargo.toml" >&2; exit 1; }
+          case "${version%%+*}" in *-dev*) echo "a release needs a version without -dev, not $version" >&2; exit 1 ;; esac
+
+  verify:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: CHANGELOG.md
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: package-*
+          merge-multiple: true
+          path: dist
+      - name: Read the notes of the version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          # GitHub shows each line break of the notes, so the second awk joins the wrapped lines of each paragraph.
+          awk -v heading="## ${TAG#v}" '$0 == heading { found = 1; next } found && /^## / { exit } found' \
+            CHANGELOG.md | awk '
+              NF == 0 { if (line != "") print line; print ""; line = ""; next }
+              /^(#|- )/ { if (line != "") print line; line = $0; next }
+              { sub(/^ +/, ""); line = (line == "" ? $0 : line " " $0) }
+              END { if (line != "") print line }
+            ' > "$RUNNER_TEMP/notes.md"
+          grep -q '[^[:space:]]' "$RUNNER_TEMP/notes.md" || { echo "CHANGELOG.md has no section ## ${TAG#v}" >&2; exit 1; }
+          # shellcheck disable=SC2016
+          printf '\nBuilt from commit `%s`.\n' "$GITHUB_SHA" >> "$RUNNER_TEMP/notes.md"
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd dist && sha256sum kvik-* > SHA256SUMS)
+          flags=()
+          case "${TAG%%+*}" in *-*) flags=(--prerelease --latest=false) ;; esac
+          gh release create "$TAG" dist/kvik-* dist/SHA256SUMS --verify-tag --title "$TAG" \
+            --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}"

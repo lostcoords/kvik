@@ -7,6 +7,8 @@ on:
   schedule:
     - cron: '0 3 * * *'
   workflow_dispatch:
+  # release.yml runs this file on a tag; its package job then holds the archives of the release.
+  workflow_call:
 
 permissions:
   contents: read
@@ -34,8 +36,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: mise run test
 
-  # The release build of each platform: on Linux it also runs random seeds of the JIT fuzzer (more at night), and on a
-  # push its archive goes to the nightly release (release-nightly.yml).
+  # The release build of each platform: on Linux it also runs random seeds of the JIT fuzzer (more at night). On a push,
+  # its archive and its binary go to the nightly release (release-nightly.yml), or to the release of a tag (release.yml).
   package:
     strategy:
       fail-fast: false
@@ -76,12 +78,16 @@ jobs:
           if-no-files-found: error
           retention-days: 1
       - if: github.event_name == 'push'
-        run: tar -czf kvik-${{ matrix.target }}.tar.gz -C target/release kvik
+        run: |
+          tar -czf kvik-${{ matrix.target }}.tar.gz -C target/release kvik
+          cp target/release/kvik kvik-${{ matrix.target }}
       - if: github.event_name == 'push'
         uses: actions/upload-artifact@v7
         with:
           name: package-${{ matrix.target }}
-          path: kvik-${{ matrix.target }}.tar.gz
+          path: |
+            kvik-${{ matrix.target }}.tar.gz
+            kvik-${{ matrix.target }}
           if-no-files-found: error
           compression-level: 0
           retention-days: 7

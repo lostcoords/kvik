@@ -38,7 +38,7 @@ jobs:
           GH_REPO: ${{ github.repository }}
           COMMIT: ${{ github.event.workflow_run.head_sha }}
         run: |
-          (cd dist && sha256sum *.tar.gz > SHA256SUMS)
+          (cd dist && sha256sum kvik-* > SHA256SUMS)
           gh release delete nightly --cleanup-tag --yes || true
-          gh release create nightly dist/*.tar.gz dist/SHA256SUMS --target "$COMMIT" --prerelease --latest=false \
+          gh release create nightly dist/kvik-* dist/SHA256SUMS --target "$COMMIT" --prerelease --latest=false \
             --title "Nightly (${COMMIT::12})" --notes "Built from commit \`$COMMIT\`."
