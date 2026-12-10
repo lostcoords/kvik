@@ -95,11 +95,11 @@ function made(n) {
 }
 for (let k = 0; k < 3; k++) console.log(made(10))
 
-// A for-of loop over a literal leaves for the interpreter, with the literal made.
+// A for-of loop over a literal that holds a string leaves for the interpreter, with the literal made.
 function loop(n) {
   let s = 0
   for (let i = 0; i < n; i++) {
-    if (i === 3) for (const side of [-1, 1]) s += side * 10
+    if (i === 3) for (const side of [-1, 1, 'x']) s += side === 'x' ? 0 : side * 10
     s += i
   }
   return s

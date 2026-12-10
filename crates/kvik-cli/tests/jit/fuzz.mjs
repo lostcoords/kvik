@@ -168,12 +168,21 @@ function generateCase(k, r) {
       const name = scope.loops.length ? 'j' : 'i'
       // a hot outer loop compiles by itself in the first call, which the interpreter runs (OSR)
       const end = pick(scope.hot && !scope.loops.length ? ['3', '70', '130'] : ['0', '1', '3', '5'])
+      const form = r()
+      // a for-of loop over the plain array (in code that writes no array, which could grow it at each step) or over
+      // a literal of numbers, its element in the loop variable, which the literal may not read yet
+      const head =
+        form < 0.15 && scope.plain.length && scope.pure
+          ? `const ${name} of pa`
+          : form < 0.25
+            ? `const ${name} of [${expr(1)}, ${constant(SMALL)}${r() < 0.5 ? `, ${expr(1)}` : ''}]`
+            : `let ${name} = 0; ${name} < ${end}; ${name}++`
       scope.loops.push(name)
       scope.reads.push(name)
       const body = block(depth - 1, `${pad}  `, 1 + Math.floor(r() * 3))
       scope.loops.pop()
       scope.reads.pop()
-      return `${pad}for (let ${name} = 0; ${name} < ${end}; ${name}++) {\n${body}${pad}}\n`
+      return `${pad}for (${head}) {\n${body}${pad}}\n`
     }
     if (depth > 0 && roll < 0.3) {
       const yes = block(depth - 1, `${pad}  `, 1 + Math.floor(r() * 2))

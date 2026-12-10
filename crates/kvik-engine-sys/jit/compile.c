@@ -7,7 +7,8 @@
 
    The subset: numbers and booleans, default parameters, typed arrays (each class but the BigInt and Float16 ones) and
    plain arrays of numbers, read, written, filled, and measured, flat strings read with charCodeAt, plain objects of a
-   fixed shape, object and array literals that stay in the code (values, read by destructuring), Math functions, loops,
+   fixed shape, object and array literals that stay in the code (values, read by destructuring), Math functions, loops
+   (for-of loops over plain arrays and over literals of numbers too),
    calls to other functions of the subset (inlined), and captured variables. No closures, exceptions, or `this`.
 
    Code meets an operation outside the subset, or a read past the end of an array, at an exit: the interpreter goes on
@@ -85,8 +86,9 @@ enum { KJ_CLS_STR8 = 0xfffe, KJ_CLS_STR16 = 0xffff };
 static const uint32_t kj_waits[] = {2, 64, 1024};
 #define KJ_TRIES (sizeof kj_waits / sizeof kj_waits[0])
 /* A loop compiles after this many jumps back to its head (LuaJIT's hotloop is 56), and after a kind stopped it, at 32
-   and 1024 times that. Until a loop of the function has code, the interpreter calls the JIT at every KJ_LOOP_SAMPLE-th
-   jump back of the function, and gives the count to the loop of that jump; then at each one. */
+   and 1024 times that. Until a loop of the function has code, the interpreter calls the JIT at about every
+   KJ_LOOP_SAMPLE-th jump back of the function (4 to 12, at random: with a fixed period, nested loops whose jumps divide
+   it would give each call to the same loop), and gives the count to the loop of that jump; then at each one. */
 static const uint32_t kj_loop_waits[] = {56, 56 << 5, 56 << 10};
 #define KJ_LOOP_SAMPLE 8
 /* An entry of the code of a loop that goes around fewer times than this is a miss: an entry checks the guards of the
@@ -110,14 +112,16 @@ typedef enum {
 typedef struct {
     vkind k;
     uint16_t r;     /* V_NUM: register; V_ARR, V_FILL, V_STR, V_CHARAT: array slot; V_FUNC: the capture; V_OBJ: object;
-                       V_LIT: literal; V_ITER: literal, or array slot when cb is 1 */
+                       V_LIT: literal; V_ITER: literal, or array slot when cb is 1 or 2 */
     uint8_t isbool; /* V_NUM */
     uint8_t known;  /* V_NUM: a boolean that the translation knows, `kval` */
     uint8_t kval;
     uint8_t cond;   /* V_CMP: ca <cond> cb */
     uint8_t neg;    /* V_CMP: !(ca <cond> cb), which is not the inverse condition when an operand is NaN */
     uint8_t none;   /* V_NONE: NONE_UNDEF, NONE_UNINIT, or NONE_UNKNOWN */
-    uint16_t ca, cb; /* V_CMP; V_ITER: ca is the index of the next element, or KJ_DONE */
+    uint16_t ca, cb; /* V_CMP; V_ITER: cb 0 for a literal, 1 for a plain array with ca the index of its next element
+                        (or KJ_DONE); in a for-of loop, that index in register ca: 2 for a plain array, 3 for a
+                        literal */
     JSObject *obj;  /* V_MATH, V_MATHFN, V_FUNC, V_CHARAT */
 } sv;
 
@@ -334,7 +338,9 @@ typedef struct F {
     uint8_t *head; /* the target of a backward jump */
     patch *patches;
     int npatches;
-    int *loop_end; /* at a loop head: the last backward jump to it */
+    int *loop_end;   /* at a loop head: the last backward jump to it */
+    int *loop_start; /* at a loop head: the first op of the loop, the head but for a for-of loop, whose body comes
+                        before the step that it enters at */
     int depth;
     int inl;
     sv recv; /* `this`: the object that a method call gives, or V_NONE */
@@ -970,7 +976,7 @@ typedef struct {
    translation has not reached yet may hold it too. */
 static int kj_rename(T *t, krename *m, sv *v)
 {
-    if ((v->k == V_ARR || v->k == V_FILL || (v->k == V_ITER && v->cb)) && v->r == m->s) {
+    if ((v->k == V_ARR || v->k == V_FILL || (v->k == V_ITER && (v->cb == 1 || v->cb == 2))) && v->r == m->s) {
         if (m->tmp < 0) {
             if (t->narr == KJ_MAX_ARRAYS)
                 return kj_fail(t, "too many arrays");
@@ -984,7 +990,7 @@ static int kj_rename(T *t, krename *m, sv *v)
             kj_emit(t, o);
         }
         v->r = (uint16_t)m->tmp;
-    } else if ((v->k == V_LIT || (v->k == V_ITER && !v->cb)) && kj_lit_names(t, v->r, m->s)) {
+    } else if ((v->k == V_LIT || (v->k == V_ITER && (v->cb == 0 || v->cb == 3))) && kj_lit_names(t, v->r, m->s)) {
         int l = v->r;
         if (m->lit[l] < 0) {
             if (t->nlits == KJ_MAX_LITS)
@@ -1004,7 +1010,7 @@ static int kj_rename(T *t, krename *m, sv *v)
 static int kj_in_loop(F *f, int pos)
 {
     for (int head = 0; head <= pos; head++)
-        if (f->head[head] && f->loop_end[head] >= pos)
+        if (f->head[head] && f->loop_start[head] <= pos && f->loop_end[head] >= pos)
             return 1;
     return 0;
 }
@@ -1051,7 +1057,7 @@ static int kj_var(F *f, int op, const uint8_t *arg);
 static void kj_loop_writes(F *f, int head, sv *vars)
 {
     const uint8_t *code = f->b->byte_code_buf;
-    for (int pos = head; pos <= f->loop_end[head]; pos += short_opcode_info(code[pos]).size) {
+    for (int pos = f->loop_start[head]; pos <= f->loop_end[head]; pos += short_opcode_info(code[pos]).size) {
         int op = code[pos], i = -1;
         switch (op) {
         case OP_put_loc: case OP_put_loc8: case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
@@ -1078,9 +1084,10 @@ static void kj_loop_writes(F *f, int head, sv *vars)
 static int kj_flow(T *t, F *f, int pos, sv *st, int n)
 {
     kstate *s = f->snap[pos];
-    if (f->posmap[pos] >= 0) {
-        if (!s || n)
-            return kj_fail(t, "a backward jump with a stack, at %d", pos);
+    int back = f->posmap[pos] >= 0;
+    if (back) {
+        if (!s || s->n != n)
+            return kj_fail(t, "a backward jump with another stack, at %d", pos);
         for (int i = 0; i < f->nvars; i++) {
             sv head = s->v[s->n + i], here = f->var[i];
             kj_meet(&head, &here);
@@ -1088,7 +1095,6 @@ static int kj_flow(T *t, F *f, int pos, sv *st, int n)
             if (head.k != s->v[s->n + i].k || head.none != s->v[s->n + i].none)
                 return kj_fail(t, "a loop that changes the kind of a variable, at %d", pos);
         }
-        return 0;
     }
     int first = !s;
     if (first) {
@@ -1102,7 +1108,7 @@ static int kj_flow(T *t, F *f, int pos, sv *st, int n)
             kj_loop_writes(f, pos, s->v + n);
     } else if (s->n != n) {
         return kj_fail(t, "stack depth differs at %d", pos);
-    } else {
+    } else if (!back) {
         for (int i = 0; i < f->nvars; i++)
             kj_meet(&s->v[n + i], &f->var[i]);
     }
@@ -1503,7 +1509,14 @@ static int kj_exit_value(T *t, sv v, uint16_t *regs, int *n)
     case V_NONE: return v.none != NONE_UNKNOWN;
     case V_MATH: case V_MATHFN: case V_CHARAT: return v.obj != NULL;
     case V_FILL: return 0;
-    case V_ITER: return v.cb || v.ca == KJ_DONE || kj_exit_value(t, (sv){.k = V_LIT, .r = v.r}, regs, n);
+    case V_ITER:
+        if (v.cb >= 2) {
+            if (regs)
+                regs[*n] = v.ca;
+            *n += 1;
+        }
+        return v.cb == 1 || v.cb == 2 || (v.cb == 0 && v.ca == KJ_DONE) ||
+               kj_exit_value(t, (sv){.k = V_LIT, .r = v.r}, regs, n);
     case V_NUM: case V_CMP:
         if (regs)
             regs[*n] = v.k == V_NUM ? v.r : v.ca;
@@ -1663,6 +1676,13 @@ static int kj_body(T *t, F *f)
             if (pos == len)
                 break;
         }
+        if (f->posmap[pos] >= 0 && !dead && f->head[pos]) {
+            /* the body of a for-of loop runs into its step, which the loop entered at */
+            if (kj_flow(t, f, pos, st, sp))
+                return -1;
+            kj_jump(t, f, kj_op(IR_JMP, 0, 0, 0), pos);
+            dead = 1;
+        }
         if (f->posmap[pos] >= 0) {
             /* code that a jump back translated already: a path from above may not run into it */
             if (!dead)
@@ -1771,17 +1791,35 @@ static int kj_body(T *t, F *f)
             /* destructuring an array literal or a plain array: its iterator is an index that the translation knows; a
                for-of loop jumps to its next step first */
             sv a = sp ? st[sp - 1] : (sv){.k = V_NONE};
-            if (code[next] != OP_for_of_next)
-                LEAVE(kj_fail(t, "a for-of loop, at %d", pos));
+            int loop = code[next] != OP_for_of_next;
             int lit = a.k == V_LIT && t->lits[a.r].arr, plain = a.k == V_ARR && t->arr_type[a.r] == IRA_JSV;
+            /* a for-of loop over a literal: its elements are numbers of one kind, chosen by the index */
+            for (int i = 0; loop && lit && i < t->lits[a.r].n; i++) {
+                sv e = t->lits[a.r].vals[i];
+                if (e.k != V_NUM || e.isbool != t->lits[a.r].vals[0].isbool)
+                    LEAVE(kj_fail(t, "a for-of loop over a literal of values other than numbers, at %d", pos));
+            }
+            if (loop && !(f->head[kj_target(code, next)] && code[kj_target(code, next)] == OP_for_of_next))
+                LEAVE(kj_fail(t, "a for-of loop of another shape, at %d", pos));
             if (!lit && !plain)
                 LEAVE(kj_fail(t, "an iteration of a value other than an array literal or a plain array, at %d", pos));
             if (!kj_iter_ok(t->ctx) || (plain && !kj_array_iter_ok(t->ctx, t->arrobj[a.r])))
                 LEAVE(kj_fail(t, "an array iteration that may run JS (a changed iterator or a `return`), at %d", pos));
+            /* the iterator reads the length property: a length past the elements gives undefined there */
+            if (plain && !kj_length_ok(t->arrobj[a.r]))
+                LEAVE(kj_fail(t, "an iteration of an array whose length is past its elements, at %d", pos));
             t->k.iterates = 1;
-            if (plain)
+            if (plain) {
                 t->k.iters |= (uint64_t)1 << a.r;
+                t->k.lengths |= (uint64_t)1 << a.r;
+            }
             st[sp - 1] = (sv){.k = V_ITER, .r = a.r, .cb = (uint16_t)plain};
+            if (loop) {
+                /* a for-of loop: the index of the next element in a register of its own */
+                st[sp - 1].cb = plain ? 2 : 3;
+                st[sp - 1].ca = kj_reg(t);
+                kj_emit(t, kj_op(IR_MOV, st[sp - 1].ca, kj_const(t, 0), 0));
+            }
             PUSH(((sv){.k = V_NEXT}));
             PUSH(((sv){.k = V_CATCH}));
             break;
@@ -1791,6 +1829,53 @@ static int kj_body(T *t, F *f)
             if (at < 0 || st[at].k != V_ITER)
                 LEAVE(kj_fail(t, "an iteration of a value other than an array literal, at %d", pos));
             sv *it = &st[at];
+            if (it->cb == 3) {
+                /* the step of a for-of loop over a literal: its length is fixed, and its element at the index is a
+                   number that a chain of moves picks */
+                sv it2 = *it;
+                klit *l = &t->lits[it2.r];
+                uint16_t n = kj_const(t, l->n), done = kj_reg(t);
+                kj_bool(t, (sv){.k = V_CMP, .ca = it2.ca, .cb = n, .cond = IRC_GE}, done);
+                sv v = kj_num(kj_reg(t));
+                v.isbool = l->n ? l->vals[0].isbool : 0;
+                kj_emit(t, kj_op(IR_MOV, v.r, l->n ? l->vals[0].r : kj_const(t, NAN), 0));
+                for (int i = 1; i < l->n; i++) {
+                    irop skip = kj_op(IR_JNOT, 0, it2.ca, kj_const(t, i));
+                    skip.c = IRC_EQ;
+                    skip.t = (uint32_t)t->nops + 2;
+                    kj_emit(t, skip);
+                    kj_emit(t, kj_op(IR_MOV, v.r, l->vals[i].r, 0));
+                }
+                kj_emit(t, kj_op(IR_ADD, it2.ca, it2.ca, kj_const(t, 1)));
+                PUSH(v);
+                sv d = kj_num(done);
+                d.isbool = 1;
+                PUSH(d);
+                break;
+            }
+            if (it->cb == 2) {
+                /* the step of a for-of loop: the length again at each step, as %ArrayIteratorPrototype%.next reads it;
+                   done past the end, else the element at the index, which then moves on */
+                sv it2 = *it;
+                uint16_t len = kj_reg(t), done = kj_reg(t);
+                irop o = kj_op(IR_LEN, len, 0, 0);
+                o.c = it2.r;
+                kj_emit(t, o);
+                kj_bool(t, (sv){.k = V_CMP, .ca = it2.ca, .cb = len, .cond = IRC_GE}, done);
+                irop skip = kj_op(IR_JNOT, 0, it2.ca, len);
+                skip.c = IRC_LT;
+                int at_skip = kj_emit(t, skip);
+                sv v;
+                if (kj_element(t, f, pre, presp, pos, it2.r, it2.ca, &v))
+                    goto refused;
+                t->ops[at_skip].t = (uint32_t)t->nops;
+                kj_emit(t, kj_op(IR_ADD, it2.ca, it2.ca, kj_const(t, 1)));
+                PUSH(v);
+                sv d = kj_num(done);
+                d.isbool = 1;
+                PUSH(d);
+                break;
+            }
             if (it->cb) {
                 /* an element of a plain array; one that the pattern skips (`[, a]`) is not read. Past the end the
                    read leaves for the interpreter, whose iterator gives undefined there. */
@@ -1905,7 +1990,8 @@ static int kj_body(T *t, F *f)
                 REFUSE(kj_fail(t, "a write before the initialization, at %d", pos));
             if (v.k == V_NUM)
                 v = kj_assign(t, st, sp, f->home[i], v);
-            else if (v.k != V_ARR && v.k != V_STR && v.k != V_OBJ && v.k != V_LIT && v.k != V_UNDEF && v.k != V_NULL)
+            else if (v.k != V_ARR && v.k != V_STR && v.k != V_OBJ && v.k != V_LIT && v.k != V_UNDEF && v.k != V_NULL &&
+                     v.k != V_FUNC)
                 REFUSE(kj_fail(t, "a variable that takes a value outside the subset, at %d", pos));
             f->var[i] = v;
             if (kj_is_set(op))
@@ -2218,6 +2304,17 @@ static int kj_body(T *t, F *f)
             }
             if (kj_cond(t, f, op == OP_if_false || op == OP_if_false8, c, kj_target(code, pos), st, sp))
                 goto refused;
+            int step = pos - short_opcode_info(OP_for_of_next).size;
+            if (step >= 0 && code[step] == OP_for_of_next && f->head[step] && f->loop_end[step] == pos &&
+                f->posmap[kj_target(code, pos)] < 0 && !kj_outside(f, next)) {
+                /* the step of a for-of loop, which the translation entered first: the body comes next, and the code
+                   after the loop waits for the paths that a break gives it */
+                if (kj_flow(t, f, next, st, sp))
+                    goto refused;
+                kj_jump(t, f, kj_op(IR_JMP, 0, 0, 0), next);
+                dead = 1;
+                next = kj_target(code, pos);
+            }
             break;
         }
         case OP_goto: case OP_goto8: case OP_goto16: {
@@ -2540,11 +2637,27 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
     f.snap = ir_must(calloc(len + 1, sizeof(kstate *)));
     f.head = ir_must(calloc(len + 1, 1));
     f.loop_end = ir_must(calloc(len + 1, sizeof(int)));
-    for (int pos = 0; pos < len; pos += short_opcode_info(b->byte_code_buf[pos]).size) {
-        int target = kj_target(b->byte_code_buf, pos);
+    f.loop_start = ir_must(calloc(len + 1, sizeof(int)));
+    const uint8_t *code = b->byte_code_buf;
+    for (int pos = 0; pos < len; pos += short_opcode_info(code[pos]).size) {
+        int target = kj_target(code, pos);
         if (target >= 0 && target <= pos) {
             f.head[target] = 1;
+            f.loop_start[target] = target;
             f.loop_end[target] = pos;
+        }
+    }
+    /* A for-of loop, `for_of_start; goto step; body: ...; step: for_of_next; if_false body`, enters at its step, which
+       the body falls into: a loop head too, from the body to the jump back. */
+    for (int pos = 0; pos < len; pos += short_opcode_info(code[pos]).size) {
+        int next = pos + short_opcode_info(code[pos]).size, step = code[pos] == OP_for_of_start ? kj_target(code, next) : -1;
+        if (step > next && step < len && code[step] == OP_for_of_next) {
+            int jump = step + short_opcode_info(code[step]).size, body = kj_target(code, jump);
+            if ((code[jump] == OP_if_false || code[jump] == OP_if_false8) && body > next && body < step) {
+                f.head[step] = 1;
+                f.loop_start[step] = body;
+                f.loop_end[step] = jump;
+            }
         }
     }
     if (ret) {
@@ -2577,6 +2690,7 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
     free(f.home);
     free(f.head);
     free(f.loop_end);
+    free(f.loop_start);
     free(f.posmap);
     free(f.patches);
     free(f.rets);
@@ -3349,14 +3463,15 @@ static JSValue kj_give(kjfunc *k, sv v, JSValue *made)
     }
     case V_ITER: {
         /* the iterator of the array at the next index, as an exit of JavaScriptCore makes it; a done one is undefined */
-        if (v.ca == KJ_DONE)
+        if (v.cb < 2 && v.ca == KJ_DONE)
             return JS_UNDEFINED;
-        JSValue a = v.cb ? js_dup(JS_MKPTR(JS_TAG_OBJECT, k->env.arrays[v.r].obj)) : kj_give(k, (sv){.k = V_LIT, .r = v.r}, made);
+        JSValue a = v.cb == 1 || v.cb == 2 ? js_dup(JS_MKPTR(JS_TAG_OBJECT, k->env.arrays[v.r].obj)) : kj_give(k, (sv){.k = V_LIT, .r = v.r}, made);
         JSValue it = js_create_array_iterator(k->ctx, a, 0, NULL, JS_ITERATOR_KIND_VALUE);
         JS_FreeValue(k->ctx, a);
         if (JS_IsException(it))
             abort();
-        ((JSArrayIteratorData *)JS_GetOpaque(it, JS_CLASS_ARRAY_ITERATOR))->idx = v.ca;
+        ((JSArrayIteratorData *)JS_GetOpaque(it, JS_CLASS_ARRAY_ITERATOR))->idx =
+            v.cb >= 2 ? (uint32_t)k->env.regs[v.ca] : v.ca;
         return it;
     }
     case V_NEXT: return js_dup(JS_MKPTR(JS_TAG_OBJECT, kj_own_object(JS_VALUE_GET_OBJ(k->ctx->class_proto[JS_CLASS_ARRAY_ITERATOR]), JS_ATOM_next)));
@@ -3594,6 +3709,9 @@ static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode 
     return 1;
 }
 
+/* The state of the sequence that spreads the calls of kvik_jit_loop (xorshift32). */
+static _Thread_local uint32_t kj_loop_spread = 2463534242u;
+
 /* Whether a loop of b has compiled code. */
 static int kj_has_loops(JSFunctionBytecode *b)
 {
@@ -3712,6 +3830,9 @@ static int kvik_jit_loop(JSFunctionBytecode *b, JSStackFrame *sf, JSValue **sp, 
         }
     }
     kjloop *run = l->k && empty ? l : NULL;
-    b->kvik_jit_backs = kj_has_loops(b) ? -1 : -KJ_LOOP_SAMPLE;
+    kj_loop_spread ^= kj_loop_spread << 13;
+    kj_loop_spread ^= kj_loop_spread >> 17;
+    kj_loop_spread ^= kj_loop_spread << 5;
+    b->kvik_jit_backs = kj_has_loops(b) ? -1 : -(int32_t)(KJ_LOOP_SAMPLE - 4 + kj_loop_spread % 9);
     return run ? kj_run_loop(run, b, sf, sp, pc, ret) : 0;
 }

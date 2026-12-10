@@ -135,11 +135,12 @@ fn an_argument_of_another_kind_than_the_compiled_one_runs_in_the_interpreter() {
 }
 
 /// A captured number is read again at each entry, and it is a guard when it is not a number. A fraction where the
-/// compiled code saw an integer, and a captured function, which the JIT inlines, are read again too.
+/// compiled code saw an integer, and a captured function, which the JIT inlines, are read again too, also through a local
+/// that a function argument was written to.
 #[test]
 fn a_captured_variable_that_changed_is_read_again_and_one_that_left_the_subset_fails_the_guard() {
     guarded("capture_number", &["f"]);
-    guarded("capture_function", &["useh"]);
+    guarded("capture_function", &["useh", "viaLocal"]);
 }
 
 /// A captured typed array that becomes another class (the stores of a `Float32Array` round, those of a `Float64Array` do
@@ -861,4 +862,27 @@ fn a_hot_loop_compiles_by_itself_and_leaves_in_the_frame_of_the_interpreter() {
         on.stderr
     );
     assert_eq!(lines(&on, "compiled", "guarded", true), 0, "{}", on.stderr);
+}
+
+/// A for-of loop over a plain array or an array literal compiles: its iterator is an index in a register, the length of
+/// the array is read again at each step, and break, continue, and destructuring work as the interpreter does. An exit
+/// gives the interpreter an array iterator at that index. An array with its own `Symbol.iterator`, or a changed
+/// `Array.prototype[Symbol.iterator]`, keeps the code out.
+#[test]
+fn a_for_of_loop_over_an_array_compiles_with_its_index_in_a_register() {
+    let on = on_and_off("forof", &[]);
+    for function in ["sum", "pairs", "nested", "mixed", "grow", "count", "sides", "empty"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    for function in ["mixed", "grow", "sides"] {
+        assert!(logged(&on, "left", function), "{function}:\n{}", on.stderr);
+    }
+    assert!(
+        on.stderr
+            .lines()
+            .any(|line| line.contains("compiled <top level> (")
+                && line.contains("forof.mjs:1:1): the loop at line 63: ")),
+        "{}",
+        on.stderr
+    );
 }
