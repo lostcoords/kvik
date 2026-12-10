@@ -42,8 +42,15 @@ stderr. A program that imports no `kvik:tui` does not touch the terminal.
 
 ### The JIT
 
-Hot functions of a numeric subset run as machine code, from their second call. The subset is in the comment at the
-top of `crates/kvik-engine-sys/jit/compile.c`.
+Hot functions of a numeric subset run as machine code, from their second call. The subset, and the rules of when
+and how much it compiles, are in the comment at the top of `crates/kvik-engine-sys/jit/compile.c`. In short:
+
+- A function compiles at its second call, unless it is small and has no loop. A loop in a function that runs once,
+  such as the top level of a module, stays in the interpreter.
+- Compiled code checks the kinds of its values at each call. Code whose checks keep failing is dropped, and the
+  function tries again at its 64th and 1024th call.
+- Inlining, the size of one function, and the size of all compiled code have limits; past them, code stays in the
+  interpreter.
 
 - `--jitless` runs every function in the interpreter, as `node --jitless` does.
 - `--jit-report` prints a report to stderr at exit: the share of samples in compiled code, in the interpreter, and in

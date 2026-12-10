@@ -14,7 +14,21 @@
    from there in the frame of the call, with one frame for each inlined function, as compiled code left them.
 
    kvik_jit_configure turns the JIT off (kvik --jitless) and turns on the report of report.c (--jit-report).
-   KVIK_JIT_LOG=1 prints each decision to stderr, and KVIK_JIT_MIN_OPS sets the smallest function that compiles. */
+   KVIK_JIT_LOG=1 prints each decision to stderr, and KVIK_JIT_MIN_OPS sets the smallest function that compiles.
+
+   The policy: when to compile, and how much. Each number is a constant below; change it here, with its reason.
+   - Compile at the 2nd call (kj_waits), specialized on the kinds of that call. A method JIT with guards can compile
+     early, because a refusal costs microseconds and a wrong guess only fails a guard. (LuaJIT, a tracing JIT, waits for
+     56 loop iterations; V8 waits for about 400 calls, until its type feedback settles.)
+   - A function under kj_min_ops IR ops with no loop stays in the interpreter: the entry of compiled code costs more.
+   - Compiled code whose guards fail more than KJ_DROP_MISSES times, and more often than they hold, is dropped. A
+     refusal or drop for a kind retries at the 64th and 1024th call (kinds of early calls differ, as a null before the
+     first frame), then the function stays in the interpreter for good.
+   - Inlining: KJ_MAX_DEPTH levels, and KJ_SMALL_BYTECODE-sized callees two more. A call past it is an exit on a path
+     that may not run, else the function is refused.
+   - One function: at most KJ_MAX_OPS IR ops and KJ_MAX_REGS registers, so a compile stays in the milliseconds.
+   - All compiled code: KJ_CODE_BUDGET bytes, then no function compiles any more.
+   - No OSR: a loop in a function that runs once (a top level, a main()) stays in the interpreter. */
 
 #include <pthread.h>
 #include <stdarg.h>

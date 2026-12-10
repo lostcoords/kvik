@@ -11,3 +11,4 @@ recipe after `$V build`, `$V doctor`, and `$V new-run` (see ../SKILL.md).
 - [fetch](./fetch.md): a local server and HTTPS.
 - [kvik test](./test.md): the report, a failure, `--filter`.
 - [kvik compile](./compile.md): one executable that runs from memory, its signature, `--include`.
+- [The JIT](./jit.md): the same output with `--jitless`, a compiled function, `--jit-report`, the checks of a JIT change.

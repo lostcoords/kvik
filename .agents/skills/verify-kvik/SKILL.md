@@ -1,6 +1,6 @@
 ---
 name: verify-kvik
-description: Drive the real kvik binary (the CLI of this repo, a JavaScript and TypeScript runtime) from a shell and prove a behavior with evidence — kvik <file>, exit codes, node:fs, node:child_process, fetch, kvik test, kvik compile. Use after a change to kvik, before calling the work done, or to reproduce a bug the way a user meets it. Not for kvik:tui screens yet (needs tmux, KVIK-1).
+description: Drive the real kvik binary (the CLI of this repo, a JavaScript and TypeScript runtime) from a shell and prove a behavior with evidence — kvik <file>, the JIT, exit codes, node:fs, node:child_process, fetch, kvik test, kvik compile. Use after a change to kvik, before calling the work done, or to reproduce a bug the way a user meets it. Not for kvik:tui screens yet (needs tmux, KVIK-1).
 ---
 
 # verify-kvik
