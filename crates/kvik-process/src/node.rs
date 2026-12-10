@@ -47,10 +47,19 @@ fn arch() -> &'static str {
 }
 
 /// Send `signal` as `kill(2)` does: to the process `pid`, to the process group of the current process for 0, and to
-/// the group `-pid` for a negative `pid`.
+/// the group `-pid` for a negative `pid`. A signal to this process goes to the calling thread, the thread of the
+/// script, so it acts before `kill` returns, as in Node; `kill(2)` could give it to a thread that runs only later.
+#[expect(unsafe_code, reason = "pthread_kill gets the calling thread from pthread_self")]
 fn kill(pid: i32, signal: Signal) -> rustix::io::Result<()> {
     match pid {
         0 => rustix::process::kill_current_process_group(signal),
+        pid if pid == rustix::process::getpid().as_raw_nonzero().get() => {
+            // SAFETY: the calling thread is alive, and pthread_kill only queues `signal` on it.
+            match unsafe { libc::pthread_kill(libc::pthread_self(), signal.as_raw()) } {
+                0 => Ok(()),
+                errno => Err(rustix::io::Errno::from_raw_os_error(errno)),
+            }
+        }
         pid if pid > 0 => rustix::process::kill_process(Pid::from_raw(pid).ok_or(rustix::io::Errno::SRCH)?, signal),
         pid => rustix::process::kill_process_group(group(pid)?, signal),
     }
