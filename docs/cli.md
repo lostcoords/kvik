@@ -237,8 +237,11 @@ same exit behavior as `kvik <file>`.
 
 ## Current decisions
 
-- Compiled programs on macOS use an ad-hoc signature. `kvik compile` removes the signature of the copied binary,
-  appends the payload, grows `__LINKEDIT`, and signs with `codesign --force -s -`. A universal binary stops the
-  compile.
+- Compiled programs on macOS use an ad-hoc signature, made without `codesign`, so any host can make it. `kvik compile`
+  cuts the copied binary at its code signature, appends the payload, grows `__LINKEDIT`, and writes a new signature as
+  the linker does: one CodeDirectory with the flags adhoc and linker-signed, a SHA-256 hash of each 4 KiB page, and
+  the output file name as its identifier. A binary without a signature, such as an x86_64 build, gives an unsigned
+  output. A universal binary stops the compile. To ship a program, sign it again with `codesign` and your identity; a
+  notarized program needs the `com.apple.security.cs.allow-jit` entitlement for the JIT.
 - `kvik <file>` ends at the first uncaught fault with code 1. A host can choose another response through
   `set_fault_function`.

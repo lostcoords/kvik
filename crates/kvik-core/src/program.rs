@@ -2,8 +2,8 @@
 //! `kvik` binary. A start of the binary finds the program at its end and runs it from memory.
 //!
 //! The appended block is `padding | payload | stamp | stamp length (u32) | payload length (u64) | MAGIC`, little-endian.
-//! The padding ends the block at an offset that is a multiple of 16, where `codesign` puts the signature. On macOS the
-//! code signature comes after the block, inside `__LINKEDIT`.
+//! The padding ends the block at an offset that is a multiple of 16, where the code signature of a Mach-O file starts.
+//! On macOS the code signature comes after the block, inside `__LINKEDIT`.
 //!
 //! The payload is the entry, the modules (each one its path below the folder of the program, and its bytecode or its
 //! JavaScript), the texts (JSON, typed imports, and package manifests), and aliases for absolute references and
@@ -17,7 +17,8 @@ use std::fmt;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+
+use sha2::{Digest, Sha256};
 
 use crate::resolve::{Format, Kind, Resolved, Resolvers};
 
@@ -124,6 +125,28 @@ const LC_SEGMENT_64: u32 = 0x19;
 const LC_CODE_SIGNATURE: u32 = 0x1d;
 /// The page of a segment of an arm64 Mach-O file.
 const MACH_O_PAGE: u64 = 0x4000;
+/// The file type of a Mach-O executable.
+const MH_EXECUTE: u32 = 2;
+/// The CPU type of an arm64 Mach-O file, which macOS runs only with a code signature.
+const CPU_ARM64: u32 = 0x0100_000c;
+/// The magic number of the `SuperBlob` of an ad-hoc code signature, which holds one `CodeDirectory`.
+const SUPER_BLOB: u32 = 0xfade_0cc0;
+/// The magic number of a `CodeDirectory`.
+const CODE_DIRECTORY: u32 = 0xfade_0c02;
+/// The version of the `CodeDirectory` that the linker writes, with its execSeg fields.
+const CODE_DIRECTORY_VERSION: u32 = 0x2_0400;
+/// The flags adhoc and linker-signed.
+const CODE_DIRECTORY_FLAGS: u32 = 0x2_0002;
+/// The page that each hash of a `CodeDirectory` covers.
+const CODE_PAGE: usize = 4096;
+/// The size of a hash, its kind (SHA-256), the platform (none), and the page size as a power of 2.
+const CODE_HASH_FIELDS: [u8; 4] = [32, 2, 0, 12];
+/// The bytes of the unused fields of a `CodeDirectory`: two spares, the scatter, the team, and the 64-bit limit.
+const CODE_DIRECTORY_UNUSED: usize = 24;
+/// The bytes of the `SuperBlob` before its `CodeDirectory`.
+const SUPER_BLOB_HEADER: u32 = 20;
+/// The bytes of the fields of a `CodeDirectory` before its identifier.
+const CODE_DIRECTORY_HEADER: u32 = 88;
 
 /// One module of a compiled program.
 #[derive(Debug, Clone)]
@@ -384,13 +407,13 @@ impl Program {
             .map(|(path, module)| (PathBuf::from(path), virtual_name(module)))
     }
 
-    /// Write to `output` a copy of the executable `binary` with this program at its end. On macOS the copy gets an
-    /// ad-hoc signature: the program goes inside `__LINKEDIT`, and `codesign` signs the copy.
+    /// Write to `output` a copy of the executable `binary` with this program at its end. In a Mach-O file the program
+    /// goes inside `__LINKEDIT`, and a signed binary gives a copy with a new ad-hoc signature, made on any host.
     ///
     /// # Errors
     ///
-    /// Returns a [`CompileError`] when a file cannot be read or written, when `binary` is a universal Mach-O file, and
-    /// when `codesign` fails.
+    /// Returns a [`CompileError`] when a file cannot be read or written, when `binary` is no kvik binary of this
+    /// engine, a universal Mach-O file, or a Mach-O file that cannot take the program.
     pub fn write_executable(&self, binary: &Path, output: &Path) -> Result<(), CompileError> {
         let written = |error: io::Error| CompileError(format!("cannot write {}: {error}", output.display()));
         let mut bytes = std::fs::read(binary)
@@ -406,22 +429,46 @@ impl Program {
             )));
         }
         let mach_o = magic == Some(MACH_O_64);
-        if mach_o {
-            std::fs::write(output, &bytes).map_err(written)?;
-            codesign(&["--remove-signature"], output)?;
-            bytes = std::fs::read(output).map_err(written)?;
+        let signature = if mach_o {
+            commands_of(&bytes)
+                .find(|(command, at)| {
+                    *command == LC_CODE_SIGNATURE && u32_at(&bytes, at + 4).is_some_and(|size| size >= 16)
+                })
+                .map(|(_, at)| at)
+        } else {
+            None
+        };
+        if let Some(at) = signature {
+            let commands_end = u32_at(&bytes, 20).map_or(usize::MAX, |size| 32 + size as usize);
+            let start = u32_at(&bytes, at + 8).map_or(0, |start| start as usize);
+            let size = u32_at(&bytes, at + 12).map_or(0, |size| size as usize);
+            if start < commands_end || start + size != bytes.len() {
+                return Err(CompileError(format!(
+                    "{} has a code signature that does not end the file",
+                    binary.display()
+                )));
+            }
+            bytes.truncate(start);
+        } else if mach_o && u32_at(&bytes, 4) == Some(CPU_ARM64) {
+            return Err(CompileError(format!(
+                "{} is an arm64 binary without a code signature, so its copy would not run: give a signed one",
+                binary.display()
+            )));
         }
         let block = self.encode(bytes.len());
         bytes.extend_from_slice(&block);
-        if mach_o {
-            grow_link_edit(&mut bytes)?;
+        match signature {
+            Some(at) => {
+                let identifier = output
+                    .file_name()
+                    .map_or_default(|name| name.to_string_lossy().into_owned());
+                sign(&mut bytes, at, &identifier)?;
+            }
+            None if mach_o => grow_link_edit(&mut bytes)?,
+            None => {}
         }
         std::fs::write(output, &bytes).map_err(written)?;
-        executable(output).map_err(written)?;
-        if mach_o {
-            codesign(&["--force", "--sign", "-"], output)?;
-        }
-        Ok(())
+        executable(output).map_err(written)
     }
 
     /// The block that goes at the end of an executable of `start` bytes.
@@ -749,28 +796,92 @@ fn block_end(file: &mut File) -> io::Result<u64> {
     Ok(signature.map_or(length, u64::from))
 }
 
-/// Grow the segment `__LINKEDIT` of the unsigned Mach-O file `bytes` to its end, so it holds the block of the program
-/// and `codesign` takes the file.
+/// Grow the segment `__LINKEDIT` of the Mach-O file `bytes` to its end, so it holds the block of the program and the
+/// code signature.
 fn grow_link_edit(bytes: &mut [u8]) -> Result<(), CompileError> {
     let refused = || CompileError("the binary has no __LINKEDIT segment at its end".to_owned());
-    let count = u32_at(bytes, 16).ok_or_else(refused)?;
-    let size = usize::try_from(u32_at(bytes, 20).ok_or_else(refused)?).map_err(|_| refused())?;
-    let commands = bytes.get(32..32 + size).ok_or_else(refused)?;
-    let at = load_commands(commands, count)
-        .find(|(command, at)| {
-            *command == LC_SEGMENT_64
-                && commands
-                    .get(at + 8..at + 24)
-                    .is_some_and(|name| name.starts_with(b"__LINKEDIT\0"))
-        })
-        .map(|(_, at)| 32 + at)
-        .ok_or_else(refused)?;
+    let at = segment(bytes, b"__LINKEDIT\0").ok_or_else(refused)?;
     let file_offset = u64_at(bytes, at + 40).ok_or_else(refused)?;
     let file_size = (bytes.len() as u64).checked_sub(file_offset).ok_or_else(refused)?;
     let vm_size = file_size.next_multiple_of(MACH_O_PAGE);
     bytes[at + 32..at + 40].copy_from_slice(&vm_size.to_le_bytes());
     bytes[at + 48..at + 56].copy_from_slice(&file_size.to_le_bytes());
     Ok(())
+}
+
+/// Sign the Mach-O file `bytes` ad hoc with `identifier`, as the linker does: the signature goes at its end, where its
+/// load command `LC_CODE_SIGNATURE` at `command` points, and `__LINKEDIT` grows to hold it. The load commands are final
+/// before the hashes, because the first page holds them.
+fn sign(bytes: &mut Vec<u8>, command: usize, identifier: &str) -> Result<(), CompileError> {
+    let too_large = || CompileError("the program is too large for a Mach-O code signature".to_owned());
+    let word = |value: usize| u32::try_from(value).map_err(|_| too_large());
+    let limit = bytes.len();
+    let pages = limit.div_ceil(CODE_PAGE);
+    let hashes_at = CODE_DIRECTORY_HEADER as usize + identifier.len() + 1;
+    let directory_length = hashes_at + pages * 32;
+    let blob_length = SUPER_BLOB_HEADER as usize + directory_length;
+    let size = blob_length.next_multiple_of(16);
+    bytes[command + 8..command + 12].copy_from_slice(&word(limit)?.to_le_bytes());
+    bytes[command + 12..command + 16].copy_from_slice(&word(size)?.to_le_bytes());
+    bytes.resize(limit + size, 0);
+    grow_link_edit(bytes)?;
+    let no_text = || CompileError("the binary has no __TEXT segment".to_owned());
+    let text = segment(bytes, b"__TEXT\0").ok_or_else(no_text)?;
+    let text_offset = u64_at(bytes, text + 40).ok_or_else(no_text)?;
+    let text_size = u64_at(bytes, text + 48).ok_or_else(no_text)?;
+    let main = u64::from(u32_at(bytes, 12) == Some(MH_EXECUTE));
+
+    let mut blob = Vec::with_capacity(blob_length);
+    for field in [SUPER_BLOB, word(blob_length)?, 1, 0, SUPER_BLOB_HEADER] {
+        blob.extend_from_slice(&field.to_be_bytes());
+    }
+    let directory = [
+        CODE_DIRECTORY,
+        word(directory_length)?,
+        CODE_DIRECTORY_VERSION,
+        CODE_DIRECTORY_FLAGS,
+        word(hashes_at)?,
+        CODE_DIRECTORY_HEADER,
+        0,
+        word(pages)?,
+        word(limit)?,
+    ];
+    for field in directory {
+        blob.extend_from_slice(&field.to_be_bytes());
+    }
+    blob.extend_from_slice(&CODE_HASH_FIELDS);
+    blob.extend_from_slice(&[0; CODE_DIRECTORY_UNUSED]);
+    for field in [text_offset, text_size, main] {
+        blob.extend_from_slice(&field.to_be_bytes());
+    }
+    blob.extend_from_slice(identifier.as_bytes());
+    blob.push(0);
+    for page in bytes[..limit].chunks(CODE_PAGE) {
+        blob.extend_from_slice(&Sha256::digest(page));
+    }
+    bytes[limit..limit + blob.len()].copy_from_slice(&blob);
+    Ok(())
+}
+
+/// The offset of the load command of the segment `name`, with its NUL, in the Mach-O file `bytes`.
+fn segment(bytes: &[u8], name: &[u8]) -> Option<usize> {
+    commands_of(bytes)
+        .find(|(command, at)| {
+            *command == LC_SEGMENT_64
+                && u32_at(bytes, at + 4).is_some_and(|size| size >= 72)
+                && bytes.get(at + 8..at + 24).is_some_and(|field| field.starts_with(name))
+        })
+        .map(|(_, at)| at)
+}
+
+/// Each load command of the Mach-O file `bytes`: its kind and its offset in the file.
+fn commands_of(bytes: &[u8]) -> impl Iterator<Item = (u32, usize)> {
+    let count = u32_at(bytes, 16).unwrap_or(0);
+    let size = u32_at(bytes, 20)
+        .and_then(|size| usize::try_from(size).ok())
+        .unwrap_or(0);
+    let commands = bytes.get(32..32 + size).unwrap_or_default();
+    load_commands(commands, count).map(|(command, at)| (command, 32 + at))
 }
 
 /// Each load command of `commands`: its kind and its offset.
@@ -780,7 +891,7 @@ fn load_commands(commands: &[u8], count: u32) -> impl Iterator<Item = (u32, usiz
         let command = u32_at(commands, at)?;
         let size = usize::try_from(u32_at(commands, at + 4)?)
             .ok()
-            .filter(|size| *size > 0)?;
+            .filter(|size| *size >= 8 && at + *size <= commands.len())?;
         let found = (command, at);
         at += size;
         Some(found)
@@ -793,25 +904,6 @@ fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
 
 fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
-}
-
-/// Run `codesign` with `arguments` on `file`.
-fn codesign(arguments: &[&str], file: &Path) -> Result<(), CompileError> {
-    let output = Command::new("codesign")
-        .args(arguments)
-        .arg(file)
-        .output()
-        .map_err(|error| CompileError(format!("cannot run codesign: {error}")))?;
-    if output.status.success() {
-        Ok(())
-    } else {
-        Err(CompileError(format!(
-            "codesign {} {} failed: {}",
-            arguments.join(" "),
-            file.display(),
-            String::from_utf8_lossy(&output.stderr).trim()
-        )))
-    }
 }
 
 /// Let each user run `file`.
@@ -830,7 +922,12 @@ fn executable(file: &Path) -> io::Result<()> {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use super::{MARKED, MARKER, Program, common_folder, stamp};
+    use sha2::{Digest, Sha256};
+
+    use super::{
+        CODE_PAGE, CPU_ARM64, LC_CODE_SIGNATURE, LC_SEGMENT_64, MACH_O_64, MACH_O_PAGE, MARKED, MARKER, MH_EXECUTE,
+        Program, commands_of, common_folder, segment, stamp, u32_at, u64_at,
+    };
 
     #[test]
     fn the_common_folder_holds_each_path() {
@@ -880,6 +977,127 @@ mod tests {
             .unwrap_err();
 
         (error.to_string(), folder.join("app").exists())
+    }
+
+    /// The load command of a 64-bit segment `name` that maps `size` bytes from `offset`.
+    fn segment_command(name: &[u8], offset: u64, size: u64) -> Vec<u8> {
+        let mut command = [LC_SEGMENT_64.to_le_bytes(), 72_u32.to_le_bytes()].concat();
+        let mut field = [0; 16];
+        field[..name.len()].copy_from_slice(name);
+        command.extend_from_slice(&field);
+        for value in [offset, size, offset, size] {
+            command.extend_from_slice(&value.to_le_bytes());
+        }
+        command.extend_from_slice(&[0; 16]);
+        command
+    }
+
+    /// An arm64 Mach-O executable with the stamp of this kvik in `__TEXT`, data that is not zero in `__LINKEDIT`, and
+    /// at its end an old code signature of `signature` bytes, or none.
+    fn mach_o(signature: Option<u32>) -> Vec<u8> {
+        let (text, link_edit) = (0x4000_u64, 5008_u64);
+        let old = signature.unwrap_or(0);
+        let mut commands = segment_command(b"__TEXT", 0, text);
+        commands.extend(segment_command(b"__LINKEDIT", text, link_edit + u64::from(old)));
+        if let Some(size) = signature {
+            for field in [LC_CODE_SIGNATURE, 16, u32::try_from(text + link_edit).unwrap(), size] {
+                commands.extend_from_slice(&field.to_le_bytes());
+            }
+        }
+        let count = 2 + u32::from(signature.is_some());
+        let mut bytes = Vec::new();
+        let header = [
+            MACH_O_64,
+            CPU_ARM64,
+            0,
+            MH_EXECUTE,
+            count,
+            u32::try_from(commands.len()).unwrap(),
+            0,
+            0,
+        ];
+        for field in header {
+            bytes.extend_from_slice(&field.to_le_bytes());
+        }
+        bytes.extend(commands);
+        bytes.extend(crate::testing::binary());
+        bytes.resize(usize::try_from(text).unwrap(), 0xab);
+        bytes.resize(usize::try_from(text + link_edit).unwrap(), 0xcd);
+        bytes.resize(bytes.len() + old as usize, 0xef);
+        bytes
+    }
+
+    fn be32(bytes: &[u8], at: usize) -> usize {
+        u32::from_be_bytes(bytes[at..at + 4].try_into().unwrap()) as usize
+    }
+
+    #[test]
+    fn a_mach_o_copy_gets_a_signature_that_covers_each_byte_before_it_and_ends_the_file() {
+        let folder = crate::testing::folder("a_mach_o_copy_gets_a_signature");
+        std::fs::write(folder.join("main.js"), "console.log(1);\n").unwrap();
+        std::fs::write(folder.join("binary"), mach_o(Some(300))).unwrap();
+        let program = Program::compile(&folder.join("main.js"), &[]).unwrap();
+
+        program
+            .write_executable(&folder.join("binary"), &folder.join("app"))
+            .unwrap();
+
+        let bytes = std::fs::read(folder.join("app")).unwrap();
+        let (_, command) = commands_of(&bytes)
+            .find(|(command, _)| *command == LC_CODE_SIGNATURE)
+            .unwrap();
+        let start = u32_at(&bytes, command + 8).unwrap() as usize;
+        let size = u32_at(&bytes, command + 12).unwrap() as usize;
+        assert_eq!((start + size, start % 16), (bytes.len(), 0));
+        assert_ne!(start % CODE_PAGE, 0, "the last hashed page is partial");
+        let directory = &bytes[start + be32(&bytes, start + 16)..];
+        assert_eq!(
+            (be32(directory, 32), be32(directory, 28)),
+            (start, start.div_ceil(CODE_PAGE))
+        );
+        for (page, hash) in bytes[..start].chunks(CODE_PAGE).enumerate() {
+            let at = be32(directory, 16) + page * 32;
+            assert_eq!(&directory[at..at + 32], Sha256::digest(hash).as_slice(), "page {page}");
+        }
+        let link_edit = segment(&bytes, b"__LINKEDIT\0").unwrap();
+        let (vm_size, offset, file_size) = (
+            u64_at(&bytes, link_edit + 32).unwrap(),
+            u64_at(&bytes, link_edit + 40).unwrap(),
+            u64_at(&bytes, link_edit + 48).unwrap(),
+        );
+        assert_eq!(offset + file_size, bytes.len() as u64);
+        assert!(vm_size % MACH_O_PAGE == 0 && vm_size >= file_size);
+        assert_eq!(
+            Program::read(&folder.join("app")).unwrap().unwrap().entry(),
+            program.entry()
+        );
+    }
+
+    #[test]
+    fn an_arm64_binary_without_a_signature_is_refused() {
+        let (error, written) = write_onto("an_arm64_binary_without_a_signature_is_refused", &mach_o(None));
+
+        assert!(
+            error.ends_with(
+                "binary is an arm64 binary without a code signature, so its copy would not run: give a signed one"
+            ),
+            "{error}"
+        );
+        assert!(!written);
+    }
+
+    #[test]
+    fn a_signature_that_does_not_end_the_file_is_refused() {
+        let mut binary = mach_o(Some(300));
+        binary.extend_from_slice(b"more");
+
+        let (error, written) = write_onto("a_signature_that_does_not_end_the_file_is_refused", &binary);
+
+        assert!(
+            error.ends_with("binary has a code signature that does not end the file"),
+            "{error}"
+        );
+        assert!(!written);
     }
 
     #[test]
