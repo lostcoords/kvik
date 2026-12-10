@@ -9,6 +9,8 @@ tag `vX.Y.Z`. After the release, set the next `X.Y.Z-dev` version and add a new 
 
 ### Features
 
+- `kvik compile --target <name>` cross-compiles for `linux-x64`, `linux-arm64`, `darwin-x64`, or `darwin-arm64`: it
+  downloads the kvik of the same release for that platform, checks it against `SHA256SUMS`, and keeps it in the cache.
 - `kvik compile --target-binary <path>` writes the program onto a kvik binary of another platform, such as the macOS
   arm64 kvik on a Linux host. The binary must have the engine stamp of the running kvik.
 - `kvik compile` signs macOS arm64 output itself, without `codesign`, so any host can make it.

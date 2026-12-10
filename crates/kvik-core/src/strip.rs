@@ -77,15 +77,24 @@ impl Cache {
 /// The cache key of `source`: the lowercase hex SHA-256 of each text of [`kvik_build::STRIP_SOURCES`] and of the
 /// source, each one after a zero byte.
 fn key(source: &str) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-
     let mut hasher = Sha256::new();
     for text in kvik_build::STRIP_SOURCES.iter().chain([&source]) {
         hasher.update([0]);
         hasher.update(text.as_bytes());
     }
-    hasher
-        .finalize()
+    hex(&hasher.finalize())
+}
+
+/// The SHA-256 of `bytes` in lowercase hex, as `sha256sum` writes it.
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+/// `bytes` in lowercase hex.
+fn hex(bytes: &[u8]) -> String {
+    const DIGITS: &[u8; 16] = b"0123456789abcdef";
+
+    bytes
         .iter()
         .flat_map(|byte| [DIGITS[usize::from(byte >> 4)], DIGITS[usize::from(byte & 0x0f)]])
         .map(char::from)

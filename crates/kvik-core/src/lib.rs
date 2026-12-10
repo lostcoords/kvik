@@ -37,7 +37,8 @@ pub use error::{Error, Level, ScriptError};
 pub use extension::Extension;
 pub use loader::BakedModules;
 pub use program::{CompileError, Program};
-pub use runtime::{Handle, NativeGroup, Options, Runtime, THREAD_STACK};
+pub use runtime::{Handle, NativeGroup, Options, Runtime, THREAD_STACK, cache_folder};
+pub use strip::sha256_hex;
 
 /// The engine API, for the natives of a host.
 pub use kvik_engine as engine;

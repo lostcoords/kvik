@@ -17,7 +17,7 @@ The commands in this document describe the `kvik` binary.
 ```text
 kvik [--jitless] [--jit-report] <file> [arguments...]
 kvik test [--jitless] [flags] [patterns...]
-kvik compile [--output <path>] [--include <path>]... [--target-binary <path>] <file>
+kvik compile [--output <path>] [--include <path>]... [--target <name> | --target-binary <path>] <file>
 kvik --version
 kvik --help
 ```
@@ -186,8 +186,17 @@ shards, and the `tap`, `dot`, and `junit` reporters. A test that a running test 
 2. Strip each `.ts` and `.mts` file and compile each ES module to QuickJS bytecode. A module with an import with attributes goes
    in as JavaScript and compiles at the start, because QuickJS-NG bytecode drops import attributes; a CommonJS file
    goes in as its source. A `require()` that a `try` guards, an `import()` that is caught, and a native addon keep the error that they give at run time instead of stopping the compile; native addons do not run. A static import of a `.json` file without `type: "json"` stops the compile; a dynamic one keeps its run-time error `ERR_IMPORT_ATTRIBUTE_MISSING`.
-3. Copy the running `kvik` binary, or the one that `--target-binary` names, to the output and add the bytecode and a
-   trailer to it.
+3. Copy the running `kvik` binary, or the one of `--target` or `--target-binary`, to the output and add the bytecode
+   and a trailer to it.
+
+`--target <name>` cross-compiles for `linux-x64`, `linux-arm64`, `darwin-x64`, or `darwin-arm64`, as Bun's `--target`
+does. It downloads the binary `kvik-<rust target>` of the GitHub release of the running version, checks it against
+the `SHA256SUMS` of that release, and keeps it in `kvik/targets/v<version>` of an absolute `$XDG_CACHE_HOME`, else of
+`~/.cache`, so a later compile needs no network. It follows the redirects of GitHub, but not one from `https` to `http`.
+The program compiles first, so a fault in it costs no download. A development build (a version with `-dev`) has no
+release, and stops with an error that names `--target-binary`. `KVIK_RELEASES` replaces the base URL
+`https://github.com/lostcoords/kvik/releases/download`, for a mirror; a mirror keeps its downloads in a folder of its
+own.
 
 `--target-binary <path>` cross-compiles: the program runs on the platform of that binary, such as the macOS arm64
 `kvik` on a Linux host. The bytecode does not depend on the platform, so the target binary needs only the engine

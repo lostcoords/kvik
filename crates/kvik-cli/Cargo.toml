@@ -15,10 +15,12 @@ path = "src/main.rs"
 
 [dependencies]
 kvik = { path = "../kvik", features = ["fetch", "fs", "net", "process", "test", "tui"] }
+kvik-http.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [dev-dependencies]
 kvik-core = { workspace = true, features = ["testing"] }
+tokio = { workspace = true, features = ["io-util", "net"] }
 libc = "0.2"
 
 [lints]

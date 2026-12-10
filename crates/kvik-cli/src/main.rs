@@ -9,10 +9,12 @@ use std::process::ExitCode;
 
 use kvik::{Options, Program, Runtime};
 
+mod target;
+
 const USAGE: &str = "\
 Usage: kvik [--jitless] [--jit-report] <file> [arguments...]
        kvik test [--jitless] [--test-name-pattern <pattern>] [--test-only] [patterns...]
-       kvik compile [--output <path>] [--include <path>]... [--target-binary <path>] <file>
+       kvik compile [--output <path>] [--include <path>]... [--target <name> | --target-binary <path>] <file>
 
 Run <file>, a .ts or .js file. Each argument after <file> goes to the program.
   --jitless     Run each function in the interpreter, as node --jitless does.
@@ -29,6 +31,8 @@ Commands:
   compile <file>             Write one executable that runs <file>.
                              -o, --output <path>     The executable. The default is inferred from the name of <file>.
                              --include <path>        Add a module that no static import reaches. It can repeat.
+                             --target <name>         Build for linux-x64, linux-arm64, darwin-x64, or darwin-arm64:
+                                                     download the kvik of this release for it, once.
                              --target-binary <path>  Build on this kvik binary, such as one for another platform.
 
 Options:
@@ -55,10 +59,27 @@ enum Command {
         output: Option<PathBuf>,
         includes: Vec<PathBuf>,
         /// The kvik binary that the executable copies; the default is the running one.
-        binary: Option<PathBuf>,
+        binary: Option<Binary>,
     },
     Help,
     Version,
+}
+
+/// The kvik binary that `kvik compile` copies, other than the running one.
+#[derive(Debug, PartialEq, Eq)]
+enum Binary {
+    /// The release binary of a platform: `--target`.
+    Target(String),
+    /// A binary file: `--target-binary`.
+    File(PathBuf),
+}
+
+/// Set `binary` to `chosen`, the first time that compile gets `--target` or `--target-binary`.
+fn choose(binary: &mut Option<Binary>, chosen: Binary) -> Result<(), String> {
+    match binary.replace(chosen) {
+        Some(_) => Err("compile takes one --target or --target-binary".to_owned()),
+        None => Ok(()),
+    }
 }
 
 /// The command of `arguments`, which have no program name: a command such as `test`, or else a program to run, as
@@ -88,11 +109,22 @@ fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, String> {
                     flag if flag.starts_with("--output=") => output = Some(PathBuf::from(&flag["--output=".len()..])),
                     "--include" => includes.push(PathBuf::from(arguments.next().ok_or("--include needs a path")?)),
                     flag if flag.starts_with("--include=") => includes.push(PathBuf::from(&flag["--include=".len()..])),
+                    "--target" => {
+                        let name = arguments.next().ok_or("--target needs a name")?;
+                        choose(&mut binary, Binary::Target(name))?;
+                    }
+                    flag if flag.starts_with("--target=") => {
+                        choose(&mut binary, Binary::Target(flag["--target=".len()..].to_owned()))?;
+                    }
                     "--target-binary" => {
-                        binary = Some(PathBuf::from(arguments.next().ok_or("--target-binary needs a path")?));
+                        let path = arguments.next().ok_or("--target-binary needs a path")?;
+                        choose(&mut binary, Binary::File(PathBuf::from(path)))?;
                     }
                     flag if flag.starts_with("--target-binary=") => {
-                        binary = Some(PathBuf::from(&flag["--target-binary=".len()..]));
+                        choose(
+                            &mut binary,
+                            Binary::File(PathBuf::from(&flag["--target-binary=".len()..])),
+                        )?;
                     }
                     flag if flag.starts_with('-') => return Err(format!("compile has no option {flag}")),
                     path if file.is_none() => file = Some(path.to_owned()),
@@ -199,7 +231,7 @@ fn main() -> ExitCode {
             output,
             includes,
             binary,
-        } => compile(&file, output, &includes, binary),
+        } => compile(&file, output, &includes, binary).await,
         Command::Help | Command::Version => 0,
     })
 }
@@ -349,7 +381,7 @@ async fn test(args: Vec<String>, flags: Vec<String>) -> i32 {
 
 /// Write the executable of the program `file`, with the modules of `includes`, to `output` or its inferred name, on a
 /// copy of `binary` or of the running kvik, and give the exit code.
-fn compile(file: &str, output: Option<PathBuf>, includes: &[PathBuf], binary: Option<PathBuf>) -> i32 {
+async fn compile(file: &str, output: Option<PathBuf>, includes: &[PathBuf], binary: Option<Binary>) -> i32 {
     let output = match output {
         Some(output) if output.as_os_str().to_string_lossy().ends_with('/') => output.join(inferred_name(file)),
         Some(output) => output,
@@ -359,15 +391,19 @@ fn compile(file: &str, output: Option<PathBuf>, includes: &[PathBuf], binary: Op
         warn(&format!("kvik: {error}"));
         return 1;
     }
-    let written = binary
-        .map_or_else(std::env::current_exe, Ok)
-        .map_err(|error| format!("cannot find the kvik binary: {error}"))
+    let written = match Program::compile(Path::new(file), includes) {
+        Ok(program) => match binary {
+            Some(Binary::Target(name)) => target::binary(&name).await,
+            Some(Binary::File(path)) => Ok(path),
+            None => std::env::current_exe().map_err(|error| format!("cannot find the kvik binary: {error}")),
+        }
         .and_then(|binary| {
-            let program = Program::compile(Path::new(file), includes).map_err(|error| error.to_string())?;
             program
                 .write_executable(&binary, &output)
                 .map_err(|error| error.to_string())
-        });
+        }),
+        Err(error) => Err(error.to_string()),
+    };
     match written {
         Ok(()) => {
             warn(&format!("Compile {file} to {}", output.display()));
@@ -458,7 +494,7 @@ async fn start(
 
 #[cfg(test)]
 mod tests {
-    use super::{Command, inferred_name, parse};
+    use super::{Binary, Command, inferred_name, parse};
 
     fn parsed(line: &[&str]) -> Result<Command, String> {
         parse(line.iter().map(|argument| (*argument).to_owned()))
@@ -512,7 +548,7 @@ mod tests {
                 file: "main.ts".to_owned(),
                 output: Some("out".into()),
                 includes: vec!["a.ts".into(), "b.ts".into()],
-                binary: Some("k".into()),
+                binary: Some(Binary::File("k".into())),
             })
         );
         assert_eq!(
@@ -521,8 +557,21 @@ mod tests {
                 file: "main.ts".to_owned(),
                 output: None,
                 includes: Vec::new(),
-                binary: Some("k".into()),
+                binary: Some(Binary::File("k".into())),
             })
+        );
+        assert_eq!(
+            parsed(&["compile", "--target", "linux-x64", "main.ts"]),
+            Ok(Command::Compile {
+                file: "main.ts".to_owned(),
+                output: None,
+                includes: Vec::new(),
+                binary: Some(Binary::Target("linux-x64".to_owned())),
+            })
+        );
+        assert_eq!(
+            parsed(&["compile", "--target=linux-x64", "--target-binary", "k", "main.ts"]),
+            Err("compile takes one --target or --target-binary".to_owned())
         );
         assert_eq!(
             parsed(&["compile", "main.ts", "other.ts"]),

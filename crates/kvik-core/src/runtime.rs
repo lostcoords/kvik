@@ -51,15 +51,19 @@ pub struct Options {
     pub program: Option<crate::Program>,
 }
 
-/// The cache folder of the default [`Options`].
-fn default_cache() -> PathBuf {
-    let home_cache = || std::env::home_dir().map(|home| home.join(".cache"));
+/// The cache folder of kvik: `kvik` in `$XDG_CACHE_HOME` when it is absolute, else in `~/.cache`, else none.
+pub fn cache_folder() -> Option<PathBuf> {
     std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
         .filter(|folder| folder.is_absolute())
-        .or_else(home_cache)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("kvik")
+        .or_else(|| std::env::home_dir().map(|home| home.join(".cache")))
+        .map(|folder| folder.join("kvik"))
+}
+
+/// The cache folder of the default [`Options`]: `js` in [`cache_folder`], else in the temporary folder.
+fn default_cache() -> PathBuf {
+    cache_folder()
+        .unwrap_or_else(|| std::env::temp_dir().join("kvik"))
         .join("js")
 }
 
