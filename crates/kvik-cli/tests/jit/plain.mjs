@@ -26,7 +26,7 @@ bare(holey, 0); bare(holey, 0)
 holey[10] = 9
 console.log(bare(holey, 0), bare(holey, 3))
 
-// A read that bails after a write would write twice in the interpreter: such code stays in the interpreter.
+// A read that leaves after a write: the interpreter goes on from the read, so it writes once.
 function writes(a, t) { let s = 0; for (let k = 0; k < 1; k++) { t[0] = (t[0] ?? 0) + 1; s += a[k] ?? 0 } return s }
 const t = new Float64Array(1)
 writes([1], t); writes([1], t); writes(["x"], t)

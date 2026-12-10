@@ -52,12 +52,12 @@ function swap(a, i, j) { const x = a[i], y = a[j]; a[i] = y; a[j] = x; return x 
 const s = new Int32Array([1, 2, 3])
 console.log(swap(s, 0, 1), swap(s, 1, 2), swap(s, 0, 5), swap(s, -1, 2), s.join())
 
-// A read after a write could leave after it, and the interpreter would add twice: the function stays there.
+// A read after a write leaves after it: the interpreter goes on from the read, so it adds once.
 function copy(src, dst, n) { for (let i = 0; i < n; i++) dst[i] = (dst[i] ?? 0) + src[i]; return n }
 const into = new Float64Array(4)
 console.log(copy(f64, into, 2), copy(f64, into, 2), copy(f64, into, 4), into.join())
 
-// The same through an inlined read: the caller's write comes first.
+// The same through an inlined read: the caller's frame goes on at its call, and the callee's at its read.
 function peek(a, i) { return a[i] }
 function poke(a, i) { a[0] = i; return peek(a, i) }
 const poked = new Float64Array(2)

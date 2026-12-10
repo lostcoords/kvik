@@ -367,22 +367,13 @@ fn every_typed_array_class_converts_as_the_interpreter_does() {
 
 /// A plain array is read in compiled code while its elements are numbers; an element of another kind, an index past
 /// the end (where the prototype chain answers), a fraction, or an array that left its fast form sends the call to the
-/// interpreter. A read that could bail after a write to an array stays in the interpreter, so a call that runs again
-/// writes once.
+/// interpreter. A read that leaves after a write to an array goes on in the interpreter from the read, so it writes once.
 #[test]
 fn a_plain_array_is_read_by_compiled_code_and_anything_else_runs_in_the_interpreter() {
     let on = on_and_off("plain", &[("KVIK_JIT_MIN_OPS", "0")]);
-    for function in ["land", "bare", "overMixed"] {
+    for function in ["land", "bare", "overMixed", "writes"] {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }
-    assert!(
-        on.stderr
-            .lines()
-            .any(|line| line.starts_with("kvik jit: not compiled writes (")
-                && line.contains("a bail after a write to an array")),
-        "{}",
-        on.stderr
-    );
 }
 
 /// `!` of a comparison keeps NaN apart (!(a < b) is not a >= b), `!x` is true for 0, -0, and NaN, and `== null` and
@@ -446,25 +437,20 @@ fn objects_are_read_and_written_by_compiled_code_while_their_shape_holds() {
     }
 }
 
-/// An operation outside the subset on a path that may not run becomes a bail: the renderer's `writeNumber` compiles
-/// with the `new Uint8Array` of `room` inlined. A bail that could follow a store, or one on every path, keeps the
-/// function in the interpreter.
+/// An operation outside the subset on a path that may not run becomes an exit: the renderer's `writeNumber` compiles
+/// with the `new Uint8Array` of `room` inlined, and an exit after a store goes on from there, so it stores once. An
+/// exit that must start the call again after a store, or one on every path, keeps the function in the interpreter.
 #[test]
 fn an_operation_outside_the_subset_on_a_rare_path_bails_to_the_interpreter() {
     let on = on_and_off("leave", &[]);
-    assert!(logged(&on, "compiled", "writeNumber"), "{}", on.stderr);
+    for function in ["writeNumber", "storeThenLeave"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
     for (function, reason) in [
-        ("storeThenLeave", "a bail after a write to an array"),
+        ("mixedThenLeave", "a bail after a write to an array"),
         ("always", "a bail on every path"),
     ] {
-        let prefix = format!("kvik jit: not compiled {function} (");
-        assert!(
-            on.stderr
-                .lines()
-                .any(|line| line.starts_with(&prefix) && line.contains(reason)),
-            "{function}: {}",
-            on.stderr
-        );
+        assert!(refused(&on, function, reason), "{function}: {}", on.stderr);
     }
 }
 
@@ -523,20 +509,13 @@ fn refused(run: &Run, function: &str, reason: &str) -> bool {
 
 /// A typed-array read without a ?? default reads the element, and leaves for the interpreter at a place that is not one
 /// (past either end, a fraction, NaN, the end of a shrunk or detached buffer): two reads past the end are equal there,
-/// as undefined. A read that could follow a write, also in an inlined function, keeps the function in the interpreter.
-/// The renderer's `same` and `unchanged` compile.
+/// as undefined. A read after a write, also in an inlined function, goes on in the interpreter from the read, so the
+/// write happens once. The renderer's `same` and `unchanged` compile.
 #[test]
 fn a_typed_array_read_without_a_default_leaves_for_the_interpreter_past_the_end() {
     let on = on_and_off("bounds", &[("KVIK_JIT_MIN_OPS", "0")]);
-    for function in ["same", "unchanged", "missing", "swap"] {
+    for function in ["same", "unchanged", "missing", "swap", "copy", "poke"] {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
-    }
-    for function in ["copy", "poke"] {
-        assert!(
-            refused(&on, function, "a bail after a write to an array"),
-            "{function}: {}",
-            on.stderr
-        );
     }
 }
 
@@ -570,4 +549,46 @@ fn booleans_are_returned_and_passed_as_booleans() {
     ] {
         assert!(refused(&on, function, reason), "{function}: {}", on.stderr);
     }
+}
+
+/// Compiled code leaves for the interpreter in the middle of a call, and the interpreter goes on with the frames that
+/// the code had, one for each inlined function: their variables, written parameters, fields and captured variables
+/// written before the exit, a let in its dead zone, comparisons, strings, and Math functions on the stack, a tail call,
+/// and an error that names the inlined callers. A var that a loop wrote, which compiled code never read, makes the
+/// call start again instead.
+#[test]
+fn an_exit_gives_the_interpreter_the_frames_of_the_inlined_functions() {
+    let on = on_and_off("exits", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in [
+        "top", "run", "tdz", "outer", "stacked", "maxed", "tail", "again", "doubled",
+    ] {
+        assert!(left_at(&on, function, false), "{function}:\n{}", on.stderr);
+    }
+    assert!(left_at(&on, "carry", true), "{}", on.stderr);
+}
+
+/// Whether the log says that `function` left its compiled code at exit 0 (the call starts again) or at another exit
+/// (the interpreter goes on from there).
+fn left_at(run: &Run, function: &str, zero: bool) -> bool {
+    let prefix = format!("kvik jit: left {function} (");
+    run.stderr
+        .lines()
+        .any(|line| line.starts_with(&prefix) && line.contains("at exit 0,") == zero)
+}
+
+/// Exits from the review of the side exits: outer frames that hold objects, strings, and arrays, an exit in a loop of
+/// an inlined function, four levels of inlining, a captured function on the stack, a parameter that aliases a local of
+/// the caller, a comparison as an argument, fewer and more arguments than parameters, an error in the outer frame after
+/// the inner one returned, and a function whose code is dropped in its own resumed call. An exit at the end of a long
+/// loop keeps the code; one before any loop iteration is a miss, and such code is dropped.
+#[test]
+fn exits_rebuild_every_frame_and_only_an_early_one_is_a_miss() {
+    let on = on_and_off("frames", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in [
+        "top1", "top2", "top3", "top4", "top5", "top6", "top7", "sum", "out", "f",
+    ] {
+        assert!(left_at(&on, function, false), "{function}:\n{}", on.stderr);
+    }
+    assert!(!logged(&on, "dropped", "sum"), "{}", on.stderr);
+    assert!(logged(&on, "dropped", "early"), "{}", on.stderr);
 }

@@ -22,9 +22,9 @@ enum {
     IR_MIN, IR_MAX, IR_AND, IR_OR, IR_SHL,
     IR_XOR, IR_SAR, IR_SHR, IR_IMUL,
     IR_JNOT,  /* jump when !(a <cond c> b) */
-    IR_LOADJ, /* d = element a of the array of slot c when it is one (and a number, for a plain array), else bail */
+    IR_LOADJ, /* d = element a of the array of slot c when it is one (and a number, for a plain array), else exit t */
     IR_LEN,   /* d = the length of the array of slot c */
-    IR_LEAVE, /* leave with IR_BAIL: an operation outside the subset, on a path that may not run */
+    IR_LEAVE, /* exit t: an operation outside the subset, on a path that may not run */
     IR_CHAR,  /* d = element trunc(a) of the string of slot c (a NaN index is 0), or regs[b] past its ends */
 };
 
@@ -56,9 +56,16 @@ enum { IRA_F32, IRA_I32, IRA_F64, IRA_U8, IRA_I8, IRA_U16, IRA_I16, IRA_U32, IRA
 #define IR_JSV_TAG 8
 enum { IR_TAG_INT = 0, IR_TAG_FLOAT64 = 8 };
 
-/* How a run of the code ends: it returned `ret`, an interrupt stopped it (its error is pending), or a value outside
-   the subset sent the call back to the interpreter, which runs it from the start (the code wrote nothing). */
+/* How a run of the code ends: it returned `ret`, an interrupt stopped it (its error is pending), or it left for the
+   interpreter at exit `exit`. Exit 0 runs the call again from the start (the code wrote nothing); another exit goes on
+   from where the code left, with the registers that the exit names in memory. */
 enum { IR_OK, IR_STOP, IR_BAIL };
+
+/* The registers whose values an exit gives the interpreter. */
+typedef struct {
+    uint16_t *regs;
+    int n;
+} irexit;
 
 /* What the code reads and writes: its registers, its return value, the interrupt counter of the context and the poll
    that each loop head calls when the counter runs out (non-zero: stop), and its arrays. */
@@ -68,6 +75,7 @@ typedef struct irenv {
     int *counter;
     int (*poll)(struct irenv *);
     void *link; /* the return address of the shared slow path of ToInt32 */
+    int exit;   /* the exit that the code took, for IR_BAIL */
     irarr arrays[IR_MAX_ARRAYS];
 } irenv;
 
@@ -78,8 +86,8 @@ typedef int (*irfn)(irenv *env);
    executable memory (a W^X policy, which no later compile escapes). */
 enum { IR_NO_EXEC = 1 };
 /* livein of each register: 1 read at entry, 2 a constant, 4 lives out (in memory when the code ends or stops). */
-int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type, irfn *fn,
-               size_t *size);
+int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, const uint8_t *arr_type, const irexit *exits,
+               irfn *fn, size_t *size);
 void kj_free_code(irfn code);
 /* Give back the executable memory that freed code left. */
 void kj_free_unused(void);

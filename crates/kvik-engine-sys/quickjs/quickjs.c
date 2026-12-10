@@ -1301,7 +1301,9 @@ static JSAtom __JS_NewAtomInit(JSRuntime *rt, const char *str, int len,
 static void JS_FreeAtomStruct(JSRuntime *rt, JSAtomStruct *p);
 static void free_function_bytecode(JSRuntime *rt, JSFunctionBytecode *b);
 /* kvik: the JIT, jit/compile.c */
-static int kvik_jit_call(JSObject *p, JSFunctionBytecode *b, int argc, JSValueConst *argv, JSValue *ret);
+static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode *b, JSValueConst this_obj,
+                         JSValueConst new_target, int argc, JSValueConst *argv, int flags, JSValue *ret);
+static int kvik_jit_resume(JSFunctionBytecode *b, JSStackFrame *sf, JSValue **sp, uint8_t **pc, JSValue *ret);
 static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b);
 static void kvik_jit_mark(JSRuntime *rt, JSFunctionBytecode *b, JS_MarkFunc *mark_func);
 static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
@@ -18119,6 +18121,8 @@ static void close_lexical_var(JSContext *ctx, JSFunctionBytecode *b,
 
 #define JS_CALL_FLAG_COPY_ARGV   (1 << 1)
 #define JS_CALL_FLAG_GENERATOR   (1 << 2)
+/* kvik: the frame goes on where compiled code left it (jit/compile.c) */
+#define JS_CALL_FLAG_KVIK_RESUME (1 << 7)
 
 static JSValue js_call_c_function(JSContext *ctx, JSValueConst func_obj,
                                   JSValueConst this_obj,
@@ -18394,9 +18398,9 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     b = p->u.func.function_bytecode;
 
     /* kvik: run the machine code of the function when it has some and its guards hold */
-    if (b->kvik_jit_state != 2 && !(flags & JS_CALL_FLAG_CONSTRUCTOR)) {
+    if (b->kvik_jit_state != 2 && !(flags & (JS_CALL_FLAG_CONSTRUCTOR | JS_CALL_FLAG_KVIK_RESUME))) {
         JSValue jit_ret;
-        if (kvik_jit_call(p, b, argc, argv, &jit_ret))
+        if (kvik_jit_call(caller_ctx, p, b, this_obj, new_target, argc, argv, flags, &jit_ret))
             return jit_ret;
     }
 
@@ -18455,6 +18459,14 @@ static JSValue JS_CallInternal(JSContext *caller_ctx, JSValueConst func_obj,
     if (check_dump_flag(ctx->rt, JS_DUMP_BYTECODE_STEP))
         print_func_name(b);
 #endif
+
+    /* kvik: the frame goes on where the machine code left it, from pc with the stack up to sp */
+    if (flags & JS_CALL_FLAG_KVIK_RESUME) {
+        switch (kvik_jit_resume(b, sf, &sp, &pc, &ret_val)) {
+        case 1: goto done;
+        case 2: goto exception;
+        }
+    }
 
  restart:
     for(;;) {
