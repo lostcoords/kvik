@@ -98,6 +98,7 @@ function generateCase(k, r) {
       return r() < 0.3 ? `${name}.length` : `${name}.charCodeAt(${r() < 0.1 ? '' : expr(depth - 1)})`
     }
     if (scope.calls.length && r() < 0.05) return `${pick(scope.calls)}(${expr(depth - 1)})`
+    if (r() < 0.02) return `pair(${expr(depth - 1)}, ${expr(depth - 1)}).${pick(['s', 'd'])}`
     if (r() < 0.015) {
       const text = pick(['"ab"', '"é→"', '""', '"\\x1b[38;2;"'])
       return r() < 0.4 ? `${text}.length` : `${text}.charCodeAt(${expr(depth - 1)})`
@@ -188,6 +189,10 @@ function generateCase(k, r) {
       const name = `t${Math.floor(r() * 1000)}`
       return `${pad}if (${cond(1)}) {\n${pad}  const ${name} = ${expr(2)};\n${pad}  ${pick(scope.writes)} += ${name};\n${pad}}\n`
     }
+    if (roll < 0.545 && scope.writes.length) {
+      // an object literal, destructured: values in registers
+      return `${pad}{\n${pad}  const { s, d } = pair(${expr(2)}, ${expr(2)});\n${pad}  ${pick(scope.writes)} += s * d;\n${pad}}\n`
+    }
     if (roll < 0.55) return `${pad}${pick(scope.writes)}${pick(['++', '++', '--'])};\n`
     if (roll < 0.6 && scope.bools.length) return `${pad}${pick(scope.bools)} = ${r() < 0.4 ? pick(['true', 'false']) : cond(2)};\n`
     return `${pad}${pick(scope.writes)} ${pick(ASSIGN)} ${expr(3)};\n`
@@ -234,7 +239,7 @@ function generateCase(k, r) {
   // small functions that call each other past the depth of large functions, and two that a function argument holds
   source += '  const d4 = (v) => v + 1;\n'
   for (let n = 3; n >= 0; n--) source += `  const d${n} = (v) => d${n + 1}(v) * ${n % 2 ? 2 : -1};\n`
-  source += `  const sq = (v) => v * v;\n  const shift = (v) => v + c0;\n`
+  source += `  const sq = (v) => v * v;\n  const shift = (v) => v + c0;\n  const pair = (u, v) => ({ s: u + v, d: u - v });\n`
 
   if (r() < 0.5) {
     scope.reads = object ? ['x', 'y', 'c0', 'c1', 'o0.x', 'o0.p.q'] : ['x', 'y', 'c0', 'c1']

@@ -682,3 +682,21 @@ fn string_constants_and_equalities_compile_as_a_terminal_renderer_needs() {
     assert!(!logged(&on, "left", "deep"), "{}", on.stderr);
     assert!(!logged(&on, "dropped", "spaced"), "{}", on.stderr);
 }
+
+/// An object literal that compiled code makes and never lets go is values, not an object: an inlined function returns
+/// one, destructuring reads it (QuickJS puts the pattern before the initializer, behind a jump back), and a field keeps
+/// the value that it was given. A missing field or a literal held at an exit leaves for the interpreter, and a literal
+/// that leaves the code (a return, a store) keeps the function in the interpreter.
+#[test]
+fn object_literals_that_stay_in_compiled_code_are_values() {
+    let on = on_and_off("literals", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in ["area", "walk", "missing", "spread", "held"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    for function in ["area", "walk", "spread"] {
+        assert!(!logged(&on, "left", function), "{function}:\n{}", on.stderr);
+    }
+    for function in ["made", "store"] {
+        assert!(!logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+}

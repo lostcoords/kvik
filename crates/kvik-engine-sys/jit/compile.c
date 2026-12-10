@@ -39,6 +39,8 @@ static const char *const kj_opnames[OP_COUNT] = {
 };
 
 #define KJ_MAX_STACK 64
+#define KJ_MAX_LITS 16
+#define KJ_MAX_LIT_FIELDS 16
 #define KJ_MAX_ARRAYS IR_MAX_ARRAYS
 #define KJ_MAX_DEPTH 4
 #define KJ_SMALL_BYTECODE 128
@@ -55,8 +57,9 @@ static const char *const kj_opnames[OP_COUNT] = {
 /* kvik_jit_state of a function: 0 while its calls are counted, then compiled code, or never again. */
 enum { KS_READY = 1, KS_NEVER = 2 };
 /* What a function returns. */
-/* What a function returns; KR_NONE: no path returns, each one leaves for the interpreter. */
-enum { KR_NUM, KR_BOOL, KR_UNDEF, KR_NONE };
+/* What a function returns; KR_NONE: no path returns, each one leaves for the interpreter; KR_LIT: an object literal of
+   the code (an inlined function only). */
+enum { KR_NUM, KR_BOOL, KR_UNDEF, KR_NONE, KR_LIT };
 /* The arr_cls of a string slot: no class has these ids. */
 enum { KJ_CLS_STR8 = 0xfffe, KJ_CLS_STR16 = 0xffff };
 /* A function compiles at its second call, with the kinds of the values of that call. When its code is dropped, or a
@@ -69,7 +72,7 @@ static const uint32_t kj_waits[] = {2, 64, 1024};
 _Static_assert(KJ_MAX_ARRAYS <= 64, "fills is a mask of 64 array slots");
 _Static_assert(KJ_MAX_PARAMS <= KJ_MAX_ARRAYS, "each parameter can be an array");
 
-typedef enum { V_NUM, V_ARR, V_MATH, V_MATHFN, V_FILL, V_FUNC, V_CMP, V_UNDEF, V_NULL, V_NONE, V_OBJ, V_STR, V_CHARAT } vkind;
+typedef enum { V_NUM, V_ARR, V_MATH, V_MATHFN, V_FILL, V_FUNC, V_CMP, V_UNDEF, V_NULL, V_NONE, V_OBJ, V_STR, V_CHARAT, V_LIT } vkind;
 
 /* A value on the stack of the translation. */
 typedef struct {
@@ -84,6 +87,14 @@ typedef struct {
     uint16_t ca, cb;
     JSObject *obj;  /* V_MATH, V_MATHFN, V_FUNC, V_CHARAT */
 } sv;
+
+/* An object literal that the code makes and reads but never lets go (scalar replacement): its fields, in the order
+   that define_field gave them. A number field has a register of its own, so the literal never changes. */
+typedef struct {
+    int n;
+    JSAtom atoms[KJ_MAX_LIT_FIELDS];
+    sv vals[KJ_MAX_LIT_FIELDS];
+} klit;
 
 /* What a variable with no value holds in the interpreter: undefined (a var before its first write), uninitialized (a
    let before its declaration), or a value that the translation does not know (two kinds met at a join). */
@@ -216,6 +227,8 @@ typedef struct {
     JSString *texts[KJ_MAX_ARRAYS]; /* the array slots of string constants, or NULL */
     JSString *strings[KJ_MAX_ARRAYS]; /* the string of each string slot at compile time */
     JSFunctionBytecode *in; /* the inlined function that the translation is in, or NULL in the compiled one */
+    klit lits[KJ_MAX_LITS]; /* the object literals that the code makes and never lets go: values, not objects */
+    int nlits;
     kprop props[KJ_MAX_PROPS];
     int nprops;
     char err[200];
@@ -255,6 +268,7 @@ typedef struct F {
     int depth;
     int inl;
     sv recv; /* `this`: the object that a method call gives, or V_NONE */
+    int retlit; /* the object literal that each return of an inlined function gives, or -1 */
     int8_t opaque; /* -1 not known yet; 1: the bytecode has an op through which any variable may be read (kj_dead) */
     /* The caller that inlines this function, and its stack and call op while it does: an exit gives its frame too. */
     struct F *up;
@@ -1225,7 +1239,7 @@ static int kj_givable(sv v)
     switch (v.k) {
     case V_NONE: return v.none != NONE_UNKNOWN;
     case V_MATH: case V_MATHFN: case V_CHARAT: return v.obj != NULL;
-    case V_FILL: return 0;
+    case V_FILL: case V_LIT: return 0;
     default: return 1;
     }
 }
@@ -1314,6 +1328,13 @@ static int kj_body(T *t, F *f)
 #define POP() (sp > 0 ? st[--sp] : (sv){.k = V_UNDEF})
 
     for (int pos = 0; pos < len;) {
+        if (f->posmap[pos] >= 0) {
+            /* code that a jump back translated already: a path from above may not run into it */
+            if (!dead)
+                return kj_fail(t, "a path into code that a jump back translated, at %d", pos);
+            pos += short_opcode_info(code[pos]).size;
+            continue;
+        }
         if (!dead && (f->snap[pos] || f->head[pos]) && kj_flow(t, f, pos, st, sp))
             return -1;
         if (f->snap[pos]) {
@@ -1366,6 +1387,38 @@ static int kj_body(T *t, F *f)
         }
         case OP_push_true: case OP_push_false: PUSH(kj_known(t, op == OP_push_true)); break;
         case OP_undefined: PUSH(((sv){.k = V_UNDEF})); break;
+        case OP_object:
+            if (t->nlits == KJ_MAX_LITS)
+                REFUSE(kj_fail(t, "too many object literals"));
+            t->lits[t->nlits].n = 0;
+            PUSH(((sv){.k = V_LIT, .r = (uint16_t)t->nlits++}));
+            break;
+        case OP_define_field: {
+            JSAtom atom = get_u32(arg);
+            sv v = kj_value(t, POP()), o = sp ? st[sp - 1] : (sv){.k = V_NONE};
+            if (o.k != V_LIT || v.k == V_NONE || v.k == V_FILL || v.k == V_MATH || v.k == V_MATHFN || v.k == V_CHARAT)
+                LEAVE(kj_fail(t, "a field of an object literal outside the subset, at %d", pos));
+            klit *l = &t->lits[o.r];
+            if (l->n == KJ_MAX_LIT_FIELDS)
+                REFUSE(kj_fail(t, "an object literal with too many fields"));
+            if (v.k == V_NUM) {
+                /* a register of its own: a later write to the variable that gave the value leaves the field alone */
+                uint16_t r = kj_reg(t);
+                kj_emit(t, kj_op(IR_MOV, r, v.r, 0));
+                v.r = r;
+                v.known = 0;
+            }
+            l->atoms[l->n] = atom;
+            l->vals[l->n++] = v;
+            break;
+        }
+        case OP_to_object: {
+            /* destructuring: an object stays itself */
+            sv o = sp ? st[sp - 1] : (sv){.k = V_NONE};
+            if (o.k != V_LIT && o.k != V_OBJ)
+                LEAVE(kj_fail(t, "a destructuring of a value that is not an object, at %d", pos));
+            break;
+        }
         case OP_push_this:
             /* the receiver of a method call that the code inlined: an object whose fields it reads and writes */
             if (f->recv.k != V_OBJ)
@@ -1431,7 +1484,7 @@ static int kj_body(T *t, F *f)
                 REFUSE(kj_fail(t, "a write before the initialization, at %d", pos));
             if (v.k == V_NUM)
                 v = kj_assign(t, st, sp, f->home[i], v);
-            else if (v.k != V_ARR && v.k != V_STR && v.k != V_OBJ && v.k != V_UNDEF && v.k != V_NULL)
+            else if (v.k != V_ARR && v.k != V_STR && v.k != V_OBJ && v.k != V_LIT && v.k != V_UNDEF && v.k != V_NULL)
                 REFUSE(kj_fail(t, "a variable that takes a value outside the subset, at %d", pos));
             f->var[i] = v;
             if (op == OP_set_loc || op == OP_set_loc8 || (op >= OP_set_loc0 && op <= OP_set_loc3) || op == OP_set_arg ||
@@ -1547,6 +1600,15 @@ static int kj_body(T *t, F *f)
                 /* get_field2 keeps the object for a write (o.n++, o.n += d) or a call, which wants a function */
                 if (kj_read(t, o.r, atom, &s))
                     goto refused;
+            } else if (o.k == V_LIT) {
+                /* a field of a literal: a missing one would read the prototype chain */
+                klit *l = &t->lits[o.r];
+                int i = l->n - 1;
+                while (i >= 0 && l->atoms[i] != atom)
+                    i--;
+                if (i < 0)
+                    LEAVE(kj_fail(t, "a field that an object literal lacks, at %d", pos));
+                s = l->vals[i];
             } else {
                 LEAVE(kj_fail(t, "a property read outside the subset, at %d", pos));
             }
@@ -1721,6 +1783,10 @@ static int kj_body(T *t, F *f)
                 goto refused;
             kj_jump(t, f, kj_op(IR_JMP, 0, 0, 0), target);
             dead = 1;
+            /* a jump back to code that no path has reached yet, as the pattern of a destructuring before its
+               initializer: the translation goes on there */
+            if (target < pos && f->posmap[target] < 0)
+                next = target;
             break;
         }
 
@@ -1830,7 +1896,7 @@ static int kj_body(T *t, F *f)
                     dead = 1;
                     break;
                 }
-                res = rk == KR_UNDEF ? (sv){.k = V_UNDEF} : kj_num(r);
+                res = rk == KR_UNDEF ? (sv){.k = V_UNDEF} : rk == KR_LIT ? (sv){.k = V_LIT, .r = r} : kj_num(r);
                 res.isbool = rk == KR_BOOL;
             } else {
                 LEAVE(kj_fail(t, "a method call outside the subset, at %d", pos));
@@ -1864,7 +1930,7 @@ static int kj_body(T *t, F *f)
                 break;
             }
             /* a call that returns undefined: only a statement may use it */
-            sv res = rk == KR_UNDEF ? (sv){.k = V_UNDEF} : kj_num(r);
+            sv res = rk == KR_UNDEF ? (sv){.k = V_UNDEF} : rk == KR_LIT ? (sv){.k = V_LIT, .r = r} : kj_num(r);
             res.isbool = rk == KR_BOOL;
             PUSH(res);
             if (op == OP_tail_call)
@@ -1874,6 +1940,16 @@ static int kj_body(T *t, F *f)
         case OP_return:
         do_return: {
             sv v = kj_value(t, POP());
+            if (v.k == V_LIT && f->inl && (f->retlit < 0 || f->retlit == v.r)) {
+                /* an inlined function that gives its caller one object literal: the caller reads its fields */
+                f->retlit = v.r;
+                f->ret_kinds |= 1 << KR_LIT;
+                int j = kj_emit(t, kj_op(IR_JMP, 0, 0, 0));
+                f->rets = ir_must(realloc(f->rets, (f->nrets + 1) * sizeof(int)));
+                f->rets[f->nrets++] = j;
+                dead = 1;
+                break;
+            }
             if (v.k != V_NUM)
                 REFUSE(kj_fail(t, "a return of a value that is not a number or a boolean, at %d", pos));
             f->ret_kinds |= 1 << (v.isbool ? KR_BOOL : KR_NUM);
@@ -1958,6 +2034,7 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
     F f;
     memset(&f, 0, sizeof f);
     f.recv = recv ? *recv : (sv){.k = V_NONE, .none = NONE_UNKNOWN};
+    f.retlit = -1;
     f.opaque = -1;
     f.b = b;
     f.var_refs = fn->u.func.var_refs;
@@ -2016,7 +2093,7 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
         if (f.ret_kinds & (f.ret_kinds - 1))
             r = kj_fail(t, "a function that returns values of two kinds: a number, a boolean, or undefined");
         if (ret)
-            *ret = f.ret;
+            *ret = f.retlit >= 0 ? (uint16_t)f.retlit : f.ret;
         *ret_kind = f.ret_kinds ? __builtin_ctz(f.ret_kinds) : KR_NONE;
     }
     for (int i = 0; i <= len; i++)
