@@ -722,17 +722,35 @@ fn left_with_frames(run: &Run, function: &str) -> bool {
         .any(|line| line.starts_with(&format!("kvik jit: left {function} (")) && !line.contains("with 0 frames"))
 }
 
-/// An element of a plain array that is an array takes a slot, with the checks of an entry: another class, an index past
+/// A number written into a plain array where it holds a number stays in compiled code; a write past the end or over
+/// another value leaves before it writes, and a frozen array is no longer in its fast form.
+#[test]
+fn numbers_are_written_into_plain_arrays() {
+    let on = on_and_off("stores", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in ["brighten", "run", "put", "g", "m", "w"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    for function in ["run", "put"] {
+        assert!(!logged(&on, "left", function), "{function}:\n{}", on.stderr);
+    }
+    for function in ["g", "m"] {
+        assert!(left_with_frames(&on, function), "{function}:\n{}", on.stderr);
+    }
+}
+
+/// An element of a plain array that is an array or a string takes a slot, with the checks of an entry: another class, an index past
 /// the end, and a value that is no array leave for the interpreter. A variable that an inlined function captures too
 /// is one slot, so the entry holds. Destructuring a plain array reads its elements, and leaves in the middle of the
 /// pattern with an iterator at its index.
 #[test]
-fn elements_that_are_arrays_are_read_into_slots() {
+fn elements_that_are_arrays_or_strings_are_read_into_slots() {
     let on = on_and_off("elements", &[("KVIK_JIT_MIN_OPS", "0")]);
-    for function in ["sum", "grid", "poke", "flipAll", "arc", "short", "pairs"] {
+    for function in [
+        "sum", "grid", "poke", "flipAll", "arc", "short", "pairs", "widths", "pickLit",
+    ] {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }
-    for function in ["sum", "grid", "poke", "short", "pairs"] {
+    for function in ["sum", "grid", "poke", "short", "pairs", "widths", "pickLit"] {
         assert!(left_with_frames(&on, function), "{function}:\n{}", on.stderr);
     }
     assert!(!logged(&on, "left", "arc"), "{}", on.stderr);

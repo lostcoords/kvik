@@ -27,8 +27,9 @@ enum {
     IR_LEAVE, /* exit t: an operation outside the subset, on a path that may not run */
     IR_CHAR,  /* d = element trunc(a) of the string of slot c (a NaN index is 0), or regs[b] past its ends */
     IR_ASET,  /* array slot c holds the array of slot a: a write of an array to a variable */
-    IR_LOADA, /* array slot c holds element a of the plain array of slot b, and d = 1, when it is an array of the class
-                 of slot c (fn checks it, as an entry does), else d = 0 */
+    IR_STOREJ, /* element a of the plain array of slot c takes the number regs[b] when it holds a number, else exit t */
+    IR_LOADA, /* array slot c holds element a of the plain array of slot b, and d = 1, when it is an array or a string
+                 of the kind of slot c (fn checks it, as an entry does), else d = 0 */
 };
 
 

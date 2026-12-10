@@ -76,7 +76,7 @@ static int uses(const irop *o, uint16_t *out)
     case IR_LOADI: case IR_CHAR: out[0] = o->d; out[1] = o->a; out[2] = o->b; return 3;
     case IR_LOADJ: out[0] = o->d; out[1] = o->a; return 2;
     case IR_LEN: out[0] = o->d; return 1;
-    case IR_STOREI: out[0] = o->a; out[1] = o->b; return 2;
+    case IR_STOREI: case IR_STOREJ: out[0] = o->a; out[1] = o->b; return 2;
     case IR_FILL: out[0] = o->a; return 1;
     case IR_LOADA: out[0] = o->d; out[1] = o->a; return 2;
     case IR_JNOT: out[0] = o->a; out[1] = o->b; return 2;
@@ -98,7 +98,7 @@ static int by_start(const void *a, const void *b)
 /* The exit of op o, or NULL: an exit reads its registers there. */
 static const irexit *exit_of(const irop *o, const irexit *exits)
 {
-    return (o->kind == IR_LEAVE || o->kind == IR_LOADJ) && o->t ? &exits[o->t] : NULL;
+    return (o->kind == IR_LEAVE || o->kind == IR_LOADJ || o->kind == IR_STOREJ) && o->t ? &exits[o->t] : NULL;
 }
 
 /* Linear scan: assign CPU float registers to VM registers. */
@@ -427,7 +427,7 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
     for (size_t k = 0; k < n; k++) {
         uint32_t kd = ops[k].kind;
         loops |= (target[k] & 2) != 0;
-        bails |= kd == IR_LOADJ || kd == IR_LEAVE;
+        bails |= kd == IR_LOADJ || kd == IR_LEAVE || kd == IR_STOREJ;
         ints |= (kd >= IR_AND && kd <= IR_IMUL) ||
                 (kd == IR_STOREI && arr_type[ops[k].c] != IRA_F32 && arr_type[ops[k].c] != IRA_F64 && arr_type[ops[k].c] != IRA_U8C);
     }
@@ -576,6 +576,45 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             if (other)
                 sljit_set_label(other, leave);
             take_exit(&x, o, exits);
+            sljit_set_label(done, sljit_emit_label(c));
+            break;
+        }
+        case IR_STOREJ: {
+            /* element a = regs[b], where a number is (no reference to drop): an int32 when the number is one (not -0),
+               as QuickJS keeps it, else a float64; elsewhere the code exits before the write */
+            struct sljit_jump *frac, *out;
+            element(&x, o->c, a, &frac, &out);
+            sljit_emit_op2_shift(c, SLJIT_ADD | SLJIT_SHL_IMM, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_R0, 0, IR_JSV_SHIFT);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R1), IR_JSV_TAG);
+            struct sljit_jump *number = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, IR_TAG_FLOAT64);
+            struct sljit_jump *other = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, IR_TAG_INT);
+            sljit_set_label(number, sljit_emit_label(c));
+            sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR0, 0, O(b));
+            sljit_emit_fop1(c, SLJIT_CONV_S32_FROM_F64, SLJIT_R0, 0, SLJIT_FR0, 0);
+            sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_S32, SLJIT_FR1, 0, SLJIT_R0, 0);
+            struct sljit_jump *inexact = sljit_emit_fcmp(c, SLJIT_UNORDERED_OR_NOT_EQUAL, SLJIT_FR0, 0, SLJIT_FR1, 0);
+            sljit_emit_fcopy(c, SLJIT_COPY_FROM_F64, SLJIT_FR0, SLJIT_R2);
+            struct sljit_jump *zero = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0);
+            struct sljit_jump *nonzero = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+            /* -0 */
+            struct sljit_label *as_float = sljit_emit_label(c);
+            sljit_set_label(inexact, as_float);
+            sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_R1), 0, SLJIT_FR0, 0);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R1), IR_JSV_TAG, SLJIT_IMM, IR_TAG_FLOAT64);
+            struct sljit_jump *stored = sljit_emit_jump(c, SLJIT_JUMP);
+            struct sljit_label *as_int = sljit_emit_label(c);
+            sljit_set_label(zero, as_int);
+            sljit_set_label(nonzero, as_int);
+            sljit_emit_op1(c, SLJIT_MOV_U32, SLJIT_R0, 0, SLJIT_R0, 0);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R1), 0, SLJIT_R0, 0);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_R1), IR_JSV_TAG, SLJIT_IMM, IR_TAG_INT);
+            struct sljit_jump *done = sljit_emit_jump(c, SLJIT_JUMP);
+            struct sljit_label *leave = sljit_emit_label(c);
+            sljit_set_label(frac, leave);
+            sljit_set_label(out, leave);
+            sljit_set_label(other, leave);
+            take_exit(&x, o, exits);
+            sljit_set_label(stored, sljit_emit_label(c));
             sljit_set_label(done, sljit_emit_label(c));
             break;
         }

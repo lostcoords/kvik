@@ -1494,29 +1494,31 @@ static void kj_free_exits(kexit *exits, int from, int n)
 
 static intptr_t kj_load_array(irenv *env, intptr_t d, intptr_t s, double i);
 
-/* The first element of plain array a when each element is an array of its class (a typed array, or a plain array in
-   its fast form), else NULL. */
-static JSObject *kj_elements_class(JSObject *a)
+/* What each element of plain array a is: V_ARR, an array of the class of the first (a typed array, or a plain array in
+   its fast form); V_STR, a flat string of the width of the first; or V_NONE. */
+static vkind kj_elements(JSObject *a)
 {
-    JSObject *first = NULL;
-    for (uint32_t i = 0; i < a->u.array.count; i++) {
-        JSObject *e = kj_array(a->u.array.u.values[i]);
-        if (!e || (first && e->class_id != first->class_id))
-            return NULL;
-        if (!first)
-            first = e;
+    JSValue *e = a->u.array.u.values;
+    uint32_t n = a->u.array.count;
+    for (uint32_t i = 0; i < n; i++) {
+        JSObject *p = kj_array(e[i]);
+        int same = JS_VALUE_GET_TAG(e[i]) == JS_TAG_STRING && JS_VALUE_GET_TAG(e[0]) == JS_TAG_STRING
+                       ? JS_VALUE_GET_STRING(e[i])->is_wide_char == JS_VALUE_GET_STRING(e[0])->is_wide_char
+                       : p && kj_array(e[0]) && p->class_id == kj_array(e[0])->class_id;
+        if (!same)
+            return V_NONE;
     }
-    return first;
+    return !n ? V_NONE : JS_VALUE_GET_TAG(e[0]) == JS_TAG_STRING ? V_STR : V_ARR;
 }
 
 /* Element i (a register) of the array of slot a, read at op pos of f with the stack pre[0..presp) before it, where the
-   code leaves when the element is outside the subset: an array of the class of the elements of a plain array of arrays,
-   in a slot of its own that a guard checks as an entry checks its arrays (V8 loads an element, then checks its map),
-   else a number. Returns -1 when the slots ran out. */
+   code leaves when the element is outside the subset: an array or a string, of the kind of the elements of a plain
+   array of arrays or strings, in a slot of its own that a guard checks as an entry checks its arrays and strings (V8
+   loads an element, then checks its map), else a number. Returns -1 when the slots ran out. */
 static int kj_element(T *t, F *f, const sv *pre, int presp, int pos, int a, uint16_t i, sv *out)
 {
-    JSObject *elem = t->arr_type[a] == IRA_JSV ? kj_elements_class(t->arrobj[a]) : NULL;
-    if (!elem) {
+    vkind kind = t->arr_type[a] == IRA_JSV ? kj_elements(t->arrobj[a]) : V_NONE;
+    if (kind == V_NONE) {
         *out = kj_num(kj_reg(t));
         irop o = kj_op(IR_LOADJ, out->r, i, 0);
         o.c = (uint16_t)a;
@@ -1524,7 +1526,8 @@ static int kj_element(T *t, F *f, const sv *pre, int presp, int pos, int a, uint
         kj_emit(t, o);
         return 0;
     }
-    int s = kj_slot(t, elem);
+    JSValue first = t->arrobj[a]->u.array.u.values[0];
+    int s = kind == V_STR ? kj_string_slot(t, first) : kj_slot(t, JS_VALUE_GET_OBJ(first));
     if (s < 0)
         return kj_fail(t, "too many arrays");
     t->k.temps |= (uint64_t)1 << s;
@@ -1538,9 +1541,9 @@ static int kj_element(T *t, F *f, const sv *pre, int presp, int pos, int a, uint
     skip.t = (uint32_t)t->nops + 2;
     kj_emit(t, skip);
     irop leave = kj_op(IR_LEAVE, 0, 0, 0);
-    leave.t = (uint32_t)kj_exit(t, f, pre, presp, pos, "an element read that found no array that the guards take");
+    leave.t = (uint32_t)kj_exit(t, f, pre, presp, pos, "an element read that found no value that the guards take");
     kj_emit(t, leave);
-    *out = (sv){.k = V_ARR, .r = (uint16_t)s};
+    *out = (sv){.k = kind, .r = (uint16_t)s};
     return 0;
 }
 
@@ -2118,6 +2121,8 @@ static int kj_body(T *t, F *f)
                 PUSH(l->vals[(int)d]);
                 break;
             }
+            if (a.k == V_LIT)
+                LEAVE(kj_fail(t, "an element of a literal at an index that the translation does not know, at %d", pos));
             /* a[true] reads the property "true", not a[1] */
             if (a.k != V_ARR || i.k != V_NUM || i.isbool)
                 REFUSE(kj_fail(t, "an element read outside the subset, at %d", pos));
@@ -2178,10 +2183,15 @@ static int kj_body(T *t, F *f)
         }
         case OP_put_array_el: {
             sv v = kj_value(t, POP()), i = POP(), a = POP();
-            if (a.k != V_ARR || i.k != V_NUM || i.isbool || v.k != V_NUM || t->arr_type[a.r] == IRA_JSV)
+            int plain = a.k == V_ARR && t->arr_type[a.r] == IRA_JSV;
+            if (a.k != V_ARR || i.k != V_NUM || i.isbool || v.k != V_NUM || (plain && v.isbool))
                 REFUSE(kj_fail(t, "an element write outside the subset, at %d", pos));
-            irop o = kj_op(IR_STOREI, 0, i.r, v.r);
+            /* a plain array takes a number where it holds one: a write past its end, or over another value, is the
+               interpreter's */
+            irop o = kj_op(plain ? IR_STOREJ : IR_STOREI, 0, i.r, v.r);
             o.c = a.r;
+            if (plain)
+                o.t = (uint32_t)kj_exit(t, f, pre, presp, pos, "an element write past the end, or over a value that is no number");
             kj_emit(t, o);
             break;
         }
@@ -2468,8 +2478,8 @@ static int kj_bail_after_write(T *t)
         changed = 0;
         for (int k = 0; k < t->nops; k++) {
             irop *o = &t->ops[k];
-            int written = after[k] || o->kind == IR_STOREI || o->kind == IR_FILL;
-            if (after[k] && (o->kind == IR_LEAVE || o->kind == IR_LOADJ) && !o->t)
+            int written = after[k] || o->kind == IR_STOREI || o->kind == IR_STOREJ || o->kind == IR_FILL;
+            if (after[k] && (o->kind == IR_LEAVE || o->kind == IR_LOADJ || o->kind == IR_STOREJ) && !o->t)
                 found = 1;
             if (!written)
                 continue;
@@ -2645,7 +2655,7 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     k = ir_must(malloc(sizeof *k));
     *k = t.k;
     for (int i = 0; i < t.nops; i++)
-        if (t.ops[i].kind == IR_STOREI || t.ops[i].kind == IR_FILL)
+        if (t.ops[i].kind == IR_STOREI || t.ops[i].kind == IR_STOREJ || t.ops[i].kind == IR_FILL)
             k->written |= (uint64_t)1 << t.ops[i].c;
     /* A slot that takes the array of another (IR_ASET) needs the checks of both: each entry checks the arrays that it
        takes, so each one that may reach a slot. */
@@ -2782,28 +2792,13 @@ static int kj_take_array(kjfunc *k, int s, JSValueConst v)
     /* a plain array that left its fast form has holes or a length past its elements */
     if (a->class_id == JS_CLASS_ARRAY && !a->fast_array)
         return 0;
-    /* the interpreter ignores a store to an immutable buffer, and fill throws */
-    if ((k->written >> s & 1) && typed_array_is_immutable(a))
+    /* the interpreter ignores a store to an immutable buffer, and fill throws; a plain array with a read-only element
+       leaves its fast form */
+    if ((k->written >> s & 1) && a->class_id != JS_CLASS_ARRAY && typed_array_is_immutable(a))
         return 0;
     float *elements = a->class_id == JS_CLASS_ARRAY ? (float *)a->u.array.u.values : a->u.array.u.float_ptr;
     k->env.arrays[s] = (irarr){elements, a->u.array.count, a};
     return 1;
-}
-
-/* IR_LOADA: array slot d takes element i of the plain array of slot s, with the checks of an entry. Returns 1, or 0 when
-   it is no array of the class of d, or i is no element. */
-static intptr_t kj_load_array(irenv *env, intptr_t d, intptr_t s, double i)
-{
-    kjfunc *k = env->owner;
-    const irarr *a = &env->arrays[s];
-    if (!(i >= 0 && i < (double)a->len) || i != (double)(size_t)i)
-        return 0;
-    JSValue v = ((JSValue *)a->ptr)[(size_t)i];
-    if (!kj_take_array(k, (int)d, v))
-        return 0;
-    JSObject *p = JS_VALUE_GET_OBJ(v);
-    return (!(k->fills >> d & 1) || kj_fill_ok(p, k->fill)) && (!(k->lengths >> d & 1) || kj_length_ok(p)) &&
-           (!(k->iters >> d & 1) || kj_array_iter_ok(k->ctx, p));
 }
 
 /* Array slot s takes v when v is a flat string with the code units that the code was compiled for: 8 or 16 bits. */
@@ -2820,6 +2815,24 @@ static int kj_take_string(kjfunc *k, int s, JSValueConst v)
     k->env.arrays[s] = (irarr){p->is_wide_char ? (float *)str16(p) : (float *)str8(p), p->len};
     k->strs[s] = p;
     return 1;
+}
+
+/* IR_LOADA: array slot d takes element i of the plain array of slot s, with the checks of an entry. Returns 1, or 0 when
+   it is no array or string of the kind of d, or i is no element. */
+static intptr_t kj_load_array(irenv *env, intptr_t d, intptr_t s, double i)
+{
+    kjfunc *k = env->owner;
+    const irarr *a = &env->arrays[s];
+    if (!(i >= 0 && i < (double)a->len) || i != (double)(size_t)i)
+        return 0;
+    JSValue v = ((JSValue *)a->ptr)[(size_t)i];
+    if (k->arr_cls[d] == KJ_CLS_STR8 || k->arr_cls[d] == KJ_CLS_STR16)
+        return kj_take_string(k, (int)d, v);
+    if (!kj_take_array(k, (int)d, v))
+        return 0;
+    JSObject *p = JS_VALUE_GET_OBJ(v);
+    return (!(k->fills >> d & 1) || kj_fill_ok(p, k->fill)) && (!(k->lengths >> d & 1) || kj_length_ok(p)) &&
+           (!(k->iters >> d & 1) || kj_array_iter_ok(k->ctx, p));
 }
 
 /* Object id takes v: a plain object of the held shape, and the one that the other sources of id give. */

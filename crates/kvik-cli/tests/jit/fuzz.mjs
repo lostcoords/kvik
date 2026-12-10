@@ -93,8 +93,9 @@ function generateCase(k, r) {
    */
   const expr = (depth) => {
     const roll = r()
-    if (scope.strings.length && r() < 0.04) {
-      const name = pick(scope.strings)
+    if ((scope.strings.length || nested) && r() < 0.04) {
+      // a captured string, or a string read from a plain array of strings
+      const name = !nested || (scope.strings.length && r() < 0.5) ? pick(scope.strings) : `ps[${pick(['0', '(p0 & 1)', '(c0 | 0)'])}]`
       return r() < 0.3 ? `${name}.length` : `${name}.charCodeAt(${r() < 0.1 ? '' : expr(depth - 1)})`
     }
     if (scope.calls.length && r() < 0.05) return `${pick(scope.calls)}(${expr(depth - 1)})`
@@ -178,7 +179,7 @@ function generateCase(k, r) {
       const no = r() < 0.5 ? ` else {\n${block(depth - 1, `${pad}  `, 1)}${pad}}` : ''
       return `${pad}if (${cond(2)}) {\n${yes}${pad}}${no}\n`
     }
-    if (roll < 0.4 && scope.arrays.length && !scope.pure) return `${pad}${pick(scope.arrays)}[${index(2)}] = ${expr(3)};\n`
+    if (roll < 0.4 && scope.arrays.length && !scope.pure) return `${pad}${pick([...scope.arrays, ...scope.plain])}[${index(2)}] = ${expr(3)};\n`
     if (roll < 0.42 && scope.arrays.length && !scope.pure) return `${pad}${pick(scope.arrays)}.fill(${expr(2)});\n`
     if (roll < 0.47 && scope.loops.length) return `${pad}if (${cond(1)}) ${pick(['break', 'continue'])};\n`
     // an operation outside the subset on a rare path: compiled code bails there
@@ -251,7 +252,7 @@ function generateCase(k, r) {
   source += `  let t1 = new ${captured}(8).fill(5);\n`
   /** A plain array of two typed arrays, whose elements the code reads and writes. */
   const nested = r() < 0.3
-  if (nested) source += `  let pq = [new ${captured}(8).fill(1), new ${captured}(8).fill(2)];\n`
+  if (nested) source += `  let pq = [new ${captured}(8).fill(1), new ${captured}(8).fill(2)];\n  let ps = ["abc", "xy"];\n`
   // small functions that call each other past the depth of large functions, and two that a function argument holds
   source += '  const d4 = (v) => v + 1;\n'
   for (let n = 3; n >= 0; n--) source += `  const d${n} = (v) => d${n + 1}(v) * ${n % 2 ? 2 : -1};\n`
@@ -338,6 +339,7 @@ function generateCase(k, r) {
     if (strings && n >= 2 && r() < 0.5) source += `  cs = ${pick(['"xyz"', '"abc"', '["ab", "c"].join("")', '""', '"€"', '"a".repeat(600) + "b".repeat(600)', '7'])};\n`
     if (n >= 2 && r() < 0.05) source += `  t0 = new ${pick(ARRAYS)}(${pick(['8', '2'])});\n`
     if (nested && n >= 2 && r() < 0.15) source += `  pq[1] = ${pick([`new ${pick(ARRAYS)}(8)`, '[1, 2]', '7', 'new Float64Array(2)'])};\n`
+    if (nested && n >= 2 && r() < 0.15) source += `  ps[1] = ${pick(['"h€"', '7', '""', '"zzz"'])};\n`
     if (object && method && n >= 2 && r() < 0.15) source += '  try { o0.m = (v) => v - 1 } catch {}\n'
   }
   return `${source}}\n// end ${k}\n`

@@ -55,3 +55,18 @@ console.log(pairs(4))
 P[1] = [5, 6]
 P[1][Symbol.iterator] = function* () { yield 7; yield 8 }
 console.log(pairs(4))
+
+// Strings in a plain array, as the glyphs of a pixel font: read with charCodeAt; a wider string leaves.
+const FONT = ['3abc', '2de', '1f']
+function widths(n) {
+  let s = 0
+  for (let k = 0; k < n; k++) { const g = FONT[k % 3] ?? '0'; s += (g.charCodeAt(0) - 48) * 100 + g.charCodeAt(1) }
+  return s
+}
+for (let k = 0; k < 3; k++) console.log(widths(6))
+FONT[1] = '2é€'
+console.log(widths(6))
+
+// An element of a literal at an index that the translation does not know leaves, with the literal made.
+function pickLit(i, n) { let s = 0; for (let k = 0; k < n; k++) { const l = [k, k * 2]; s += k === 2 ? l[i] : l[0] } return s }
+for (let k = 0; k < 3; k++) console.log(pickLit(k & 1, 4))
