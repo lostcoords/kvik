@@ -20,6 +20,19 @@ static kjrow *kj_rows;
 static size_t kj_nrows, kj_rows_cap;
 /* The samples outside a bytecode frame: in native code, or at the entry of a call from it. */
 static uint64_t kj_elsewhere;
+/* What the JIT did, for the summary: compiles tried and done, code dropped, the time of the compiles, and the bytes of
+   machine code now and at most (the runtime frees its code before the report, at exit). */
+static uint64_t kj_tries, kj_compiled, kj_dropped, kj_compile_ns;
+static size_t kj_code_now, kj_code_peak;
+
+/* The bytes of machine code changed by delta. Under kj_report_lock. */
+static void kj_report_code(ptrdiff_t delta)
+{
+    kj_code_now += delta;
+    if (kj_code_now > kj_code_peak)
+        kj_code_peak = kj_code_now;
+}
+
 /* The function whose compiled code polls, on this thread. */
 static _Thread_local JSFunctionBytecode *kj_running;
 /* The state of the sequence that spreads the samples (xorshift32, with the same start at each run). */
@@ -145,6 +158,9 @@ static void kj_report_print(void)
             "kvik jit report: %llu samples, about one per 10000 calls and loop iterations: %.0f%% in compiled code, %.0f%% in "
             "the interpreter, %.0f%% in native code or at a call from it\n",
             (unsigned long long)total, compiled * share, interpreted * share, kj_elsewhere * share);
+    fprintf(stderr, "kvik jit compiles: %llu tried, %llu compiled, %llu dropped, %.1f ms, at most %.1f KB of code\n",
+            (unsigned long long)kj_tries, (unsigned long long)kj_compiled, (unsigned long long)kj_dropped,
+            kj_compile_ns / 1e6, kj_code_peak / 1024.0);
     qsort(kj_rows, kj_nrows, sizeof *kj_rows, kj_by_interpreted);
     char cwd[1024];
     size_t cut = getcwd(cwd, sizeof cwd) ? strlen(cwd) : 0;

@@ -625,6 +625,19 @@ fn the_report_names_the_hot_functions_of_the_interpreter_and_why() {
     let (stdout, on) = report(&["--jit-report"]);
     assert!(stdout.ends_with("[ '--jit-report' ]\n"), "{stdout}");
     assert!(on.starts_with("kvik jit report: "), "{on}");
+    let compiles = on
+        .lines()
+        .find(|line| line.starts_with("kvik jit compiles: "))
+        .unwrap_or_default();
+    let count = |what: &str| -> u32 {
+        let at = compiles.find(what).unwrap_or_else(|| panic!("{what}: {on}"));
+        compiles[..at].rsplit(' ').next().unwrap().parse().unwrap()
+    };
+    assert!(
+        count(" compiled,") >= 1 && count(" tried,") > count(" compiled,"),
+        "{on}"
+    );
+    assert!(!compiles.contains(" at most 0.0 KB"), "{on}");
     assert_eq!(
         line(&on, "<top level>").as_deref(),
         Some("not compiled: the top level of a module runs once"),

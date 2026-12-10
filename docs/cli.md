@@ -58,7 +58,8 @@ and how much it compiles, are in the comment at the top of `crates/kvik-engine-s
   about it, such as `not compiled: a generator or an async function`. A sample is taken about every 10000 calls and loop
   iterations, so the report counts work, not time (a C function such as a regular expression is not in it), and is the
   same at each run of a program. The entry of a function that native code calls, such as a callback of `map`, counts
-  as native code.
+  as native code. A second line counts the compiles: tried, compiled, dropped, their time, and the most machine code
+  held at once.
 
 ### Exit codes
 

@@ -2621,6 +2621,11 @@ static void kvik_jit_free(JSRuntime *rt, JSFunctionBytecode *b)
     b->kvik_jit = NULL;
     kj_free_code(k->fn);
     atomic_fetch_sub(&kj_code_bytes, k->code_size);
+    if (kj_report) {
+        pthread_mutex_lock(&kj_report_lock);
+        kj_report_code(-(ptrdiff_t)k->code_size);
+        pthread_mutex_unlock(&kj_report_lock);
+    }
     for (int i = 0; i < k->nrefs; i++)
         JS_FreeValueRT(rt, k->refs[i]);
     if (k->fills)
@@ -2799,7 +2804,20 @@ static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode 
             return 0;
         char err[200];
         int kinds;
+        struct timespec t0, t1;
+        if (kj_report)
+            clock_gettime(CLOCK_MONOTONIC, &t0);
         kjfunc *k = kj_compile(ctx, p, argc, argv, err, sizeof err, &kinds);
+        if (kj_report) {
+            clock_gettime(CLOCK_MONOTONIC, &t1);
+            pthread_mutex_lock(&kj_report_lock);
+            kj_tries++;
+            kj_compiled += k != NULL;
+            kj_compile_ns += (uint64_t)(t1.tv_sec - t0.tv_sec) * 1000000000u + (uint64_t)(t1.tv_nsec - t0.tv_nsec);
+            if (k)
+                kj_report_code((ptrdiff_t)k->code_size);
+            pthread_mutex_unlock(&kj_report_lock);
+        }
         if (!k) {
             if (kinds)
                 kj_retry(b);
@@ -2841,6 +2859,7 @@ static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode 
            compile would take again: no retry. */
         if (++k->misses > KJ_DROP_MISSES && k->misses > k->hits) {
             int left = k->bails * 2 > k->misses;
+            kj_dropped += kj_report != 0;
             if (kj_log || kj_report)
                 kj_say(ctx, b, "dropped", "it missed %llu times (%llu left for the interpreter), held %llu times",
                        (unsigned long long)k->misses, (unsigned long long)k->bails, (unsigned long long)k->hits);
