@@ -1,4 +1,5 @@
 [tools]
+node = "26.10.0"
 rust = { version = "1.100.0", components = "clippy,rustfmt,rust-docs,rust-analyzer,rust-src" }
 "github:microsoft/TypeScript" = { version = "7.0.2", bin_path = "lib", strip_components = 1 }
 biome = "2.5.15"
@@ -21,6 +22,7 @@ run = [
   "cargo clippy --all-targets --all-features -- -D warnings",
   "RUSTDOCFLAGS=-Dwarnings cargo doc --no-deps --all-features",
   { task = "check-crates" },
+  { task = "site-check" },
 ]
 
 [tasks.check-crates]
@@ -80,4 +82,17 @@ run = [
   "cargo build -p kvik-cli",
   "mise exec node@26.10.0 -- npm install --ignore-scripts --no-audit --no-fund --prefix compat/packages",
   "mise exec node@26.10.0 -- node compat/run.js",
+]
+
+[tasks.site]
+description = "Preview the website while editing"
+run = ["npm ci --ignore-scripts --prefix website", "npm run dev --prefix website"]
+
+[tasks.site-check]
+description = "Build the site, type-check its examples, and check links, metadata, and benchmarks"
+run = [
+  "npm ci --ignore-scripts --prefix website",
+  "biome ci --error-on-warnings website docs/public/examples",
+  "tsc -p docs/tsconfig.json",
+  "npm run check --prefix website",
 ]

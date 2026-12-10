@@ -7,7 +7,13 @@
       "crates/*/type-tests/**/*.ts",
       "crates/*/tests/scripts/**/*.ts",
       "compat/**/*.js",
-      "!compat/packages/node_modules"
+      "!compat/packages/node_modules",
+      "website/**/*.js",
+      "website/**/*.mjs",
+      "website/**/*.json",
+      "website/**/*.css",
+      "!website/node_modules",
+      "docs/public/examples/**/*.ts"
     ]
   },
   "plugins": [
@@ -25,6 +31,10 @@
     }
   ],
   "overrides": [
+    {
+      "includes": ["docs/public/examples/todocat*.ts", "docs/public/examples/counter.ts"],
+      "formatter": { "lineWidth": 49 }
+    },
     {
       "includes": ["compat/**/*.js"],
       "linter": {

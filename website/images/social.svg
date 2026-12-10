@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <title>kvik — A small, fast JavaScript &amp; TypeScript runtime.</title>
+  <style>
+    @font-face { font-family: "IBM Plex Sans"; font-weight: 400; src: url("../node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-400-normal.woff2"); }
+    @font-face { font-family: "IBM Plex Sans"; font-weight: 700; src: url("../node_modules/@fontsource/ibm-plex-sans/files/ibm-plex-sans-latin-700-normal.woff2"); }
+    @font-face { font-family: "IBM Plex Mono"; font-weight: 600; src: url("../node_modules/@fontsource/ibm-plex-mono/files/ibm-plex-mono-latin-600-normal.woff2"); }
+  </style>
+  <rect width="1200" height="630" fill="#10131a" />
+  <image href="../../docs/public/logo.svg" x="810" y="150" width="300" height="300" style="filter: invert(1)" />
+  <g font-family="IBM Plex Sans, sans-serif">
+    <text x="72" y="118" fill="#edf1f7" font-family="IBM Plex Mono, monospace" font-size="44" font-weight="600" letter-spacing="-2">kvik</text>
+    <text class="headline" fill="#edf1f7" font-size="66" font-weight="700" letter-spacing="-1.5">
+      <tspan x="72" y="260">A small, fast</tspan>
+      <tspan x="72" y="342">JavaScript &amp;</tspan>
+      <tspan x="72" y="424">TypeScript runtime.</tspan>
+    </text>
+    <text class="tagline" fill="#b6c1d2" font-size="28">
+      <tspan x="72" y="494">kvik runs your scripts and command-line tools,</tspan>
+      <tspan x="72" y="532">tests them, and compiles them into one executable.</tspan>
+    </text>
+    <text x="72" y="588" fill="#8db8ff" font-size="24">kvik.lostcoords.com</text>
+  </g>
+</svg>
