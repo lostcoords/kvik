@@ -85,6 +85,12 @@ for (const name of readdirSync(join(root, "docs/public/examples"))) {
   );
 }
 
+assert.deepEqual(
+  readFileSync(join(output, "install.sh")),
+  readFileSync(join(root, "tools/install.sh")),
+  "/install.sh serves the tested installer",
+);
+
 const sitemap = readFileSync(join(output, "sitemap.xml"), "utf8");
 for (const [, href] of sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)) {
   const url = new URL(href);

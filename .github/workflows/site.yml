@@ -3,6 +3,7 @@ name: Site
 on:
   pull_request:
     paths:
+      - 'tools/install.sh'
       - 'docs/**'
       - 'website/**'
       - '.mise.toml'
@@ -15,6 +16,7 @@ on:
   push:
     branches: [site]
     paths:
+      - 'tools/install.sh'
       - 'docs/**'
       - 'website/**'
       - '.mise.toml'

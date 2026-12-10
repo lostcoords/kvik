@@ -4,10 +4,10 @@ VitePress builds the public Markdown in `../docs/index.md` and `../docs/guide/`.
 
 ```sh
 mise run site        # http://127.0.0.1:5173
-mise run site-check  # format, example types, production build, links, and benchmark data
+mise run site-check  # installer tests, format, example types, build, links, and benchmarks
 ```
 
-The homepage install command needs `install.sh` at the site root. It is not published yet.
+The production build publishes `../tools/install.sh` at `/install.sh`. The installer uses the existing nightly release archives and `SHA256SUMS`. `install.test.mjs` tests the shell script with isolated downloads and home folders; `check.mjs` checks that the published script matches the tested source.
 
 The build uses Node only as website tooling. kvik itself does not require Node.
 

@@ -1,3 +1,4 @@
+import { copyFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitepress";
 
@@ -67,6 +68,9 @@ export default defineConfig({
       ]);
     }
     return head;
+  },
+  buildEnd({ outDir }) {
+    copyFileSync(`${website}/../tools/install.sh`, `${outDir}/install.sh`);
   },
   themeConfig: {
     siteTitle: "kvik",

@@ -1,13 +1,37 @@
 ---
 title: Get started
-description: Build kvik from source, run your first TypeScript script, and compile it into one executable.
+description: Install kvik, run your first TypeScript script, and compile it into one executable.
 ---
 
 # Get started
 
 kvik is a small, fast JavaScript and TypeScript runtime for scripts, CLIs, and terminal apps.
 
-Build kvik from source to get started.
+## Install
+
+Install the latest [nightly build](https://github.com/lostcoords/kvik/releases/tag/nightly):
+
+```sh
+curl -fsSL https://kvik.lostcoords.com/install.sh | bash
+```
+
+The installer supports macOS and Linux (glibc), on arm64 and x86_64. It checks the archive against the release's SHA-256 checksums, then installs `kvik` in `~/.local/bin`. It does not need `sudo` or change your shell configuration.
+
+If that folder is not on your `PATH`, add this line to your shell configuration:
+
+```sh
+export PATH="$HOME/.local/bin:$PATH"
+```
+
+Open a new terminal, then check the installation:
+
+```sh
+kvik --version
+```
+
+Run the install command again to update. Nightly builds are pre-release and can change. To remove kvik, delete `~/.local/bin/kvik`.
+
+You can also [download an archive](https://github.com/lostcoords/kvik/releases/tag/nightly) or build from source below.
 
 ## Build from source
 
