@@ -2,15 +2,7 @@
   "extends": "../tsconfig.base.json",
   "include": [
     "public/examples/**/*.ts",
-    "../crates/*/types/**/*.d.ts"
-  ],
-  "compilerOptions": {
-    "paths": {
-      "kvik:*": [
-        "../crates/kvik-core/modules/*.ts",
-        "../crates/kvik-web/modules/*.ts",
-        "../crates/kvik-node/modules/*.ts"
-      ]
-    }
-  }
+    "../crates/*/types/**/*.d.ts",
+    "../crates/*/modules/**/*.ts"
+  ]
 }
