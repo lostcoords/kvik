@@ -47,7 +47,7 @@ arg "[count]" help="The functions of each program" default="200"
 '''
 run = [
   "cargo build --release -p kvik-cli",
-  'KVIK=$PWD/target/release/kvik target/release/kvik run crates/kvik-cli/tests/jit/fuzz.mjs run "$usage_seed" "$usage_rounds" "$usage_count"',
+  'KVIK=$PWD/target/release/kvik target/release/kvik crates/kvik-cli/tests/jit/fuzz.mjs run "$usage_seed" "$usage_rounds" "$usage_count"',
 ]
 
 [tasks.bindgen]
@@ -64,7 +64,7 @@ mise exec cargo:bindgen-cli@0.72.1 -- bindgen quickjs.bind.h -o src/bindings.rs 
 description = "Compare kvik with Node and Bun: start, files, processes, fetch, computation, and size (needs hyperfine 2)"
 run = [
   "cargo build --release -p kvik-cli",
-  "KVIK=$PWD/target/release/kvik mise exec node@26.10.0 bun@1.4.4 -- target/release/kvik run benchmarks/runtimes/run.ts",
+  "KVIK=$PWD/target/release/kvik mise exec node@26.10.0 bun@1.4.4 -- target/release/kvik benchmarks/runtimes/run.ts",
 ]
 
 [tasks.bench-engine]

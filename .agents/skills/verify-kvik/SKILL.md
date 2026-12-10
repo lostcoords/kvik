@@ -1,6 +1,6 @@
 ---
 name: verify-kvik
-description: Drive the real kvik binary (the CLI of this repo, a JavaScript and TypeScript runtime) from a shell and prove a behavior with evidence — kvik run, exit codes, node:fs, node:child_process, fetch, kvik test, kvik compile. Use after a change to kvik, before calling the work done, or to reproduce a bug the way a user meets it. Not for kvik:tui screens yet (needs tmux, KVIK-1).
+description: Drive the real kvik binary (the CLI of this repo, a JavaScript and TypeScript runtime) from a shell and prove a behavior with evidence — kvik <file>, exit codes, node:fs, node:child_process, fetch, kvik test, kvik compile. Use after a change to kvik, before calling the work done, or to reproduce a bug the way a user meets it. Not for kvik:tui screens yet (needs tmux, KVIK-1).
 ---
 
 # verify-kvik
@@ -32,7 +32,7 @@ Write the program into the scratch folder of a case, then drive it. The command 
 ```sh
 W=$($V workdir run-args)
 echo 'console.log(JSON.stringify(process.argv.slice(2)));' >"$W/main.ts"
-$V drive run-args --expect-code 0 -- kvik run main.ts a "b c"
+$V drive run-args --expect-code 0 -- kvik main.ts a "b c"
 ```
 
 `--expect-code N` prints `PASS` or `FAIL` and fails the helper on a mismatch. A drive can run any program, such as a

@@ -13,7 +13,7 @@
    Code meets an operation outside the subset, or a read past the end of an array, at an exit: the interpreter goes on
    from there in the frame of the call, with one frame for each inlined function, as compiled code left them.
 
-   kvik_jit_configure turns the JIT off (kvik run --jitless) and turns on the report of report.c (--jit-report).
+   kvik_jit_configure turns the JIT off (kvik --jitless) and turns on the report of report.c (--jit-report).
    KVIK_JIT_LOG=1 prints each decision to stderr, and KVIK_JIT_MIN_OPS sets the smallest function that compiles. */
 
 #include <pthread.h>

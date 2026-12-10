@@ -1,6 +1,6 @@
 /**
  * Benchmark scenario and demo of the element tree: a `Terminal` whose `onDraw` renders a column with a box, a row of
- * two boxes, and a footer. The down key scrolls the text by one row, and `q` quits. `kvik run` runs it too.
+ * two boxes, and a footer. The down key scrolls the text by one row, and `q` quits. `kvik <file>` runs it too.
  */
 
 import { box, column, row, Terminal, text } from "kvik:tui";

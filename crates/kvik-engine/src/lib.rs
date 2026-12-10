@@ -53,7 +53,7 @@ pub use value::{Type, Value};
 /// the build that wrote it, so a store of bytecode keeps it.
 pub const QUICKJS_VERSION: &str = kvik_engine_sys::VERSION;
 
-/// Turn the JIT of the process off (`kvik run --jitless`), and its report on (`--jit-report`): at exit, the functions
+/// Turn the JIT of the process off (`kvik --jitless`), and its report on (`--jit-report`): at exit, the functions
 /// that ran most in the interpreter go to stderr, each with the reason that it did not compile. Call it before the
 /// first [`Engine`] runs JavaScript; the JIT is on by default.
 pub fn configure_jit(enabled: bool, report: bool) {

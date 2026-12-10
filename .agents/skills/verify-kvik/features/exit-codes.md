@@ -14,20 +14,20 @@ settles ends with code 1 and a line from kvik.
 ## How to get to it (user POV)
 
 - `process.exitCode = 3`, `exit(4)`, a `throw`, or a top-level `await` that never settles, in a program run by
-  `kvik run`.
+  `kvik <file>`.
 
 ## Driving it with verify-kvik
 
 Preconditions: none beyond the map. First `W=$($V workdir exit)`.
 
 - **exitCode.** `printf 'process.exitCode = 3;\n' >"$W/code.ts"`, then
-  `$V drive exit --expect-code 3 -- kvik run code.ts`. stdout and stderr are empty.
+  `$V drive exit --expect-code 3 -- kvik code.ts`. stdout and stderr are empty.
 - **process.exit() now.** `printf 'setTimeout(() => console.log("never"), 50);\nprocess.exit(4);\n' >"$W/now.ts"`,
-  then `$V drive exit --expect-code 4 -- kvik run now.ts`. stdout is empty.
+  then `$V drive exit --expect-code 4 -- kvik now.ts`. stdout is empty.
 - **Uncaught throw.** `echo 'throw new Error("boom");' >"$W/throw.ts"`, then
-  `$V drive exit --expect-code 1 -- kvik run throw.ts`. stderr starts with `Error: boom`.
+  `$V drive exit --expect-code 1 -- kvik throw.ts`. stderr starts with `Error: boom`.
 - **Await that never settles.** `echo 'await new Promise(() => {});' >"$W/await.ts"`, then
-  `$V drive exit --expect-code 1 -- kvik run await.ts`. stderr is
+  `$V drive exit --expect-code 1 -- kvik await.ts`. stderr is
   `kvik: the top-level await of await.ts never settled`.
 
 ## Gotchas

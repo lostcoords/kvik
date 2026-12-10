@@ -24,9 +24,7 @@ const run = (args) => {
       .split("\n")
       .filter((line) => !/^\s+at /.test(line))
       .join("\n");
-  console.log(
-    `--- ${args.filter((arg) => arg !== "run" && arg !== "--test" && arg !== "test").join(" ")} exit ${result.status}`,
-  );
+  console.log(`--- ${args.filter((arg) => arg !== "--test" && arg !== "test").join(" ")} exit ${result.status}`);
   console.log(clean(result.stdout));
 };
 
@@ -85,8 +83,8 @@ write("lib-test.mjs", `import { test } from "node:test";\ntest("by the pattern o
 write("helper.mjs", `throw new Error("not a test file");\n`);
 
 try {
-  run([kvik ? "run" : "", "math.mjs"].filter(Boolean));
-  run([kvik ? "run" : "", "test/only.test.mjs"].filter(Boolean));
+  run(["math.mjs"]);
+  run(["test/only.test.mjs"]);
   run([kvik ? "test" : "--test", "--test-concurrency=1", "--test-name-pattern=adds|inner|chosen|pattern"]);
   run([
     kvik ? "test" : "--test",

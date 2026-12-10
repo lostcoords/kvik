@@ -7,7 +7,7 @@ changes. The numbers come from `docs/benchmarks.md`.
 
 - Fast: Rust does each heavy part (input parse, cell grid, diff, images, text width and wrap). JavaScript describes
   what to draw.
-- One way for every program: `kvik run app.ts` and a compiled program open the terminal themselves. A host writes
+- One way for every program: `kvik app.ts` and a compiled program open the terminal themselves. A host writes
   no terminal code, unless it keeps its own display, as yuke does.
 - Familiar names: an agent writes a kvik TUI without our docs. The models are ratatui (the terminal and its draw),
   async iterables and `using`, and the web (`requestAnimationFrame`-like frame requests).
@@ -99,7 +99,7 @@ key shape (`code`, `character`, `modifiers`) went with them: each key and mouse 
 ## The Rust API of a host
 
 ```rust
-kvik_tui::install(&runtime, kvik_tui::Terminal::Auto).await?;          // kvik run, a compiled program
+kvik_tui::install(&runtime, kvik_tui::Terminal::Auto).await?;          // kvik <file>, a compiled program
 kvik_tui::install(&runtime, kvik_tui::Terminal::Host(display)).await?; // yuke: its display lives across reloads
 kvik_tui::install(&runtime, kvik_tui::Terminal::None).await?;          // the text helpers only
 ```
@@ -109,7 +109,7 @@ kvik_tui::install(&runtime, kvik_tui::Terminal::None).await?;          // the te
 - SIGTERM and SIGHUP, from `kill` or a closed terminal window, restore the terminal and end the program. kvik-term
   handles only SIGWINCH and SIGCONT today, so a `kill` leaves the terminal in raw mode.
 - The terminal comes back on each way out. `close` and the end of the program drop the terminal of kvik-term, whose
-  `Drop` restores it. `std::process::exit` runs no `Drop`, so `exit` and a fault of `kvik run` call
+  `Drop` restores it. `std::process::exit` runs no `Drop`, so `exit` and a fault of `kvik <file>` call
   `kvik_tui::restore()` first. A panic hook calls it too.
 - `Host` keeps today's path: `Display`, `DisplayInput`, `DisplayRequest`, and `Tui::show`, for a host that keeps a
   display across runtimes. A host carries the state of a reload itself: kvik has no snapshot and no host values.

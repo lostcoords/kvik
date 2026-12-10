@@ -1,4 +1,4 @@
-/* The report of the JIT (kvik run --jit-report): where the work of the program ran, and why the functions that ran
+/* The report of the JIT (kvik --jit-report): where the work of the program ran, and why the functions that ran
    most in the interpreter did not compile. compile.c includes this file.
 
    Each interrupt poll is a sample of the running function: in the interpreter about every 10000 calls and backward

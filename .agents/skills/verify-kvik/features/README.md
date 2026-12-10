@@ -3,7 +3,7 @@
 One file for each feature of the `kvik` binary that a user meets. The spec of the behavior is `docs/cli.md`. Start each
 recipe after `$V build`, `$V doctor`, and `$V new-run` (see ../SKILL.md).
 
-- [kvik run](./run.md): arguments, output streams, TypeScript, `import.meta.main`.
+- [kvik <file>](./run.md): arguments, output streams, TypeScript, `import.meta.main`.
 - [Exit codes and faults](./exit-codes.md): `exitCode`, `exit()`, an uncaught throw, a top-level await that never
   settles.
 - [Files (node:fs)](./fs.md): write, read, list, rename, stat, remove, the errors of Node, the same output as Node.

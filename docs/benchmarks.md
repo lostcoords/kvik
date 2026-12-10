@@ -40,7 +40,7 @@ its views, and `transcript.ts` measured a `TextView`, which moved to yuke with t
 - `editor.ts`: a `textarea` that fills the screen. Run it with `--input type`.
 - `resize.ts`: the text of `list.ts`. Run it with `--input resize`, so each frame wraps every line at a new width.
 - `widgets.ts`: the element tree on a `Terminal`: a column with a box, a row of two boxes, one of them with 200 lines
-  that wrap at each frame, and a footer. Each key scrolls one row. `kvik run` runs it as a demo, and `q` quits. (Until
+  that wrap at each frame, and a footer. Each key scrolls one row. `kvik <file>` runs it as a demo, and `q` quits. (Until
   the element tree, it drew the same screen with `Layout`, `Block`, and `Paragraph`; its numbers in the baseline
   table are of that version.)
 - `items-canvas.ts` and `items-tree.ts`: 1,000 items, the shown rows drawn with `canvas.text`, against all 1,000 items
@@ -227,7 +227,7 @@ them. Before: c0947768. Load average 4 to 8, 7 runs, alternating, 300 frames eac
 Reading a style object field by field costs no more than the caches did: `canvas`, one style for each word, is 8%
 faster; the rest is the same.
 
-## The start of `kvik run`
+## The start of `kvik <file>`
 
 A release build of `kvik-cli` (7.9 MB), a warm strip cache, 20 runs each, from a Python loop that checks the exit
 code and the output.
@@ -395,7 +395,7 @@ ms, against rquickjs, with the same method.
 
 ### A start that loads only what the program uses (2026-12-08)
 
-The modules of Node (KVIK-24, KVIK-25) made `kvik run` load 25 built-in modules, about 220 KB of source, before the
+The modules of Node (KVIK-24, KVIK-25) made `kvik <file>` load 25 built-in modules, about 220 KB of source, before the
 first line of a program: URL, streams, fetch, `Buffer`, `process` with `node:events`, and the inspector. Now `URL`,
 the streams, the event classes, `TextEncoder`/`TextDecoder`, `fetch`, `Headers`, `Request`, `Response`, `Buffer`, and
 `process` are accessors that load their module at the first use and then become the plain global (`process` and

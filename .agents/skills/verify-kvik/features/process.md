@@ -12,7 +12,7 @@ program fails with `ENOENT`.
 
 ## How to get to it (user POV)
 
-- `import { execFile } from "node:child_process";` in a program run by `kvik run`.
+- `import { execFile } from "node:child_process";` in a program run by `kvik <file>`.
 
 ## Driving it with verify-kvik
 
@@ -33,7 +33,7 @@ Preconditions: none beyond the map.
   console.log(process.env.HOME !== undefined);
   try { await run("no-such-program"); } catch (error) { console.log(error.code); }
   EOF
-  $V drive process --expect-code 0 -- kvik run run.ts
+  $V drive process --expect-code 0 -- kvik run.ts
   ```
   stdout is `"hi\n" "oops\n" 7`, then `true`, then `ENOENT`.
 

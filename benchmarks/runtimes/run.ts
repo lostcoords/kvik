@@ -57,7 +57,7 @@ type Case = Record<"kvik" | "node" | "bun", string[]>;
  */
 function script(file: string): Case {
   return {
-    kvik: [kvik, "run", `${folder}/${file}`],
+    kvik: [kvik, `${folder}/${file}`],
     node: [node, `${folder}/${file}`],
     bun: [bun, `${folder}/${file}`],
   };

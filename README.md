@@ -14,7 +14,7 @@ build step, the HTTP client, and the terminal implementation.
 
 | Crate | What it holds |
 | --- | --- |
-| `kvik-cli` | The `kvik` binary: `kvik run`, `kvik test`, and `kvik compile`. See `docs/cli.md`. |
+| `kvik-cli` | The `kvik` binary: `kvik <file>`, `kvik test`, and `kvik compile`. See `docs/cli.md`. |
 | `kvik-test` | The test runner `kvik test` and the module `node:test`. |
 | `kvik` | The umbrella crate re-exports the core and module crates. `install` adds their modules with Cargo features. |
 | `kvik-core` | The runtime, event loop, loader, timer globals, `node:module`, and module registration. |

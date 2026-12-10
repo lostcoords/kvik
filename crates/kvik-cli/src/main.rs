@@ -1,4 +1,4 @@
-//! The binary `kvik`. `kvik run <file> [arguments...]` runs a JavaScript or TypeScript program with every module of
+//! The binary `kvik`. `kvik <file> [arguments...]` runs a JavaScript or TypeScript program with every module of
 //! kvik, `kvik test` runs test files, and `kvik compile` writes one executable. A compiled executable runs its program
 //! with each of its arguments. The spec is `docs/cli.md`.
 
@@ -10,23 +10,22 @@ use std::process::ExitCode;
 use kvik::{Options, Program, Runtime};
 
 const USAGE: &str = "\
-Usage: kvik run [--jitless] [--jit-report] <file> [arguments...]
+Usage: kvik [--jitless] [--jit-report] <file> [arguments...]
        kvik test [--jitless] [--test-name-pattern <pattern>] [--test-only] [patterns...]
        kvik compile [--output <path>] [--include <path>]... <file>
 
-Run a JavaScript or TypeScript program with every module of kvik.
+Run <file>, a .ts or .js file. Each argument after <file> goes to the program.
+  --jitless     Run each function in the interpreter, as node --jitless does.
+  --jit-report  At exit, print the functions that ran most in the interpreter, and why.
 
 Commands:
-  run <file> [arguments...]  Run <file>, a .ts or .js file. Each argument after <file> goes to the program.
-                             --jitless     Run each function in the interpreter, as node --jitless does.
-                             --jit-report  At exit, print the functions that ran most in the interpreter, and why.
   test [patterns...]         Run the node:test files of each glob or folder, or of the current folder, as node --test.
                              --test-name-pattern <pattern>  Run only the tests whose name matches. It can repeat.
                              --test-skip-pattern <pattern>  Skip the tests whose name matches. It can repeat.
                              --test-only                    Run only the tests with `only`.
                              --test-concurrency <n>         Run <n> files at once.
                              --test-timeout <ms>            Fail each test that runs longer.
-                             --jitless                      Run the files with kvik run --jitless. It comes first.
+                             --jitless                      Run the files with --jitless. It comes first.
   compile <file>             Write one executable that runs <file>.
                              -o, --output <path>  The executable. The default is inferred from the name of <file>.
                              --include <path>     Add a module that no static import reaches. It can repeat.
@@ -59,38 +58,15 @@ enum Command {
     Version,
 }
 
-/// The command of `arguments`, which have no program name. A bad command line gives the text of its fault.
-fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, String> {
-    match arguments.next().as_deref() {
+/// The command of `arguments`, which have no program name: a command such as `test`, or else a program to run, as
+/// `node <file>` runs one. A bad command line gives the text of its fault.
+fn parse(arguments: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut arguments = arguments.peekable();
+    match arguments.peek().map(String::as_str) {
         Some("-h" | "--help") => Ok(Command::Help),
         Some("-V" | "--version") => Ok(Command::Version),
-        Some("run") => {
-            let mut flags = Vec::new();
-            loop {
-                match arguments.next() {
-                    Some(flag) if flag == "--jitless" || flag == "--jit-report" => flags.push(flag),
-                    Some(flag) if flag == "--" => {
-                        let file = arguments.next().ok_or("run needs a file")?;
-                        return Ok(Command::Run {
-                            file,
-                            args: arguments.collect(),
-                            flags,
-                        });
-                    }
-                    Some(flag) if flag.starts_with('-') => return Err(format!("run has no option {flag}")),
-                    Some(file) => {
-                        return Ok(Command::Run {
-                            file,
-                            args: arguments.collect(),
-                            flags,
-                        });
-                    }
-                    None => return Err("run needs a file".to_owned()),
-                }
-            }
-        }
         Some("test") => {
-            let mut arguments = arguments.peekable();
+            arguments.next();
             let mut flags = Vec::new();
             while let Some(flag) = arguments.next_if(|argument| argument == "--jitless") {
                 flags.push(flag);
@@ -101,6 +77,7 @@ fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, String>
             })
         }
         Some("compile") => {
+            arguments.next();
             let (mut file, mut output, mut includes) = (None, None, Vec::new());
             while let Some(argument) = arguments.next() {
                 match argument.as_str() {
@@ -119,8 +96,22 @@ fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, String>
                 includes,
             })
         }
-        Some(command) => Err(format!("no command has the name {command}")),
-        None => Err("give a command".to_owned()),
+        _ => {
+            let mut flags = Vec::new();
+            let file = loop {
+                match arguments.next() {
+                    Some(flag) if flag == "--jitless" || flag == "--jit-report" => flags.push(flag),
+                    Some(flag) if flag == "--" => break arguments.next(),
+                    Some(flag) if flag.starts_with('-') => return Err(format!("kvik has no option {flag}")),
+                    file => break file,
+                }
+            };
+            Ok(Command::Run {
+                file: file.ok_or("give a file to run, or a command")?,
+                args: arguments.collect(),
+                flags,
+            })
+        }
     }
 }
 
@@ -294,7 +285,7 @@ async fn run_main(path: &str, file: &str, main: &str, args: Vec<String>, flags: 
     exit_code()
 }
 
-/// The end of the main module, which `kvik run` waits for beside the event loop.
+/// The end of the main module, which `kvik <file>` waits for beside the event loop.
 type Main = std::pin::Pin<Box<dyn Future<Output = Result<(), kvik::Error>>>>;
 
 /// Wait until the event loop of `runtime` is idle. The main module that ends meanwhile becomes `None`; one whose promise
@@ -324,7 +315,7 @@ async fn idle(runtime: &Runtime, main: &mut Option<Main>) -> Result<(), kvik::Er
 const UNSETTLED: i32 = 13;
 
 /// Run the test files of `args`, as `node --test` does with its patterns and flags, and give the exit code: the runner of
-/// `kvik_test` runs each file in its own `kvik run`.
+/// `kvik_test` runs each file in its own `kvik <file>`.
 async fn test(args: Vec<String>, flags: Vec<String>) -> i32 {
     let options = Options {
         internal_imports: true,
@@ -461,7 +452,7 @@ mod tests {
     #[test]
     fn each_argument_after_the_file_goes_to_the_program() {
         assert_eq!(
-            parsed(&["run", "main.ts", "--help", "-V", "x"]),
+            parsed(&["main.ts", "--help", "-V", "x"]),
             Ok(Command::Run {
                 file: "main.ts".to_owned(),
                 args: vec!["--help".to_owned(), "-V".to_owned(), "x".to_owned()],
@@ -507,7 +498,7 @@ mod tests {
     #[test]
     fn the_flags_of_the_runtime_come_before_the_file_and_the_others_go_to_the_program() {
         assert_eq!(
-            parsed(&["run", "--jitless", "--jit-report", "main.ts", "--jitless"]),
+            parsed(&["--jitless", "--jit-report", "main.ts", "--jitless"]),
             Ok(Command::Run {
                 file: "main.ts".to_owned(),
                 args: vec!["--jitless".to_owned()],
@@ -522,9 +513,9 @@ mod tests {
             })
         );
         assert_eq!(
-            parsed(&["run", "--jitless", "--", "-file.ts", "x"]),
+            parsed(&["--jitless", "--", "test", "x"]),
             Ok(Command::Run {
-                file: "-file.ts".to_owned(),
+                file: "test".to_owned(),
                 args: vec!["x".to_owned()],
                 flags: vec!["--jitless".to_owned()],
             })
@@ -534,8 +525,8 @@ mod tests {
     #[test]
     fn a_flag_before_the_file_is_a_fault_of_the_command_line() {
         assert_eq!(
-            parsed(&["run", "--watch", "main.ts"]),
-            Err("run has no option --watch".to_owned())
+            parsed(&["--watch", "main.ts"]),
+            Err("kvik has no option --watch".to_owned())
         );
     }
 }

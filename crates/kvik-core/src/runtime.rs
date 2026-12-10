@@ -294,7 +294,7 @@ impl Runtime {
     /// Start the main module `name` as a program does, and give the future of its end. A failure that the
     /// [`FaultHook`](crate::error::FaultHook) does not handle goes to the fault function at once, as a fault of Node
     /// ends the process before more JavaScript runs, and the future then ends with `Ok`. The future waits as long as
-    /// the module does, also while the loop is idle: a host such as `kvik run` waits for the idle loop beside it, and
+    /// the module does, also while the loop is idle: a host such as `kvik <file>` waits for the idle loop beside it, and
     /// emits `beforeExit`, which can settle a top-level `await`.
     ///
     /// # Errors
@@ -385,7 +385,7 @@ impl Runtime {
     }
 
     /// Wait until the event loop is idle: no timer, no native operation, no hold, and no queued work. A program of
-    /// `kvik run` ends after this wait.
+    /// `kvik <file>` ends after this wait.
     pub async fn wait_for_idle(&self) {
         let mut phase = self.core.phase.subscribe();
         _ = phase.wait_for(|phase| *phase == Phase::Idle).await;

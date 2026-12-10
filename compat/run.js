@@ -225,7 +225,7 @@ async function runCase(testCase, config) {
   const kvikWork = path.join(workRoot, "kvik", key);
   const timeout = config.timeout ?? (testCase.layer === "packages" ? 60_000 : 20_000);
   const node = await execute([config.node, testCase.file], nodeWork, timeout);
-  const kvik = await execute([config.kvik, "run", testCase.file], kvikWork, timeout);
+  const kvik = await execute([config.kvik, testCase.file], kvikWork, timeout);
   const wanted = testCase.directives;
   node.stdout = normalize(node.stdout, nodeWork);
   node.stderr = normalize(node.stderr, nodeWork);

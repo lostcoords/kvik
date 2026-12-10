@@ -59,7 +59,7 @@ jobs:
       - name: Run a script with the release build
         run: |
           echo 'let sum = 0; for (let i = 0; i < 1e6; i++) sum += i; console.log(sum)' > smoke.js
-          test "$(target/release/kvik run smoke.js)" = 499999500000
+          test "$(target/release/kvik smoke.js)" = 499999500000
       - if: runner.os == 'Linux'
         run: mise run fuzz-jit random ${{ github.event_name == 'schedule' && 3000 || 300 }}
       - if: failure()

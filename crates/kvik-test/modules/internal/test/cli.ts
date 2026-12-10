@@ -1,6 +1,6 @@
 /**
  * `kvik test`, as `node --test` runs files (`lib/internal/test_runner/runner.js` of Node 26): it finds the test files,
- * runs each one in its own `kvik run` with `NODE_TEST_CONTEXT=child`, and prints their events in the order of the
+ * runs each one in its own `kvik <file>` with `NODE_TEST_CONTEXT=child`, and prints their events in the order of the
  * files with the `spec` reporter, then the summary of the whole run.
  */
 
@@ -229,7 +229,7 @@ function eventReader(emit: (event: TestEvent) => void): { read: (text: string) =
 function runFile(file: string, settings: Settings, emit: (event: TestEvent) => void): Promise<FileEnd> {
   const started = process.hrtime.bigint();
   const options = { namePatterns: settings.namePatterns, skipPatterns: settings.skipPatterns, only: settings.only };
-  const child = spawn(process.execPath, ["run", ...process.execArgv, file], {
+  const child = spawn(process.execPath, [...process.execArgv, file], {
     stdio: ["ignore", "pipe", "pipe"],
     env: {
       ...process.env,

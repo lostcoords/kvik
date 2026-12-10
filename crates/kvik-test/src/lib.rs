@@ -1,5 +1,5 @@
 //! The test runner of kvik: the module `node:test`, and `kvik:internal/test/cli`, the program of `kvik test`, which
-//! runs test files as `node --test` does. A test file runs in its own `kvik run`, as a child of the runner.
+//! runs test files as `node --test` does. A test file runs in its own `kvik <file>`, as a child of the runner.
 
 mod baked {
     include!(concat!(env!("OUT_DIR"), "/baked.rs"));

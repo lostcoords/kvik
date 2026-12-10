@@ -13,7 +13,7 @@ Node: `ENOENT: no such file or directory, open 'x'`, with `errno`, `code`, `sysc
 
 ## How to get to it (user POV)
 
-- `import fs from "node:fs";` or `import { readFile } from "node:fs/promises";` in a program run by `kvik run`.
+- `import fs from "node:fs";` or `import { readFile } from "node:fs/promises";` in a program run by `kvik <file>`.
 
 ## Driving it with verify-kvik
 
@@ -33,7 +33,7 @@ Preconditions: none beyond the map. `node` is on PATH for `fs-same-as-node`.
   try { fs.readFileSync("data/missing.txt"); } catch (error) { console.log(error.code, error.syscall, error.message); }
   fs.rmSync("data/nested", { recursive: true });
   EOF
-  $V drive fs --expect-code 0 -- kvik run files.js
+  $V drive fs --expect-code 0 -- kvik files.js
   ```
   stdout is `b.txt nested/ 5 alpha` then `ENOENT open ENOENT: no such file or directory, open 'data/missing.txt'`;
   files written is `./data/b.txt`.

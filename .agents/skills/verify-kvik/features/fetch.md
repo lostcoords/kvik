@@ -9,7 +9,7 @@ The global `fetch` of the web gives a `Response` with `status`, `headers`, and t
 
 ## How to get to it (user POV)
 
-- `await fetch(url)` in a program run by `kvik run`, with no import.
+- `await fetch(url)` in a program run by `kvik <file>`, with no import.
 
 ## Driving it with verify-kvik
 
@@ -23,11 +23,11 @@ Preconditions: `python3`. Network for `fetch-https`.
   const response = await fetch("http://127.0.0.1:8766/");
   console.log(response.status, response.headers.get("content-type"), await response.text());
   EOF
-  $V drive fetch --expect-code 0 -- kvik run local.ts
+  $V drive fetch --expect-code 0 -- kvik local.ts
   ```
   stdout is `200 text/html hello from verify-kvik`. Stop the job afterwards.
 - **HTTPS.** `printf 'const response = await fetch("https://example.com/");\nconsole.log(response.status, (await response.text()).includes("Example Domain"));\n' >"$W/https.ts"`,
-  then `$V drive fetch --expect-code 0 -- kvik run https.ts`. stdout is `200 true`.
+  then `$V drive fetch --expect-code 0 -- kvik https.ts`. stdout is `200 true`.
 
 ## Gotchas
 

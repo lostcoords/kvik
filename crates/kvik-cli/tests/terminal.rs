@@ -1,4 +1,4 @@
-//! A terminal that a program leaves raw: `kvik run` on a pseudo-terminal gives it back as it found it at each end of the
+//! A terminal that a program leaves raw: `kvik <file>` on a pseudo-terminal gives it back as it found it at each end of the
 //! program, as Node does, also when a `SIGTERM` ends it, or when a child changed it.
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
@@ -42,7 +42,7 @@ fn run_on_terminal(name: &str, source: &str) -> (ExitStatus, bool) {
     let (_master, terminal) = pseudo_terminal();
     assert!(is_normal(&terminal), "a new pseudo-terminal is in the normal mode");
     let status = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "main.js"])
+        .arg("main.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdin(terminal.try_clone().unwrap())

@@ -1,4 +1,4 @@
-//! `kvik run` and `kvik test`, through the built binary: the output, the arguments, the exit codes, and the end of a
+//! `kvik <file>` and `kvik test`, through the built binary: the output, the arguments, the exit codes, and the end of a
 //! program, as Node gives them.
 #![expect(clippy::unwrap_used, reason = "a test fails by panicking")]
 
@@ -44,7 +44,7 @@ fn a_program_gets_the_arguments_after_its_file_and_writes_to_stdout_and_stderr()
                console.log(text, import.meta.main);
                console.error("to stderr");"#,
         )],
-        &["run", "main.ts", "one", "--two"],
+        &["main.ts", "one", "--two"],
     );
 
     assert_eq!(run.stdout, "[\"one\",\"--two\"] true\n");
@@ -63,14 +63,14 @@ fn a_bare_name_of_a_module_of_node_is_that_module_and_another_bare_name_fails() 
                import { readFile } from "fs/promises";
                console.log(fs.readFileSync === readFileSync, typeof readFile);"#,
         )],
-        &["run", "main.js"],
+        &["main.js"],
     );
     assert_eq!((run.stdout.as_str(), run.code), ("true function\n", Some(0)));
 
     let missing = kvik(
         "bare-package",
         &[("main.js", r#"import chalk from "chalk";"#)],
-        &["run", "main.js"],
+        &["main.js"],
     );
     assert!(
         missing.stderr.contains("Cannot find package 'chalk'"),
@@ -89,12 +89,12 @@ fn a_commonjs_main_runs_its_ticks_before_its_promises_and_an_es_module_after() {
     let commonjs = kvik(
         "commonjs-main",
         &[("main.js", &format!("{order}\nconsole.log(require.main === module);"))],
-        &["run", "main.js"],
+        &["main.js"],
     );
     let module = kvik(
         "module-main",
         &[("main.js", &format!("{order}\nexport {{}};"))],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert_eq!(
@@ -110,7 +110,7 @@ fn an_es_module_cannot_import_the_commonjs_loader() {
     let run = kvik(
         "commonjs-loader",
         &[("main.mjs", r#"import { load } from "kvik:internal/commonjs";"#)],
-        &["run", "main.mjs"],
+        &["main.mjs"],
     );
 
     assert!(
@@ -136,7 +136,7 @@ fn a_module_that_is_not_found_has_the_code_and_the_message_of_node() {
                  }
                }"#,
         )],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert_eq!(
@@ -183,7 +183,7 @@ fn an_import_of_type_json_or_text_gives_the_file_and_a_wrong_type_throws_the_err
                    }"#,
             ),
         ],
-        &["run", "main.ts"],
+        &["main.ts"],
     );
 
     assert_eq!(run.stderr, "");
@@ -208,7 +208,7 @@ fn a_waiting_timer_keeps_the_program_alive_and_exit_code_is_its_code() {
             "main.js",
             r#"setTimeout(() => { console.log("fired"); process.exitCode = 4; }, 30);"#,
         )],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert_eq!(run.stdout, "fired\n");
@@ -231,7 +231,7 @@ fn a_signal_without_a_listener_left_ends_the_program_by_the_signal() {
                setTimeout(() => console.log("alive"), 2000);
                process.kill(process.pid, "SIGUSR2");"#,
         )],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert_eq!(run.stdout, "heard SIGUSR2\n");
@@ -263,7 +263,7 @@ fn a_stop_signal_without_a_listener_left_is_discarded_in_an_orphaned_group() {
     .unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
     command
-        .args(["run", "main.js"])
+        .arg("main.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdout(std::process::Stdio::piped());
@@ -308,7 +308,7 @@ fn a_stop_signal_without_a_listener_left_stops_a_group_that_is_not_orphaned() {
     )
     .unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "main.js"])
+        .arg("main.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdout(std::process::Stdio::piped())
@@ -351,7 +351,7 @@ fn a_signal_without_a_listener_acts_inside_kill() {
                while (Date.now() < end);
                console.log("after");"#,
         )],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert_eq!((run.stdout.as_str(), run.signal), ("", Some(15)));
@@ -374,7 +374,7 @@ fn sigpipe_stays_ignored_after_on_and_off() {
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "main.js"])
+        .arg("main.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdout(std::process::Stdio::piped())
@@ -406,7 +406,7 @@ fn a_signal_ignored_at_start_stays_ignored_after_on_and_off() {
     .unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
     command
-        .args(["run", "main.js"])
+        .arg("main.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdout(std::process::Stdio::piped())
@@ -431,7 +431,7 @@ fn an_unsettled_top_level_await_with_an_exit_code_ends_with_that_code_and_no_war
     let run = kvik(
         "never-with-code",
         &[("main.js", "process.exitCode = 3;\nawait new Promise(() => {});")],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert_eq!((run.stderr.as_str(), run.code), ("", Some(3)));
@@ -451,7 +451,7 @@ fn a_throw_of_an_exit_listener_after_an_uncaught_exception_leaves_the_first_erro
                });
                setTimeout(() => { throw new Error("first"); }, 0);"#,
         )],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert_eq!(run.stdout, "exit 1\n");
@@ -472,7 +472,7 @@ fn exit_ends_the_program_at_once_with_its_code() {
                exit(3);
                console.log("after");"#,
         )],
-        &["run", "main.ts"],
+        &["main.ts"],
     );
 
     assert_eq!(run.stdout, "before\n");
@@ -488,7 +488,7 @@ fn the_first_uncaught_throw_ends_the_program_with_code_1() {
             r#"setTimeout(() => { throw new RangeError("first"); }, 10);
                setTimeout(() => console.log("later"), 200);"#,
         )],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert_eq!(run.stdout, "");
@@ -505,7 +505,7 @@ fn a_main_module_that_throws_ends_the_program_while_a_timer_waits() {
             r#"setInterval(() => console.log("tick"), 20);
                throw new Error("boom");"#,
         )],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert_eq!(run.stdout, "");
@@ -523,7 +523,7 @@ fn a_child_that_ended_keeps_nothing_alive() {
                const child = spawn("true");
                child.on("exit", (code) => console.log(code === 0));"#,
         )],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert_eq!(run.stdout, "true\n");
@@ -535,7 +535,7 @@ fn an_unhandled_rejection_ends_the_program_with_code_1() {
     let run = kvik(
         "rejection",
         &[("main.js", r#"Promise.reject(new TypeError("nobody waits"));"#)],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert!(run.stderr.starts_with("TypeError: nobody waits\n"), "{}", run.stderr);
@@ -547,7 +547,7 @@ fn a_throw_of_the_main_module_ends_the_program_with_code_1() {
     let run = kvik(
         "main-throw",
         &[("main.ts", "await null;\nthrow new Error(\"at the top\");")],
-        &["run", "main.ts"],
+        &["main.ts"],
     );
 
     assert!(run.stderr.starts_with("Error: at the top\n"), "{}", run.stderr);
@@ -560,7 +560,7 @@ fn a_top_level_await_that_never_settles_ends_the_program_with_code_13() {
     let run = kvik(
         "never",
         &[("main.js", "await new Promise(() => {});\nconsole.log(\"after\");")],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert_eq!(run.stdout, "");
@@ -570,7 +570,7 @@ fn a_top_level_await_that_never_settles_ends_the_program_with_code_13() {
 
 #[test]
 fn a_missing_file_is_an_error_of_kvik() {
-    let run = kvik("missing", &[], &["run", "missing.ts"]);
+    let run = kvik("missing", &[], &["missing.ts"]);
 
     assert_eq!(
         run.stderr,
@@ -581,11 +581,15 @@ fn a_missing_file_is_an_error_of_kvik() {
 
 #[test]
 fn a_bad_command_line_gives_the_usage_and_code_2() {
-    for arguments in [&[][..], &["build"], &["run"], &["run", "--watch", "main.ts"]] {
+    for arguments in [&[][..], &["--watch", "main.ts"], &["--jitless"]] {
         let run = kvik("usage", &[], arguments);
 
         assert!(run.stderr.starts_with("kvik: "), "{arguments:?}: {}", run.stderr);
-        assert!(run.stderr.contains("Usage: kvik run "), "{arguments:?}: {}", run.stderr);
+        assert!(
+            run.stderr.contains("Usage: kvik [--jitless]"),
+            "{arguments:?}: {}",
+            run.stderr
+        );
         assert_eq!(run.code, Some(2), "{arguments:?}");
     }
 }
@@ -595,7 +599,7 @@ fn help_and_version_write_to_stdout() {
     let help = kvik("help", &[], &["--help"]);
     let version = kvik("version", &[], &["--version"]);
 
-    assert!(help.stdout.starts_with("Usage: kvik run "), "{}", help.stdout);
+    assert!(help.stdout.starts_with("Usage: kvik [--jitless]"), "{}", help.stdout);
     assert_eq!(version.stdout, format!("kvik {}\n", env!("CARGO_PKG_VERSION")));
     assert_eq!((help.code, version.code), (Some(0), Some(0)));
 }
@@ -662,7 +666,7 @@ fn an_uncaught_error_inside_a_test_fails_that_test() {
                });
                test("still runs", () => {});"#,
         )],
-        &["run", "a.test.mjs"],
+        &["a.test.mjs"],
     );
 
     assert_eq!(run.code, Some(1), "{}", run.stderr);
@@ -681,7 +685,7 @@ fn a_test_that_never_settles_is_cancelled_at_the_end_of_the_loop() {
             r#"import { test } from "node:test";
                test("waits forever", () => new Promise(() => {}));"#,
         )],
-        &["run", "a.test.mjs"],
+        &["a.test.mjs"],
     );
 
     assert_eq!(run.code, Some(1));
@@ -773,7 +777,7 @@ fn stdout_write_epipe_calls_callback_and_emits_error() {
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "main.js"])
+        .arg("main.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdin(std::process::Stdio::piped())
@@ -807,7 +811,7 @@ fn stdout_write_is_synchronous_and_flushed() {
             r#"process.stdout.write("flushed-sync\n");
                process.kill(process.pid, "SIGKILL");"#,
         )],
-        &["run", "main.js"],
+        &["main.js"],
     );
 
     assert_eq!(run.signal, Some(libc::SIGKILL));
@@ -836,7 +840,7 @@ fn stdin_reads_split_utf8_from_pipe_and_pipes_to_stdout() {
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "utf8.js"])
+        .arg("utf8.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdin(std::process::Stdio::piped())
@@ -873,7 +877,7 @@ fn stdin_reads_split_utf8_from_pipe_and_pipes_to_stdout() {
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "pipe.js"])
+        .arg("pipe.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdin(std::process::Stdio::piped())
@@ -913,7 +917,7 @@ fn stdin_reads_from_regular_file() {
     .unwrap();
     let file = std::fs::File::open(&input_path).unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "main.js"])
+        .arg("main.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdin(std::process::Stdio::from(file))
@@ -949,7 +953,7 @@ fn stdin_destroy_on_open_pipe_exits_promptly() {
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "main.js"])
+        .arg("main.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdin(std::process::Stdio::piped())
@@ -997,7 +1001,7 @@ fn stdin_pause_exits_and_resume_reads_again() {
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "pause.js"])
+        .arg("pause.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdin(std::process::Stdio::piped())
@@ -1033,7 +1037,7 @@ fn stdin_pause_exits_and_resume_reads_again() {
     )
     .unwrap();
     let mut child = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "resume.js"])
+        .arg("resume.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdin(std::process::Stdio::piped())
@@ -1067,7 +1071,7 @@ fn stdin_dev_null_ends_immediately() {
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "main.js"])
+        .arg("main.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdin(std::process::Stdio::null())
@@ -1102,7 +1106,7 @@ fn stdin_unreadable_fd_emits_ebadf() {
     .unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
     command
-        .args(["run", "main.js"])
+        .arg("main.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdout(std::process::Stdio::piped())
@@ -1144,7 +1148,7 @@ fn stdio_lazy_load_shares_node_stream_identity() {
                const { Readable, Writable } = await import("node:stream");
                console.log(out instanceof Writable, input instanceof Readable);"#,
         )],
-        &["run", "main.js"],
+        &["main.js"],
     );
     assert_eq!(
         (run.code, run.stderr.as_str(), run.stdout.as_str()),
@@ -1167,7 +1171,7 @@ fn util_debuglog_and_style_text_honor_environment() {
     )
     .unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_kvik"))
-        .args(["run", "main.js"])
+        .arg("main.js")
         .current_dir(&folder)
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .env("NODE_DEBUG", "kvik_*")

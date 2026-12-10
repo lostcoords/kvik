@@ -8,14 +8,14 @@ The commands in this document describe the `kvik` binary.
 
 ## Scope
 
-- `kvik run` runs one JavaScript or TypeScript file.
+- `kvik <file>` runs one JavaScript or TypeScript file.
 - `kvik test` runs `node:test` files (see its placeholder section below).
 - `kvik compile` writes one executable containing a program and its modules.
 
 ## Commands
 
 ```text
-kvik run [--jitless] [--jit-report] <file> [arguments...]
+kvik [--jitless] [--jit-report] <file> [arguments...]
 kvik test [--jitless] [flags] [patterns...]
 kvik compile [--output <path>] [--include <path>]... <file>
 kvik --version
@@ -23,15 +23,17 @@ kvik --help
 ```
 
 - `<file>` is a `.js`, `.mjs`, `.cjs`, `.ts`, or `.mts` file. A path is relative to the current folder.
-- `kvik run` gives every argument after `<file>` to the program unchanged. A flag of `kvik` comes before `<file>`, and
+- `kvik <file>` gives every argument after `<file>` to the program unchanged. A flag of `kvik` comes before `<file>`, and
   `process.execArgv` holds them, as it holds the flags of `node`. `--` ends the flags, so the file can start with `-`.
+- A first argument `test` or `compile` is a command; anything else is the file, as in `node <file>`. There is no
+  `run` command: `spawn(process.execPath, [...process.execArgv, file])` runs a file, as it does with Node.
 - `kvik compile` writes one executable. `--output` (`-o`) names it; an output ending in `/` is a folder for it.
 - `--include <path>` adds a module that no static import reaches. It can repeat.
 - A compiled program gives every argument to the program. It has no `kvik` subcommands or flags.
 
-## `kvik run`
+## `kvik <file>`
 
-`kvik run <file> [arguments...]` runs a program much like `node <file>`. The runtime supplies the Node globals and
+`kvik <file> [arguments...]` runs a program much like `node <file>`. The runtime supplies the Node globals and
 `node:*` modules. `process.argv` contains the path of `kvik`, the absolute path of `<file>`, and the arguments after
 `<file>`. A compiled program instead receives all arguments given to its executable.
 
@@ -55,7 +57,7 @@ top of `crates/kvik-engine-sys/jit/compile.c`.
 
 - A normal end uses `process.exitCode`, or 0 when it is `undefined`.
 - `process.exit(code)` ends the program immediately with `code`, or with `process.exitCode` when no code is given.
-- An uncaught throw or an unhandled rejection ends `kvik run` with code 1. The error name, message, and stack go to
+- An uncaught throw or an unhandled rejection ends `kvik <file>` with code 1. The error name, message, and stack go to
   stderr. The first fault ends the program.
 - If an `uncaughtException` handler throws, the program ends with code 7 and does not emit another `exit` event.
 - A top-level `await` that never settles ends the program with code 13, as it does with Node. `kvik` writes
@@ -95,7 +97,7 @@ A program reads its arguments and sets its exit code through the global `process
 | `process.argv` | `kvik` path, file path, then program args; a compiled program gets executable args. |
 | `process.exit(code?)` | End after the `exit` event; the default code is `process.exitCode`. |
 | `process.exitCode` | Normal-end code; default `undefined` (0). |
-| `import.meta.main` | `true` in the module that `kvik run` starts; imported modules have `false`. |
+| `import.meta.main` | `true` in the module that `kvik <file>` starts; imported modules have `false`. |
 
 An integer or numeric text sets `process.exitCode`. Another value throws `ERR_INVALID_ARG_TYPE`; a fraction throws
 `ERR_OUT_OF_RANGE`.
@@ -143,17 +145,17 @@ const again = await import("../package.json", { with: { type: "json" } });
   `**/{test,test/**/*,test-*,*[._-]test}.{js,mjs,cjs,ts,mts,cts}`. A pattern is a glob relative to the current
   folder; a folder searches the default pattern inside it. `node_modules` and hidden folders stay out. A named file
   that does not exist ends with `Could not find '<pattern>'` and code 1.
-- **Isolation.** Each file runs in its own `kvik run`, with `NODE_TEST_CONTEXT=child`, at most
+- **Isolation.** Each file runs in its own `kvik <file>`, with `NODE_TEST_CONTEXT=child`, at most
   `--test-concurrency` at once (by default one less than the cores). The report keeps the order of the files.
 - **Report.** The `spec` reporter of Node: a line for each test, `▶` for a suite, the summary (`tests`, `suites`,
   `pass`, `fail`, `cancelled`, `skipped`, `todo`, `duration_ms`), and the failing tests with their place and error.
   A file that reports no test, or that fails outside of its tests, is a test named by its path.
 - **Flags.** `--test-name-pattern`, `--test-skip-pattern` (each can repeat; `/source/flags` or the source of a
   pattern), `--test-only`, `--test-concurrency <n>`, `--test-timeout <ms>`, and `--test-reporter spec`. `--jitless`
-  runs each file with `kvik run --jitless`. Another flag is a bad command line, with code 2.
+  runs each file with `kvik --jitless`. Another flag is a bad command line, with code 2.
 - **Exit codes.** 1 when a test fails or is cancelled, else 0.
 
-A test file also runs alone, as `kvik run file.test.ts`, which prints the same report for that file and sets the exit
+A test file also runs alone, as `kvik file.test.ts`, which prints the same report for that file and sets the exit
 code, as `node file.test.ts` does. In a file that runs alone, `only` filters without `--test-only`, as in Node.
 
 `node:test` has `test`/`it`, `describe`/`suite` with `skip`, `todo`, and `only`, the hooks `before`, `after`,
@@ -166,7 +168,7 @@ shards, and the `tap`, `dot`, and `junit` reporters. A test that a running test 
 
 `kvik compile` has no Node counterpart for its default output name.
 
-1. Start at `<file>` and at each `--include`, and follow the graph with the resolver of `kvik run`: each static
+1. Start at `<file>` and at each `--include`, and follow the graph with the resolver of `kvik <file>`: each static
    `import` and `export ... from`, each `import()` of a string literal, and each `require()` of a string literal.
    Packages resolve from `node_modules` with their `exports` and `imports` conditions, self references, and linked
    (symlinked) packages, which keep their real paths and nested dependency versions. `.js`, `.mjs`, `.cjs`, `.ts`,
@@ -190,7 +192,7 @@ its incomplete output.
 The payload holds the entry, each module (its path below the folder of the program, and its bytecode, its JavaScript,
 or its CommonJS source), the texts (JSON, typed imports, and package manifests), and an alias for each absolute path
 that a source imports and each linked package. A module name is its path below `/kvik-program`, so imports resolve
-among the modules with the same resolver as `kvik run`. A stack names the source file in the program, for example
+among the modules with the same resolver as `kvik <file>`. A stack names the source file in the program, for example
 `at f (/kvik-program/lib/x.ts:3:5)`. `kvik_core::Program` holds the payload.
 
 The trailer holds the engine stamp, its length, the payload length as a little-endian `u64`, and the magic text
@@ -210,13 +212,13 @@ A compiled module keeps its path relative to the deepest folder that holds each 
 path finds the module in the program. The compiled entry has `import.meta.main === true`.
 
 On macOS, the output has an ad-hoc signature, and `codesign --verify --strict` passes. The compiled program uses the
-same exit behavior as `kvik run`.
+same exit behavior as `kvik <file>`.
 
 ## The Rust API changes
 
 | Change | Current use |
 | --- | --- |
-| `Runtime::wait_for_idle(...)` | `kvik run` waits for an idle engine. |
+| `Runtime::wait_for_idle(...)` | `kvik <file>` waits for an idle engine. |
 | The timer future ends when no timer is left | The event loop can become idle. |
 | `Runtime::import_main(path)` | The CLI marks the entry with `import.meta.main`. |
 | `kvik_process::set_args`, `set_exit_function`, `exit_code` | Host supplies args, exit handling, and final code. |
@@ -228,5 +230,5 @@ same exit behavior as `kvik run`.
 - Compiled programs on macOS use an ad-hoc signature. `kvik compile` removes the signature of the copied binary,
   appends the payload, grows `__LINKEDIT`, and signs with `codesign --force -s -`. A universal binary stops the
   compile.
-- `kvik run` ends at the first uncaught fault with code 1. A host can choose another response through
+- `kvik <file>` ends at the first uncaught fault with code 1. A host can choose another response through
   `set_fault_function`.

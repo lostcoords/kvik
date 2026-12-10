@@ -1,6 +1,6 @@
-# kvik run
+# kvik <file>
 
-`kvik run <file> [arguments...]` runs a TypeScript or JavaScript program with every module of kvik. Each argument
+`kvik <file> [arguments...]` runs a TypeScript or JavaScript program with every module of kvik. Each argument
 after the file reaches the program as it is, even one that looks like a flag. `console.log` writes to stdout and
 `console.error` to stderr.
 
@@ -14,7 +14,7 @@ after the file reaches the program as it is, even one that looks like a flag. `c
 
 ## How to get to it (user POV)
 
-- `kvik run main.ts a b` in a terminal.
+- `kvik main.ts a b` in a terminal.
 
 ## Driving it with verify-kvik
 
@@ -32,10 +32,10 @@ Preconditions: none beyond the map.
   console.error("to stderr");
   EOF
   echo 'export const imported: boolean = import.meta.main;' >"$W/part.ts"
-  $V drive run-args --expect-code 0 -- kvik run main.ts a "b c" --flag
+  $V drive run-args --expect-code 0 -- kvik main.ts a "b c" --flag
   ```
   stdout is `["a","b c","--flag"] true false ok`, stderr is `to stderr`.
-- **Missing file.** `$V drive run-args --expect-code 1 -- kvik run missing.ts`: stderr is
+- **Missing file.** `$V drive run-args --expect-code 1 -- kvik missing.ts`: stderr is
   `kvik: cannot read missing.ts: No such file or directory (os error 2)`.
 
 ## Gotchas

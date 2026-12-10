@@ -23,7 +23,6 @@ const run = (label, args) => {
     .replaceAll(folder, "<folder>");
   console.log(`--- ${label} exit ${result.status}\n${text}`);
 };
-const alone = (file) => (kvik ? ["run", file] : [file]);
 const runner = (...args) => (kvik ? ["test", ...args] : ["--test", ...args]);
 
 writeFileSync(
@@ -80,10 +79,10 @@ writeFileSync(
 );
 
 try {
-  run("hooks", alone("hooks.mjs"));
-  run("timeouts", alone("timeouts.mjs"));
-  run("done", alone("done.mjs"));
-  run("late", alone("late.mjs"));
+  run("hooks", ["hooks.mjs"]);
+  run("timeouts", ["timeouts.mjs"]);
+  run("done", ["done.mjs"]);
+  run("late", ["late.mjs"]);
   run("--test-timeout through a suite", runner("--test-timeout=60", "suite-timeout.test.mjs"));
   run("--test-only without only", runner("--test-concurrency=1", "--test-only", "plain.test.mjs", "only.test.mjs"));
 } finally {

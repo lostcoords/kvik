@@ -2,8 +2,8 @@
  * A differential fuzzer of the JIT (KVIK-61): random functions of the numeric subset, each run with the JIT on and
  * off. Both outputs must be the same, bit for bit.
  *
- *   kvik run fuzz.mjs generate <seed> <count>              print a program of <count> cases
- *   kvik run fuzz.mjs run <seed|random> <rounds> <count>   generate, run on and off, and compare
+ *   kvik fuzz.mjs generate <seed> <count>              print a program of <count> cases
+ *   kvik fuzz.mjs run <seed|random> <rounds> <count>   generate, run on and off, and compare
  *
  * `run` writes the programs to target/jit-fuzz in the current folder. On a difference, it saves the failing case alone
  * as a reproducer there and exits with 1. It also fails when fewer than 70% of the functions compiled: a fuzzer that
@@ -352,7 +352,7 @@ function generate(seed, count) {
  */
 function execute(kvik, file, jit) {
   const env = { ...process.env, KVIK_JIT_MIN_OPS: '0', KVIK_JIT_LOG: '1' }
-  const args = jit ? ['run', file] : ['run', '--jitless', file]
+  const args = jit ? [file] : ['--jitless', file]
   // A JIT bug can loop forever: a run that takes a minute fails, killed by SIGTERM.
   return spawnSync(kvik, args, { env, encoding: 'utf8', maxBuffer: 1 << 28, timeout: 60000 })
 }

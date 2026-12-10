@@ -35,7 +35,6 @@ fn run(name: &str, jit: bool, env: &[(&str, &str)]) -> Run {
     let folder = kvik_core::testing::folder(&format!("kvik-cli-jit-{name}"));
     let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
     command
-        .arg("run")
         .args(if jit { None } else { Some("--jitless") })
         .arg(format!("{root}.mjs"))
         .current_dir(&folder)
@@ -242,7 +241,6 @@ fn random_functions_give_the_same_bits_with_the_jit_on_and_off() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
     command
         .args([
-            "run",
             concat!(env!("CARGO_MANIFEST_DIR"), "/tests/jit/fuzz.mjs"),
             "run",
             "1",
@@ -605,7 +603,6 @@ fn the_report_names_the_hot_functions_of_the_interpreter_and_why() {
         let folder = kvik_core::testing::folder("kvik-cli-jit-report");
         let mut command = Command::new(env!("CARGO_BIN_EXE_kvik"));
         command
-            .arg("run")
             .args(flags)
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/jit/report.mjs"))
             .current_dir(&folder)
