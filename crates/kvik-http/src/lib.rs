@@ -28,9 +28,6 @@ use tokio::time::Instant;
 
 pub use http;
 
-#[cfg(test)]
-mod testing;
-
 /// One request. The client owns the framing headers:
 /// - It sets `host`.
 /// - It removes `content-length` and `transfer-encoding`. It sets `content-length` for a body, or for a `POST`, a
