@@ -95,12 +95,12 @@ fn a_terminal_that_a_child_left_raw_comes_back_at_the_end() {
     );
 }
 
-/// Run `source` as a background job of a shell that owns a new pseudo-terminal as its controlling terminal, with the
-/// terminal as stdin, stdout, and stderr; give the exit code of the job, or `None` when it has not ended in ten seconds.
-/// A thread reads the terminal, since the exit of the shell on macOS waits until its output is read.
-fn run_in_background(name: &str, source: &str) -> Option<i32> {
-    let folder = kvik_core::testing::folder(&format!("kvik-cli-terminal-{name}"));
-    std::fs::write(folder.join("main.js"), source).unwrap();
+/// The pseudo-terminal is the controlling terminal of a job-control shell, and kvik runs as its background job. The
+/// thread drains the terminal, since the shell on macOS does not exit before its output is read.
+#[test]
+fn a_background_job_ends_without_waiting_to_be_brought_to_the_foreground() {
+    let folder = kvik_core::testing::folder("kvik-cli-terminal-background");
+    std::fs::write(folder.join("main.js"), "console.log('done');").unwrap();
     let (master, terminal) = pseudo_terminal();
     let mut output = File::from(master);
     std::thread::spawn(move || std::io::copy(&mut output, &mut std::io::sink()));
@@ -111,20 +111,14 @@ fn run_in_background(name: &str, source: &str) -> Option<i32> {
         .env("XDG_CACHE_HOME", folder.join("cache"))
         .stdin(terminal.try_clone().unwrap())
         .stdout(terminal.try_clone().unwrap())
-        .stderr(terminal.try_clone().unwrap());
+        .stderr(terminal);
     #[cfg_attr(
         target_os = "linux",
-        expect(
-            clippy::useless_conversion,
-            reason = "ioctl(2) takes a TIOCSCTTY of its own type only on Linux"
-        )
+        expect(clippy::useless_conversion, reason = "TIOCSCTTY has the type of ioctl(2) on Linux")
     )]
     let take_terminal: libc::c_ulong = libc::TIOCSCTTY.into();
-    #[expect(
-        unsafe_code,
-        reason = "setsid(2) and ioctl(2) give the shell the pseudo-terminal between the fork and the exec"
-    )]
-    // SAFETY: the closure makes only async-signal-safe system calls, and touches no memory of the parent.
+    #[expect(unsafe_code, reason = "setsid(2) and ioctl(2) run between the fork and the exec")]
+    // SAFETY: the closure makes only async-signal-safe system calls.
     unsafe {
         command.pre_exec(move || {
             if libc::setsid() == -1 || libc::ioctl(0, take_terminal, 0) == -1 {
@@ -135,22 +129,16 @@ fn run_in_background(name: &str, source: &str) -> Option<i32> {
     }
     let mut shell = command.spawn().unwrap();
     let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline {
+    let status = loop {
         if let Some(status) = shell.try_wait().unwrap() {
-            return status.code();
+            break status.code();
+        }
+        if Instant::now() > deadline {
+            _ = shell.kill();
+            _ = shell.wait();
+            break None;
         }
         std::thread::sleep(Duration::from_millis(20));
-    }
-    _ = shell.kill();
-    _ = shell.wait();
-    None
-}
-
-#[test]
-fn a_background_job_ends_without_waiting_to_be_brought_to_the_foreground() {
-    assert_eq!(
-        run_in_background("background", "console.log('done');"),
-        Some(0),
-        "the exit stopped on SIGTTOU when it put back the settings of a terminal that it does not own"
-    );
+    };
+    assert_eq!(status, Some(0), "kvik stopped on SIGTTOU at its exit");
 }
