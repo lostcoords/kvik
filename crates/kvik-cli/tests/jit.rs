@@ -886,3 +886,26 @@ fn a_for_of_loop_over_an_array_compiles_with_its_index_in_a_register() {
         on.stderr
     );
 }
+
+/// A for-of loop over `a.entries()` compiles, and an element that is a plain object of one shape is a record whose fields
+/// the code reads where the shape puts them. The code leaves at a field that holds no number, an object of another shape,
+/// and an object whose fields it writes in registers, and the interpreter goes on there. An array with its own `entries`,
+/// a changed `Array.prototype.entries`, or a `Symbol.iterator` on the prototype of array iterators keeps the code out.
+#[test]
+fn a_for_of_loop_over_entries_compiles_and_reads_the_fields_of_records() {
+    let on = on_and_off("entries", &[]);
+    for function in ["weigh", "scan", "byIndex", "plain", "bump", "keys"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    for function in ["scan", "byIndex", "plain", "bump"] {
+        assert!(logged(&on, "left", function), "{function}:\n{}", on.stderr);
+    }
+    assert!(
+        on.stderr
+            .lines()
+            .any(|line| line.contains("compiled <top level> (")
+                && line.contains("entries.mjs:1:1): the loop at line 92: ")),
+        "{}",
+        on.stderr
+    );
+}

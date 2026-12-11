@@ -60,7 +60,7 @@ function generateCase(k, r) {
   const pick = (list) => list[Math.floor(r() * list.length)]
 
   /** The names that an expression may read, the locals it may write, the arrays, and the loop variables. */
-  const scope = { reads: [], writes: [], bools: [], arrays: [], plain: [], strings: [], loops: [], helper: null, calls: [], hot: false }
+  const scope = { reads: [], writes: [], bools: [], arrays: [], plain: [], records: [], strings: [], loops: [], helper: null, calls: [], hot: false }
 
   /**
    * A number constant, in parentheses when it is negative.
@@ -169,19 +169,24 @@ function generateCase(k, r) {
       // a hot outer loop compiles by itself in the first call, which the interpreter runs (OSR)
       const end = pick(scope.hot && !scope.loops.length ? ['3', '70', '130'] : ['0', '1', '3', '5'])
       const form = r()
-      // a for-of loop over the plain array (in code that writes no array, which could grow it at each step) or over
-      // a literal of numbers, its element in the loop variable, which the literal may not read yet
+      // a for-of loop over the plain array (in code that writes no array, which could grow it at each step), over the
+      // entries of it or of the records, or over a literal of numbers, its element in the loop variable, which the
+      // literal may not read yet
+      const entries = r() < 0.5
       const head =
         form < 0.15 && scope.plain.length && scope.pure
-          ? `const ${name} of pa`
-          : form < 0.25
+          ? entries ? `const [${name}, ${name}v] of pa.entries()` : `const ${name} of pa`
+          : form < 0.2 && scope.records.length
+            ? `const [${name}, ${name}r] of pr.entries()`
+            : form < 0.25
             ? `const ${name} of [${expr(1)}, ${constant(SMALL)}${r() < 0.5 ? `, ${expr(1)}` : ''}]`
             : `let ${name} = 0; ${name} < ${end}; ${name}++`
+      const reads = head.includes('pr.entries') ? [name, `${name}r.u`, `${name}r.v`] : head.includes('pa.entries') ? [name, `${name}v`] : [name]
       scope.loops.push(name)
-      scope.reads.push(name)
+      scope.reads.push(...reads)
       const body = block(depth - 1, `${pad}  `, 1 + Math.floor(r() * 3))
       scope.loops.pop()
-      scope.reads.pop()
+      scope.reads.length -= reads.length
       return `${pad}for (${head}) {\n${body}${pad}}\n`
     }
     if (depth > 0 && roll < 0.3) {
@@ -252,6 +257,10 @@ function generateCase(k, r) {
     source += `  let pa = [${elements.join(', ')}];\n`
     if (r() < 0.1) source += '  pa[12] = 1;\n'
   }
+  /** A plain array of plain objects of one shape (records), whose fields the code reads, and that changes between calls. */
+  const records = r() < 0.3
+  const record = () => `{ u: ${constant(CONSTANTS)}, v: ${constant(SMALL)} }`
+  if (records) source += `  let pr = [${record()}, ${record()}, ${record()}];\n`
   source += `  let c0 = ${constant(SMALL)};\n  let c1 = ${constant(CONSTANTS)};\n  let cb = ${pick(['true', 'false'])};\n`
   /** The captured variables that the code writes: the helper may write c1, which the function reads. */
   const writesCaptured = r() < 0.4
@@ -297,6 +306,8 @@ function generateCase(k, r) {
   if (nested) scope.arrays.push('pq[0]', `pq[${pick(['1', '(p0 & 1)', '(c0 | 0)'])}]`)
   if (object) scope.reads.push('o0.x', 'o0.y', 'o0.p.q')
   scope.plain = plain ? ['pa'] : []
+  scope.records = records ? ['pr'] : []
+  if (records) scope.reads.push(`pr[${pick(['0', '2', '(p0 & 1)'])}].u`)
   scope.strings = strings ? ['cs'] : []
   /** A function argument g, which the calls change: inlined with a guard on its code. */
   const fnArg = r() < 0.3
@@ -353,6 +364,10 @@ function generateCase(k, r) {
     if (nested && n >= 2 && r() < 0.15) source += `  pq[1] = ${pick([`new ${pick(ARRAYS)}(8)`, '[1, 2]', '7', 'new Float64Array(2)'])};\n`
     if (nested && n >= 2 && r() < 0.15) source += `  ps[1] = ${pick(['"h€"', '7', '""', '"zzz"'])};\n`
     if (object && method && n >= 2 && r() < 0.15) source += '  try { o0.m = (v) => v - 1 } catch {}\n'
+    if (records && n >= 2 && r() < 0.3) {
+      source += `  ${pick(['pr[1].v = "s"', 'pr[0].w = 1', 'delete pr[2].u', 'pr[2] = 7', 'pr[1] = { v: 1, u: 2 }',
+        `pr.push(${record()})`, 'pr.length = 5', `pr[0] = ${record()}`])};\n`
+    }
   }
   return `${source}}\n// end ${k}\n`
 }

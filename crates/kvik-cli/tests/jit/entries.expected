@@ -1,0 +1,36 @@
+weigh 9024 0 0
+weigh 9024 0 0
+weigh 9024 0 0
+records 226 -1.5 430
+records 226 -1.5 430
+records 226 -1.5 430
+leave NaN NaN 51 3 260
+moving 40
+moving 40
+moving 40
+moving NaN
+moving 52
+moving 52
+bump 30
+bump 30
+bump 30
+bump 11 9
+write 6 5
+write 6 5
+write 6 5
+top 6897000
+keys 306
+keys 306
+keys 306
+own 909 306
+changed 707
+restored 306
+iterator 505 306
+lone 1
+lone 1
+lone 1
+lone 5
+rowKeys 55
+rowKeys 55
+rowKeys 55
+rowKeys 1113
