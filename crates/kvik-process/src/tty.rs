@@ -5,6 +5,7 @@
 
 use std::io::{self, Write};
 use std::os::fd::{BorrowedFd, RawFd};
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use kvik_core::engine::{Ctx, Function, IntoJs, Object, Thrown, Uint8Array};
@@ -21,6 +22,9 @@ static SAVED: Mutex<Vec<(RawFd, Termios)>> = Mutex::new(Vec::new());
 /// reads it, so it never changes after its start.
 static STARTUP: OnceLock<Vec<(RawFd, Termios)>> = OnceLock::new();
 
+/// The standard streams whose mode the program set, one bit each. A signal handler reads it.
+static CHANGED: AtomicU8 = AtomicU8::new(0);
+
 /// The descriptor `fd` of kvik, borrowed for one call: a script names it, and a bad one fails with `EBADF`.
 #[expect(
     unsafe_code,
@@ -32,11 +36,29 @@ fn borrowed(fd: RawFd) -> BorrowedFd<'static> {
     unsafe { BorrowedFd::borrow_raw(fd) }
 }
 
-/// Put back the settings that the standard streams had at the install, at once, as Node does at its exit. The host
-/// calls it before the exit.
+/// Put back the settings of the standard streams at the install, with `SIGTTOU` blocked, as Node does. When stdout is
+/// no terminal, only the streams whose mode the program set, as Bun does.
 pub fn restore_terminals() {
-    for (fd, settings) in STARTUP.get().into_iter().flatten() {
-        _ = termios::tcsetattr(borrowed(*fd), OptionalActions::Now, settings);
+    let Some(taken) = STARTUP.get() else {
+        return;
+    };
+    let piped = taken.iter().all(|(fd, _)| *fd != 1);
+    let changed = CHANGED.load(Ordering::Relaxed);
+    #[expect(
+        unsafe_code,
+        reason = "the calls fill local signal sets and set the mask of this thread"
+    )]
+    // SAFETY: sigemptyset initializes the zeroed sets, and the mask goes back to the previous one.
+    unsafe {
+        let mut blocked = std::mem::zeroed::<libc::sigset_t>();
+        let mut previous = std::mem::zeroed::<libc::sigset_t>();
+        libc::sigemptyset(&raw mut blocked);
+        libc::sigaddset(&raw mut blocked, libc::SIGTTOU);
+        libc::pthread_sigmask(libc::SIG_BLOCK, &raw const blocked, &raw mut previous);
+        for (fd, settings) in taken.iter().filter(|(fd, _)| !piped || changed & (1 << fd) != 0) {
+            while termios::tcsetattr(borrowed(*fd), OptionalActions::Now, settings) == Err(rustix::io::Errno::INTR) {}
+        }
+        libc::pthread_sigmask(libc::SIG_SETMASK, &raw const previous, std::ptr::null_mut());
     }
 }
 
@@ -97,6 +119,9 @@ fn set_mode(fd: RawFd, mode: i32) -> rustix::io::Result<()> {
             termios::tcsetattr(terminal, OptionalActions::Drain, &settings)?;
         }
         return Ok(());
+    }
+    if (0..=2).contains(&fd) {
+        CHANGED.fetch_or(1 << fd, Ordering::Relaxed);
     }
     let original = if let Some(index) = index {
         saved[index].1.clone()
