@@ -1,6 +1,6 @@
 /**
- * The async operations of `node:fs`. Each one checks its arguments with a throw and gives the promise of its work, so
- * the callback form of `node:fs` throws a bad argument, and `node:fs/promises` rejects with it.
+ * Unified sync and async operations for `node:fs` and `node:fs/promises`.
+ * Each async operation validates arguments synchronously (so callbacks throw and promises reject).
  */
 
 import type {
@@ -45,13 +45,11 @@ import type { Buffer, BufferEncoding } from "node:buffer";
 
 export { cp } from "kvik:internal/fs/cp";
 
-/** The options of `readFile`. */
 export interface ReadFileOptions {
   encoding?: BufferEncoding | null;
   flag?: OpenMode;
 }
 
-/** The options of `writeFile` and `appendFile`. */
 export interface WriteFileOptions {
   encoding?: BufferEncoding | null;
   mode?: Mode;
@@ -59,31 +57,289 @@ export interface WriteFileOptions {
   flush?: boolean;
 }
 
-/** The options of `stat` and `lstat`. */
 export interface StatOptions {
   bigint?: false;
 }
 
-/** The options of `realpath`, `readlink`, and `mkdtemp`. */
 export interface EncodingOptions {
   encoding?: BufferEncoding | "buffer" | null;
 }
 
-/** The bytes that a `read` gives: the count, and the buffer. */
 export interface ReadResult<T extends ArrayBufferView> {
   bytesRead: number;
   buffer: T;
 }
 
-/** The bytes that a `write` wrote: the count, and the data. */
 export interface WriteResult<T> {
   bytesWritten: number;
   buffer: T;
 }
 
-export function access(path: PathLike, mode?: number): Promise<void> {
-  return native.accessAsync(pathOf(path), bitsOf(mode));
+interface Paired<A extends unknown[], T> {
+  sync: (...args: A) => T;
+  async: (...args: A) => Promise<T>;
 }
+
+function pair<A extends unknown[], P extends readonly unknown[], R>(
+  name: string,
+  syncNative: (...args: P) => R,
+  asyncNative: (...args: P) => Promise<R>,
+  prepare: (...args: A) => readonly [...P],
+): Paired<A, R>;
+function pair<A extends unknown[], P extends readonly unknown[], R, T>(
+  name: string,
+  syncNative: (...args: P) => R,
+  asyncNative: (...args: P) => Promise<R>,
+  prepare: (...args: A) => readonly [...P],
+  finish: (value: R) => T,
+): Paired<A, T>;
+function pair<A extends unknown[], P extends readonly unknown[], R, T = R>(
+  name: string,
+  syncNative: (...args: P) => R,
+  asyncNative: (...args: P) => Promise<R>,
+  prepare: (...args: A) => readonly [...P],
+  finish?: (value: R) => T,
+): Paired<A, T> {
+  const sync = (...args: A): T => {
+    const raw = syncNative(...(prepare(...args) as unknown as P));
+    return finish ? finish(raw) : (raw as unknown as T);
+  };
+  const async = (...args: A): Promise<T> => {
+    const promise = asyncNative(...(prepare(...args) as unknown as P));
+    return finish ? promise.then(finish) : (promise as unknown as Promise<T>);
+  };
+  Object.defineProperty(sync, "name", { value: `${name}Sync` });
+  Object.defineProperty(async, "name", { value: name });
+  return { sync, async };
+}
+
+function encodedPair<A extends [PathLike, (EncodingOptions | BufferEncoding | null)?], P extends readonly unknown[]>(
+  name: string,
+  syncNative: (...args: P) => string,
+  asyncNative: (...args: P) => Promise<string>,
+  prepare: (path: PathLike) => readonly [...P],
+  syncName = `${name}Sync`,
+): Paired<A, string | Buffer> {
+  const sync = (path: PathLike, options?: EncodingOptions | BufferEncoding | null): string | Buffer => {
+    const settings = optionsOf<EncodingOptions>(options);
+    return encoded(syncNative(...(prepare(path) as unknown as P)), settings.encoding);
+  };
+  const async = (path: PathLike, options?: EncodingOptions | BufferEncoding | null): Promise<string | Buffer> => {
+    const settings = optionsOf<EncodingOptions>(options);
+    return asyncNative(...(prepare(path) as unknown as P)).then((value) => encoded(value, settings.encoding));
+  };
+  Object.defineProperty(sync, "name", { value: syncName });
+  Object.defineProperty(async, "name", { value: name });
+  return { sync, async };
+}
+
+const accessPair = pair(
+  "access",
+  native.access,
+  native.accessAsync,
+  (path: PathLike, mode?: number) => [pathOf(path), bitsOf(mode)] as const,
+);
+const fstatPair = pair(
+  "fstat",
+  native.fstat,
+  native.fstatAsync,
+  (fd: number, options?: StatOptions) => {
+    statOptionsOf(options);
+    return [fdOf(fd)] as const;
+  },
+  (facts) => new Stats(facts),
+);
+const openPair = pair(
+  "open",
+  native.open,
+  native.openAsync,
+  (path: PathLike, flags?: OpenMode, mode?: Mode) => [pathOf(path), flagsOf(flags, "r"), modeOf(mode, 0o666)] as const,
+);
+const closePair = pair("close", native.close, native.closeAsync, (fd: number) => [fdOf(fd)] as const);
+const fsyncPair = pair("fsync", native.fsync, native.fsyncAsync, (fd: number) => [fdOf(fd)] as const);
+const ftruncatePair = pair("ftruncate", native.ftruncate, native.ftruncateAsync, (fd: number, length?: number) => {
+  const size = lengthOf(length);
+  return [fdOf(fd), size] as const;
+});
+const fchmodPair = pair(
+  "fchmod",
+  native.fchmod,
+  native.fchmodAsync,
+  (fd: number, mode: Mode) => [fdOf(fd), modeOf(mode)] as const,
+);
+const futimesPair = pair(
+  "futimes",
+  native.futimes,
+  native.futimesAsync,
+  (fd: number, atime: number | string | Date, mtime: number | string | Date) => {
+    const times = [secondsOf(atime, "atime"), secondsOf(mtime, "mtime")] as const;
+    return [fdOf(fd), ...times] as const;
+  },
+);
+const truncatePair = pair("truncate", native.truncate, native.truncateAsync, (path: PathLike, length?: number) => {
+  const size = lengthOf(length);
+  return [pathOf(path), size] as const;
+});
+const mkdirPair = pair(
+  "mkdir",
+  native.mkdir,
+  native.mkdirAsync,
+  (path: PathLike, options?: { recursive?: boolean; mode?: Mode } | Mode) => {
+    const settings = mkdirOptionsOf(options);
+    return [pathOf(path), settings.recursive, settings.mode] as const;
+  },
+);
+const rmdirPair = pair("rmdir", native.rmdir, native.rmdirAsync, (path: PathLike, options?: object) => {
+  const target = pathOf(path);
+  validateRmdirOptions(options);
+  return [target] as const;
+});
+const unlinkPair = pair("unlink", native.unlink, native.unlinkAsync, (path: PathLike) => [pathOf(path)] as const);
+const renamePair = pair(
+  "rename",
+  native.rename,
+  native.renameAsync,
+  (oldPath: PathLike, newPath: PathLike) => [pathOf(oldPath, "oldPath"), pathOf(newPath, "newPath")] as const,
+);
+const copyFilePair = pair(
+  "copyFile",
+  native.copyFile,
+  native.copyFileAsync,
+  (source: PathLike, destination: PathLike, mode?: number) =>
+    [pathOf(source, "src"), pathOf(destination, "dest"), (bitsOf(mode) & 1) !== 0] as const,
+);
+const realpathPair = encodedPair(
+  "realpath",
+  native.realpath,
+  native.realpathAsync,
+  (path) => [pathOf(path), false] as const,
+);
+const realpathNativePair = encodedPair(
+  "realpath",
+  native.realpath,
+  native.realpathAsync,
+  (path) => [pathOf(path), true] as const,
+  "realpath",
+);
+const readlinkPair = encodedPair("readlink", native.readlink, native.readlinkAsync, (path) => [pathOf(path)] as const);
+const mkdtempPair = encodedPair(
+  "mkdtemp",
+  native.mkdtemp,
+  native.mkdtempAsync,
+  (prefix) => [pathOf(prefix, "prefix")] as const,
+);
+const symlinkPair = pair(
+  "symlink",
+  native.symlink,
+  native.symlinkAsync,
+  (target: PathLike, path: PathLike, type?: string | null) => {
+    validateSymlinkType(type);
+    return [pathOf(target, "target"), pathOf(path)] as const;
+  },
+);
+const linkPair = pair(
+  "link",
+  native.link,
+  native.linkAsync,
+  (existingPath: PathLike, newPath: PathLike) =>
+    [pathOf(existingPath, "existingPath"), pathOf(newPath, "newPath")] as const,
+);
+const chmodPair = pair(
+  "chmod",
+  native.chmod,
+  native.chmodAsync,
+  (path: PathLike, mode: Mode) => [pathOf(path), modeOf(mode)] as const,
+);
+const chownPair = pair(
+  "chown",
+  native.chown,
+  native.chownAsync,
+  (path: PathLike, uid: number, gid: number) => [pathOf(path), ownerOf(uid, "uid"), ownerOf(gid, "gid"), true] as const,
+);
+const lchownPair = pair(
+  "lchown",
+  native.chown,
+  native.chownAsync,
+  (path: PathLike, uid: number, gid: number) =>
+    [pathOf(path), ownerOf(uid, "uid"), ownerOf(gid, "gid"), false] as const,
+);
+const utimesPair = pair(
+  "utimes",
+  native.utimes,
+  native.utimesAsync,
+  (path: PathLike, atime: number | string | Date, mtime: number | string | Date) => {
+    const times = [secondsOf(atime), secondsOf(mtime)] as const;
+    return [pathOf(path), ...times, true] as const;
+  },
+);
+const lutimesPair = pair(
+  "lutimes",
+  native.utimes,
+  native.utimesAsync,
+  (path: PathLike, atime: number | string | Date, mtime: number | string | Date) => {
+    const times = [secondsOf(atime), secondsOf(mtime)] as const;
+    return [pathOf(path), ...times, false] as const;
+  },
+);
+
+export const sync = {
+  accessSync: accessPair.sync,
+  fstatSync: fstatPair.sync,
+  openSync: openPair.sync,
+  closeSync: closePair.sync,
+  fsyncSync: fsyncPair.sync,
+  ftruncateSync: ftruncatePair.sync,
+  fchmodSync: fchmodPair.sync,
+  futimesSync: futimesPair.sync,
+  truncateSync: truncatePair.sync,
+  mkdirSync: mkdirPair.sync,
+  rmdirSync: rmdirPair.sync,
+  unlinkSync: unlinkPair.sync,
+  renameSync: renamePair.sync,
+  copyFileSync: copyFilePair.sync,
+  realpathSync: Object.assign(realpathPair.sync, { native: realpathNativePair.sync }),
+  readlinkSync: readlinkPair.sync,
+  symlinkSync: symlinkPair.sync,
+  linkSync: linkPair.sync,
+  chmodSync: chmodPair.sync,
+  chownSync: chownPair.sync,
+  lchownSync: lchownPair.sync,
+  utimesSync: utimesPair.sync,
+  lutimesSync: lutimesPair.sync,
+  mkdtempSync: mkdtempPair.sync as (
+    prefix: string,
+    options?: EncodingOptions | BufferEncoding | null,
+  ) => string | Buffer,
+};
+
+export const access = accessPair.async;
+export const fstat = fstatPair.async;
+export const open = openPair.async;
+export const close = closePair.async;
+export const fsync = fsyncPair.async;
+export const ftruncate = ftruncatePair.async;
+export const fchmod = fchmodPair.async;
+export const futimes = futimesPair.async;
+export const truncate = truncatePair.async;
+export const mkdir = mkdirPair.async;
+export const rmdir = rmdirPair.async;
+export const unlink = unlinkPair.async;
+export const rename = renamePair.async;
+export const copyFile = copyFilePair.async;
+export const realpath = realpathPair.async;
+export const realpathNative = realpathNativePair.async;
+export const readlink = readlinkPair.async;
+export const symlink = symlinkPair.async;
+export const link = linkPair.async;
+export const chmod = chmodPair.async;
+export const chown = chownPair.async;
+export const lchown = lchownPair.async;
+export const utimes = utimesPair.async;
+export const lutimes = lutimesPair.async;
+export const mkdtemp = mkdtempPair.async as (
+  prefix: string,
+  options?: EncodingOptions | BufferEncoding | null,
+) => Promise<string | Buffer>;
 
 export function stat(path: PathLike, options?: StatOptions): Promise<Stats> {
   statOptionsOf(options);
@@ -93,11 +349,6 @@ export function stat(path: PathLike, options?: StatOptions): Promise<Stats> {
 export function lstat(path: PathLike, options?: StatOptions): Promise<Stats> {
   statOptionsOf(options);
   return native.statAsync(pathOf(path), false).then((facts) => new Stats(facts));
-}
-
-export function fstat(fd: number, options?: StatOptions): Promise<Stats> {
-  statOptionsOf(options);
-  return native.fstatAsync(fdOf(fd)).then((facts) => new Stats(facts));
 }
 
 export function readFile(
@@ -111,7 +362,6 @@ export function readFile(
   return bytes.then((read) => decoded(read, settings.encoding));
 }
 
-/** Write each byte of `settings.bytes` to `fd`, and with `settings.flush` force it to the disk. */
 async function writeAll(fd: number, settings: WriteFileSettings): Promise<void> {
   let written = 0;
   while (written < settings.bytes.byteLength) {
@@ -120,7 +370,6 @@ async function writeAll(fd: number, settings: WriteFileSettings): Promise<void> 
   if (settings.flush) await native.fsyncAsync(fd);
 }
 
-/** Write `data` to `path` with the flags `fallback` when the options give none. */
 function writeTo(
   path: PathLike | number,
   data: WriteData,
@@ -148,15 +397,6 @@ export function appendFile(
   return writeTo(path, data, options, "a");
 }
 
-export function open(path: PathLike, flags?: OpenMode, mode?: Mode): Promise<number> {
-  return native.openAsync(pathOf(path), flagsOf(flags, "r"), modeOf(mode, 0o666));
-}
-
-export function close(fd: number): Promise<void> {
-  return native.closeAsync(fdOf(fd));
-}
-
-/** Read from `fd` into a buffer, in any form of the arguments of `read`: `(buffer, offset, length, position)`. */
 export function read(fd: number, ...args: unknown[]): Promise<ReadResult<ArrayBufferView>> {
   const plan = readPlanOf(args);
   const descriptor = fdOf(fd);
@@ -167,35 +407,12 @@ export function read(fd: number, ...args: unknown[]): Promise<ReadResult<ArrayBu
   });
 }
 
-/** Write to `fd` with one call, in any form of the arguments of `write`: `(buffer, offset, length, position)`. */
 export function write(fd: number, data: unknown, ...args: unknown[]): Promise<WriteResult<WriteData>> {
   const plan = writePlanOf([data, ...args]);
   return native.writeFdAsync(fdOf(fd), plan.bytes, plan.position).then((bytesWritten) => ({
     bytesWritten,
     buffer: data as WriteData,
   }));
-}
-
-export function fsync(fd: number): Promise<void> {
-  return native.fsyncAsync(fdOf(fd));
-}
-
-export function ftruncate(fd: number, length?: number): Promise<void> {
-  return native.ftruncateAsync(fdOf(fd), lengthOf(length));
-}
-
-export function fchmod(fd: number, mode: Mode): Promise<void> {
-  return native.fchmodAsync(fdOf(fd), modeOf(mode));
-}
-
-export function futimes(fd: number, atime: number | string | Date, mtime: number | string | Date): Promise<void> {
-  const times = [secondsOf(atime, "atime"), secondsOf(mtime, "mtime")] as const;
-  return native.futimesAsync(fdOf(fd), ...times);
-}
-
-export function truncate(path: PathLike, length?: number): Promise<void> {
-  const size = lengthOf(length);
-  return native.truncateAsync(pathOf(path), size);
 }
 
 export function readdir(path: PathLike, options?: ReaddirOptions | BufferEncoding | null): Promise<ReaddirEntry[]> {
@@ -206,92 +423,9 @@ export function readdir(path: PathLike, options?: ReaddirOptions | BufferEncodin
     .then((entries) => readdirResult(target, settings, entries));
 }
 
-export function mkdir(
-  path: PathLike,
-  options?: { recursive?: boolean; mode?: Mode } | Mode,
-): Promise<string | undefined> {
-  const settings = mkdirOptionsOf(options);
-  return native.mkdirAsync(pathOf(path), settings.recursive, settings.mode);
-}
-
-export function rmdir(path: PathLike, options?: object): Promise<void> {
-  const target = pathOf(path);
-  validateRmdirOptions(options);
-  return native.rmdirAsync(target);
-}
-
-export function unlink(path: PathLike): Promise<void> {
-  return native.unlinkAsync(pathOf(path));
-}
-
 export function rm(path: PathLike, options?: RmOptions): Promise<void> {
   const settings = rmOptionsOf(options);
   return native.rmAsync(pathOf(path), settings.recursive, settings.force).catch((failure: unknown) => {
     throw rmError(failure);
   });
-}
-
-export function rename(oldPath: PathLike, newPath: PathLike): Promise<void> {
-  return native.renameAsync(pathOf(oldPath, "oldPath"), pathOf(newPath, "newPath"));
-}
-
-export function copyFile(source: PathLike, destination: PathLike, mode?: number): Promise<void> {
-  const exclusive = (bitsOf(mode) & 1) !== 0;
-  return native.copyFileAsync(pathOf(source, "src"), pathOf(destination, "dest"), exclusive);
-}
-
-/** The absolute path of `path` without links, in the form of the `realpath` of Node that is made of `lstat` calls. */
-export function realpath(path: PathLike, options?: EncodingOptions | BufferEncoding | null): Promise<string | Buffer> {
-  const settings = optionsOf<EncodingOptions>(options);
-  return native.realpathAsync(pathOf(path), false).then((real) => encoded(real, settings.encoding));
-}
-
-/** The absolute path of `path` without links, in the form of `realpath(3)`. */
-export function realpathNative(
-  path: PathLike,
-  options?: EncodingOptions | BufferEncoding | null,
-): Promise<string | Buffer> {
-  const settings = optionsOf<EncodingOptions>(options);
-  return native.realpathAsync(pathOf(path), true).then((real) => encoded(real, settings.encoding));
-}
-
-export function readlink(path: PathLike, options?: EncodingOptions | BufferEncoding | null): Promise<string | Buffer> {
-  const settings = optionsOf<EncodingOptions>(options);
-  return native.readlinkAsync(pathOf(path)).then((link) => encoded(link, settings.encoding));
-}
-
-export function symlink(target: PathLike, path: PathLike, type?: string | null): Promise<void> {
-  validateSymlinkType(type);
-  return native.symlinkAsync(pathOf(target, "target"), pathOf(path));
-}
-
-export function link(existingPath: PathLike, newPath: PathLike): Promise<void> {
-  return native.linkAsync(pathOf(existingPath, "existingPath"), pathOf(newPath, "newPath"));
-}
-
-export function chmod(path: PathLike, mode: Mode): Promise<void> {
-  return native.chmodAsync(pathOf(path), modeOf(mode));
-}
-
-export function chown(path: PathLike, uid: number, gid: number): Promise<void> {
-  return native.chownAsync(pathOf(path), ownerOf(uid, "uid"), ownerOf(gid, "gid"), true);
-}
-
-export function lchown(path: PathLike, uid: number, gid: number): Promise<void> {
-  return native.chownAsync(pathOf(path), ownerOf(uid, "uid"), ownerOf(gid, "gid"), false);
-}
-
-export function utimes(path: PathLike, atime: number | string | Date, mtime: number | string | Date): Promise<void> {
-  const times = [secondsOf(atime), secondsOf(mtime)] as const;
-  return native.utimesAsync(pathOf(path), ...times, true);
-}
-
-export function lutimes(path: PathLike, atime: number | string | Date, mtime: number | string | Date): Promise<void> {
-  const times = [secondsOf(atime), secondsOf(mtime)] as const;
-  return native.utimesAsync(pathOf(path), ...times, false);
-}
-
-export function mkdtemp(prefix: string, options?: EncodingOptions | BufferEncoding | null): Promise<string | Buffer> {
-  const settings = optionsOf<EncodingOptions>(options);
-  return native.mkdtempAsync(pathOf(prefix, "prefix")).then((made) => encoded(made, settings.encoding));
 }

@@ -1,6 +1,5 @@
 /**
- * The code of `node:fs/promises`: the operations of `kvik:internal/fs/async`, each with a rejection for a bad
- * argument, and `FileHandle`.
+ * The code of `node:fs/promises`: rejecting async operations and `FileHandle`.
  */
 
 import type { ReadFileOptions, ReadResult, StatOptions, WriteFileOptions, WriteResult } from "kvik:internal/fs/async";
@@ -20,13 +19,6 @@ import type { Buffer, BufferEncoding } from "node:buffer";
 
 export { constants };
 
-/**
- * `operation` with a rejection for a bad argument, as `node:fs/promises` gives each function.
- *
- * @param operation An operation of `kvik:internal/fs/async`.
- * @param name The name of the function. The default is the name of `operation`.
- * @returns The function.
- */
 function rejecting<A extends unknown[], T>(
   operation: (...args: A) => Promise<T>,
   name = operation.name,
@@ -41,27 +33,53 @@ function rejecting<A extends unknown[], T>(
   return Object.defineProperty(rejected, "name", { value: name });
 }
 
-export const access = rejecting(operations.access);
-export const stat = rejecting(operations.stat);
-export const lstat = rejecting(operations.lstat);
-export const truncate = rejecting(operations.truncate);
-export const mkdir = rejecting(operations.mkdir);
-export const rmdir = rejecting(operations.rmdir);
-export const unlink = rejecting(operations.unlink);
-export const rm = rejecting(operations.rm);
-export const rename = rejecting(operations.rename);
-export const copyFile = rejecting(operations.copyFile);
-export const cp = rejecting(operations.cp);
-export const realpath = rejecting(operations.realpathNative, "realpath");
-export const readlink = rejecting(operations.readlink);
-export const symlink = rejecting(operations.symlink);
-export const link = rejecting(operations.link);
-export const chmod = rejecting(operations.chmod);
-export const chown = rejecting(operations.chown);
-export const lchown = rejecting(operations.lchown);
-export const utimes = rejecting(operations.utimes);
-export const lutimes = rejecting(operations.lutimes);
-export const mkdtemp = rejecting(operations.mkdtemp);
+const direct = {
+  access: rejecting(operations.access),
+  stat: rejecting(operations.stat),
+  lstat: rejecting(operations.lstat),
+  truncate: rejecting(operations.truncate),
+  mkdir: rejecting(operations.mkdir),
+  rmdir: rejecting(operations.rmdir),
+  unlink: rejecting(operations.unlink),
+  rm: rejecting(operations.rm),
+  rename: rejecting(operations.rename),
+  copyFile: rejecting(operations.copyFile),
+  cp: rejecting(operations.cp),
+  realpath: rejecting(operations.realpathNative, "realpath"),
+  readlink: rejecting(operations.readlink),
+  symlink: rejecting(operations.symlink),
+  link: rejecting(operations.link),
+  chmod: rejecting(operations.chmod),
+  chown: rejecting(operations.chown),
+  lchown: rejecting(operations.lchown),
+  utimes: rejecting(operations.utimes),
+  lutimes: rejecting(operations.lutimes),
+  mkdtemp: rejecting(operations.mkdtemp),
+};
+
+export const {
+  access,
+  stat,
+  lstat,
+  truncate,
+  mkdir,
+  rmdir,
+  unlink,
+  rm,
+  rename,
+  copyFile,
+  cp,
+  realpath,
+  readlink,
+  symlink,
+  link,
+  chmod,
+  chown,
+  lchown,
+  utimes,
+  lutimes,
+  mkdtemp,
+} = direct;
 
 export function readdir(path: PathLike, options: ReaddirOptions & { withFileTypes: true }): Promise<Dirent[]>;
 export function readdir(
@@ -76,7 +94,6 @@ export async function readdir(
   return await operations.readdir(path, options);
 }
 
-/** The error of an operation on a `FileHandle` that is closed: `EBADF`, as Node gives it. */
 function closed(syscall: string): Error {
   return Object.assign(new Error("file closed"), { code: "EBADF", syscall });
 }
@@ -87,20 +104,14 @@ export class FileHandle {
   #closing: Promise<void> | undefined;
   #tail: Promise<unknown> = Promise.resolve();
 
-  /** The handle of the open descriptor `fd`. */
   constructor(fd: number) {
     this.#fd = fd;
   }
 
-  /** The file descriptor, or -1 after `close`. */
   get fd(): number {
     return this.#fd;
   }
 
-  /**
-   * Run `operation` on the descriptor after the operations that came before it, so a write keeps its place and `close`
-   * waits for each of them.
-   */
   #run<T>(syscall: string, operation: (fd: number) => Promise<T>): Promise<T> {
     if (this.#fd === -1) return Promise.reject(closed(syscall));
     const fd = this.#fd;
@@ -176,7 +187,6 @@ export class FileHandle {
     return this.#run("fsync", operations.fsync);
   }
 
-  /** Close the descriptor after the operations that are running. A second call does nothing. */
   close(): Promise<void> {
     this.#closing ??= (async () => {
       const fd = this.#fd;
@@ -237,30 +247,10 @@ export async function open(path: PathLike, flags?: OpenMode, mode?: Mode): Promi
 
 export default {
   constants,
-  access,
-  stat,
-  lstat,
+  readdir,
   readFile,
   writeFile,
   appendFile,
-  truncate,
-  readdir,
-  mkdir,
-  rmdir,
-  unlink,
-  rm,
-  rename,
-  copyFile,
-  cp,
-  realpath,
-  readlink,
-  symlink,
-  link,
-  chmod,
-  chown,
-  lchown,
-  utimes,
-  lutimes,
-  mkdtemp,
   open,
+  ...direct,
 };

@@ -1,19 +1,11 @@
 /**
- * The code of `node:fs`: the sync forms on the natives, the callback forms on the operations of
- * `kvik:internal/fs/async`, and `promises`.
+ * The code of `node:fs`: sync operations, callback operations, and `promises`.
  */
 
-import type {
-  EncodingOptions,
-  ReadFileOptions,
-  StatOptions,
-  WriteFileOptions,
-  WriteResult,
-} from "kvik:internal/fs/async";
+import type { ReadFileOptions, StatOptions, WriteFileOptions, WriteResult } from "kvik:internal/fs/async";
 import * as operations from "kvik:internal/fs/async";
 import type {
   ErrnoError,
-  Mode,
   OpenMode,
   PathLike,
   ReaddirEntry,
@@ -22,20 +14,14 @@ import type {
   WriteData,
 } from "kvik:internal/fs/core";
 import {
-  bitsOf,
   bytesOf,
   constants,
   Dirent,
   decoded,
-  encoded,
   fdOf,
   flagsOf,
   isFd,
-  lengthOf,
-  mkdirOptionsOf,
-  modeOf,
   optionsOf,
-  ownerOf,
   pathOf,
   readdirOptionsOf,
   readdirResult,
@@ -43,10 +29,7 @@ import {
   rmError,
   rmOptionsOf,
   Stats,
-  secondsOf,
   statOptionsOf,
-  validateRmdirOptions,
-  validateSymlinkType,
   writeFileOptionsOf,
   writePlanOf,
 } from "kvik:internal/fs/core";
@@ -59,8 +42,35 @@ import promises from "node:fs/promises";
 
 export { constants, cpSync, Dirent, promises, Stats };
 
-export function accessSync(path: PathLike, mode?: number): void {
-  native.access(pathOf(path), bitsOf(mode));
+export const {
+  accessSync,
+  fstatSync,
+  openSync,
+  closeSync,
+  fsyncSync,
+  ftruncateSync,
+  fchmodSync,
+  futimesSync,
+  truncateSync,
+  mkdirSync,
+  rmdirSync,
+  unlinkSync,
+  renameSync,
+  copyFileSync,
+  realpathSync,
+  readlinkSync,
+  symlinkSync,
+  linkSync,
+  chmodSync,
+  chownSync,
+  lchownSync,
+  utimesSync,
+  lutimesSync,
+  mkdtempSync,
+} = operations.sync;
+
+export interface StatSyncOptions extends StatOptions {
+  throwIfNoEntry?: boolean;
 }
 
 export function existsSync(path: PathLike): boolean {
@@ -71,15 +81,6 @@ export function existsSync(path: PathLike): boolean {
   }
 }
 
-/** The options of `statSync` and `lstatSync`. */
-export interface StatSyncOptions extends StatOptions {
-  throwIfNoEntry?: boolean;
-}
-
-/**
- * The facts of `path`, or `undefined` for a path that is missing when `throwIfNoEntry` is `false`. As in Node, `stat`
- * also counts a part of the path that is no directory as missing, and `lstat` does not.
- */
 function facts(path: PathLike, follow: boolean, options?: StatSyncOptions): Stats | undefined {
   const settings = statOptionsOf(options);
   try {
@@ -97,11 +98,6 @@ export function statSync(path: PathLike, options?: StatSyncOptions): Stats | und
 
 export function lstatSync(path: PathLike, options?: StatSyncOptions): Stats | undefined {
   return facts(path, false, options);
-}
-
-export function fstatSync(fd: number, options?: StatOptions): Stats {
-  statOptionsOf(options);
-  return new Stats(native.fstat(fdOf(fd)));
 }
 
 export function readFileSync(
@@ -124,7 +120,6 @@ export function readFileSync(
   return decoded(bytes, settings.encoding);
 }
 
-/** Write `data` to `path` with the flags `fallback` when the options give none. */
 function writeTo(
   path: PathLike | number,
   data: WriteData,
@@ -158,14 +153,6 @@ export function appendFileSync(
   writeTo(path, data, options, "a");
 }
 
-export function openSync(path: PathLike, flags?: OpenMode, mode?: Mode): number {
-  return native.open(pathOf(path), flagsOf(flags, "r"), modeOf(mode, 0o666));
-}
-
-export function closeSync(fd: number): void {
-  native.close(fdOf(fd));
-}
-
 export function readSync(fd: number, ...args: unknown[]): number {
   if (!ArrayBuffer.isView(args[0])) {
     throw invalidArgType("buffer", "an instance of Buffer, TypedArray, or DataView", args[0]);
@@ -182,29 +169,6 @@ export function writeSync(fd: number, data: unknown, ...args: unknown[]): number
   return native.writeFd(fdOf(fd), plan.bytes, plan.position);
 }
 
-export function fsyncSync(fd: number): void {
-  native.fsync(fdOf(fd));
-}
-
-export function ftruncateSync(fd: number, length?: number): void {
-  const size = lengthOf(length);
-  native.ftruncate(fdOf(fd), size);
-}
-
-export function fchmodSync(fd: number, mode: Mode): void {
-  native.fchmod(fdOf(fd), modeOf(mode));
-}
-
-export function futimesSync(fd: number, atime: number | string | Date, mtime: number | string | Date): void {
-  const times = [secondsOf(atime, "atime"), secondsOf(mtime, "mtime")] as const;
-  native.futimes(fdOf(fd), ...times);
-}
-
-export function truncateSync(path: PathLike, length?: number): void {
-  const size = lengthOf(length);
-  native.truncate(pathOf(path), size);
-}
-
 export function readdirSync(path: PathLike, options: ReaddirOptions & { withFileTypes: true }): Dirent[];
 export function readdirSync(
   path: PathLike,
@@ -217,21 +181,6 @@ export function readdirSync(path: PathLike, options?: ReaddirOptions | BufferEnc
   return readdirResult(target, settings, native.readdir(target, settings.recursive === true));
 }
 
-export function mkdirSync(path: PathLike, options?: { recursive?: boolean; mode?: Mode } | Mode): string | undefined {
-  const settings = mkdirOptionsOf(options);
-  return native.mkdir(pathOf(path), settings.recursive, settings.mode);
-}
-
-export function rmdirSync(path: PathLike, options?: object): void {
-  const target = pathOf(path);
-  validateRmdirOptions(options);
-  native.rmdir(target);
-}
-
-export function unlinkSync(path: PathLike): void {
-  native.unlink(pathOf(path));
-}
-
 export function rmSync(path: PathLike, options?: RmOptions): void {
   const settings = rmOptionsOf(options);
   try {
@@ -241,83 +190,8 @@ export function rmSync(path: PathLike, options?: RmOptions): void {
   }
 }
 
-export function renameSync(oldPath: PathLike, newPath: PathLike): void {
-  native.rename(pathOf(oldPath, "oldPath"), pathOf(newPath, "newPath"));
-}
-
-export function copyFileSync(source: PathLike, destination: PathLike, mode?: number): void {
-  const exclusive = (bitsOf(mode) & 1) !== 0;
-  native.copyFile(pathOf(source, "src"), pathOf(destination, "dest"), exclusive);
-}
-
-/** The `realpathSync` of Node, which names `lstat` in a failure, and its `native` form, which names `realpath`. */
-export const realpathSync = Object.assign(
-  function realpathSync(path: PathLike, options?: EncodingOptions | BufferEncoding | null): string | Buffer {
-    const settings = optionsOf<EncodingOptions>(options);
-    return encoded(native.realpath(pathOf(path), false), settings.encoding);
-  },
-  {
-    native: function realpath(path: PathLike, options?: EncodingOptions | BufferEncoding | null): string | Buffer {
-      const settings = optionsOf<EncodingOptions>(options);
-      return encoded(native.realpath(pathOf(path), true), settings.encoding);
-    },
-  },
-);
-
-export function readlinkSync(path: PathLike, options?: EncodingOptions | BufferEncoding | null): string | Buffer {
-  const settings = optionsOf<EncodingOptions>(options);
-  return encoded(native.readlink(pathOf(path)), settings.encoding);
-}
-
-export function symlinkSync(target: PathLike, path: PathLike, type?: string | null): void {
-  validateSymlinkType(type);
-  native.symlink(pathOf(target, "target"), pathOf(path));
-}
-
-export function linkSync(existingPath: PathLike, newPath: PathLike): void {
-  native.link(pathOf(existingPath, "existingPath"), pathOf(newPath, "newPath"));
-}
-
-export function chmodSync(path: PathLike, mode: Mode): void {
-  native.chmod(pathOf(path), modeOf(mode));
-}
-
-export function chownSync(path: PathLike, uid: number, gid: number): void {
-  native.chown(pathOf(path), ownerOf(uid, "uid"), ownerOf(gid, "gid"), true);
-}
-
-export function lchownSync(path: PathLike, uid: number, gid: number): void {
-  native.chown(pathOf(path), ownerOf(uid, "uid"), ownerOf(gid, "gid"), false);
-}
-
-export function utimesSync(path: PathLike, atime: number | string | Date, mtime: number | string | Date): void {
-  const times = [secondsOf(atime), secondsOf(mtime)] as const;
-  native.utimes(pathOf(path), ...times, true);
-}
-
-export function lutimesSync(path: PathLike, atime: number | string | Date, mtime: number | string | Date): void {
-  const times = [secondsOf(atime), secondsOf(mtime)] as const;
-  native.utimes(pathOf(path), ...times, false);
-}
-
-export function mkdtempSync(prefix: string, options?: EncodingOptions | BufferEncoding | null): string | Buffer {
-  const settings = optionsOf<EncodingOptions>(options);
-  return encoded(native.mkdtemp(pathOf(prefix, "prefix")), settings.encoding);
-}
-
-/** The callback of an operation: an error, or `null` and the values. A declared callback takes typed values. */
 type Callback = (error: Error | null, ...values: never[]) => void;
 
-/**
- * The callback form of `operation`: its last argument is the callback, which gets `null` and the values, or the
- * error. A bad argument throws, as in Node, and so does a call without a callback, which reports `undefined` for a call
- * with the first argument only.
- *
- * @param operation An operation of `kvik:internal/fs/async`.
- * @param spread The values of the callback from the value of the operation. The default is the value.
- * @param name The name of the function. The default is the name of `operation`.
- * @returns The function.
- */
 function callbackOf<A extends unknown[], T>(
   operation: (...args: A) => Promise<T>,
   spread: (value: T) => unknown[] = (value) => (value === undefined ? [] : [value]),
@@ -337,99 +211,46 @@ function callbackOf<A extends unknown[], T>(
   return Object.defineProperty(callbackForm, "name", { value: name });
 }
 
-export const access = callbackOf(operations.access);
-export const stat = callbackOf(operations.stat);
-export const lstat = callbackOf(operations.lstat);
-export const fstat = callbackOf(operations.fstat);
-export const readFile = callbackOf(operations.readFile);
-export const writeFile = callbackOf(operations.writeFile);
-export const appendFile = callbackOf(operations.appendFile);
-export const open = callbackOf(operations.open);
-export const close = callbackOf(operations.close);
-export const read = callbackOf(operations.read, (result) => [result.bytesRead, result.buffer]);
-export const write = callbackOf(operations.write, (result: WriteResult<WriteData>) => [
-  result.bytesWritten,
-  result.buffer,
-]);
-export const fsync = callbackOf(operations.fsync);
-export const ftruncate = callbackOf(operations.ftruncate);
-export const fchmod = callbackOf(operations.fchmod);
-export const futimes = callbackOf(operations.futimes);
-export const truncate = callbackOf(operations.truncate);
-export const readdir = callbackOf(operations.readdir);
-export const mkdir = callbackOf(operations.mkdir);
-export const rmdir = callbackOf(operations.rmdir);
-export const unlink = callbackOf(operations.unlink);
-export const rm = callbackOf(operations.rm);
-export const rename = callbackOf(operations.rename);
-export const copyFile = callbackOf(operations.copyFile);
-export const cp = callbackOf(operations.cp);
-export const realpath = Object.assign(callbackOf(operations.realpath), {
-  native: callbackOf(operations.realpathNative, undefined, "realpath"),
-});
-export const readlink = callbackOf(operations.readlink);
-export const symlink = callbackOf(operations.symlink);
-export const link = callbackOf(operations.link);
-export const chmod = callbackOf(operations.chmod);
-export const chown = callbackOf(operations.chown);
-export const lchown = callbackOf(operations.lchown);
-export const utimes = callbackOf(operations.utimes);
-export const lutimes = callbackOf(operations.lutimes);
-export const mkdtemp = callbackOf(operations.mkdtemp);
+const callbacks = {
+  access: callbackOf(operations.access),
+  stat: callbackOf(operations.stat),
+  lstat: callbackOf(operations.lstat),
+  fstat: callbackOf(operations.fstat),
+  readFile: callbackOf(operations.readFile),
+  writeFile: callbackOf(operations.writeFile),
+  appendFile: callbackOf(operations.appendFile),
+  open: callbackOf(operations.open),
+  close: callbackOf(operations.close),
+  read: callbackOf(operations.read, (result) => [result.bytesRead, result.buffer]),
+  write: callbackOf(operations.write, (result: WriteResult<WriteData>) => [result.bytesWritten, result.buffer]),
+  fsync: callbackOf(operations.fsync),
+  ftruncate: callbackOf(operations.ftruncate),
+  fchmod: callbackOf(operations.fchmod),
+  futimes: callbackOf(operations.futimes),
+  truncate: callbackOf(operations.truncate),
+  readdir: callbackOf(operations.readdir),
+  mkdir: callbackOf(operations.mkdir),
+  rmdir: callbackOf(operations.rmdir),
+  unlink: callbackOf(operations.unlink),
+  rm: callbackOf(operations.rm),
+  rename: callbackOf(operations.rename),
+  copyFile: callbackOf(operations.copyFile),
+  cp: callbackOf(operations.cp),
+  realpath: Object.assign(callbackOf(operations.realpath), {
+    native: callbackOf(operations.realpathNative, undefined, "realpath"),
+  }),
+  readlink: callbackOf(operations.readlink),
+  symlink: callbackOf(operations.symlink),
+  link: callbackOf(operations.link),
+  chmod: callbackOf(operations.chmod),
+  chown: callbackOf(operations.chown),
+  lchown: callbackOf(operations.lchown),
+  utimes: callbackOf(operations.utimes),
+  lutimes: callbackOf(operations.lutimes),
+  mkdtemp: callbackOf(operations.mkdtemp),
+};
 
-/** `callback` gets whether `path` exists, as the old `fs.exists` of Node. A bad path is a path that does not exist. */
-export function exists(path: PathLike, callback: (exists: boolean) => void): void {
-  if (typeof callback !== "function") throw invalidArgType("cb", "of type function", callback);
-  try {
-    operations.access(path).then(
-      () => callback(true),
-      () => callback(false),
-    );
-  } catch {
-    callback(false);
-  }
-}
-
-export default {
-  constants,
-  Dirent,
-  promises,
-  Stats,
-  accessSync,
-  existsSync,
-  statSync,
-  lstatSync,
-  fstatSync,
-  readFileSync,
-  writeFileSync,
-  appendFileSync,
-  openSync,
-  closeSync,
-  readSync,
-  writeSync,
-  fsyncSync,
-  ftruncateSync,
-  fchmodSync,
-  futimesSync,
-  truncateSync,
-  readdirSync,
-  mkdirSync,
-  rmdirSync,
-  unlinkSync,
-  rmSync,
-  renameSync,
-  copyFileSync,
-  cpSync,
-  realpathSync,
-  readlinkSync,
-  symlinkSync,
-  linkSync,
-  chmodSync,
-  chownSync,
-  lchownSync,
-  utimesSync,
-  lutimesSync,
-  mkdtempSync,
+export const {
   access,
   stat,
   lstat,
@@ -464,5 +285,38 @@ export default {
   utimes,
   lutimes,
   mkdtemp,
+} = callbacks;
+
+/** Pass whether `path` exists to `callback`, as legacy `fs.exists`. */
+export function exists(path: PathLike, callback: (exists: boolean) => void): void {
+  if (typeof callback !== "function") throw invalidArgType("cb", "of type function", callback);
+  try {
+    operations.access(path).then(
+      () => callback(true),
+      () => callback(false),
+    );
+  } catch {
+    callback(false);
+  }
+}
+
+export default {
+  constants,
+  Dirent,
+  promises,
+  Stats,
+  existsSync,
+  statSync,
+  lstatSync,
+  readFileSync,
+  writeFileSync,
+  appendFileSync,
+  readSync,
+  writeSync,
+  readdirSync,
+  rmSync,
+  cpSync,
   exists,
+  ...operations.sync,
+  ...callbacks,
 };
