@@ -22,6 +22,7 @@ const baselinePath = path.join(folder, "baseline.txt");
 /** The folders of the layers: the name of the layer and the folder of its scripts. */
 const layers = [
   { name: "builtins", folder: path.join(folder, "builtins") },
+  { name: "node", folder: path.join(folder, "node", "parallel") },
   { name: "packages", folder: path.join(folder, "packages", "cases") },
 ];
 

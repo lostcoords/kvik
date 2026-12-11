@@ -1,5 +1,6 @@
 # The result of each case when it was recorded. `mise run compat -- --update-baseline` rewrites it.
 # builtins: 102/117
+# node: 5/5
 # packages: 41/58
 pass builtins/abort-controller
 pass builtins/assert-basics
@@ -118,6 +119,11 @@ pass builtins/util-basics
 pass builtins/util-full
 pass builtins/web-fetch-errors
 fail builtins/zlib-basics
+pass node/test-buffer-compare-offset
+pass node/test-path-basename
+pass node/test-path-extname
+pass node/test-path-isabsolute
+pass node/test-path-join
 fail packages/adm-zip
 pass packages/ansi-colors
 pass packages/arg

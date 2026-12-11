@@ -88,3 +88,10 @@ run = [
   "mise exec node@26.10.0 -- npm install --ignore-scripts --no-audit --no-fund --prefix compat/packages",
   "mise exec node@26.10.0 -- node compat/run.js",
 ]
+
+[tasks.compat-node]
+description = "Fetch and optionally promote official Node.js test/parallel/test-*.js cases into compat/node/parallel/"
+run = [
+  "cargo build -p kvik-cli",
+  "mise exec node@26.10.0 -- node compat/node/fetch.mjs",
+]

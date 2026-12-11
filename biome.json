@@ -7,6 +7,7 @@
       "crates/*/type-tests/**/*.ts",
       "crates/*/tests/scripts/**/*.ts",
       "compat/**/*.js",
+      "!compat/node/parallel",
       "!compat/packages/node_modules",
       "!!target"
     ]
