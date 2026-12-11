@@ -10,7 +10,9 @@
    fixed shape, and as the elements of a plain array, plain objects of one shape (records, whose fields are read where
    the shape puts them), object and array literals that stay in the code (values, read by destructuring), Math
    functions, loops (for-of loops over plain arrays, their entries(), and literals of numbers too),
-   calls to other functions of the subset (inlined), and captured variables. No closures, exceptions, or `this`.
+   calls to other functions of the subset (inlined), and captured variables. A local may hold a number or undefined:
+   tests for undefined or null read its flag; other reads leave when it holds undefined. No closures, exceptions, or
+   `this`.
 
    Code meets an operation outside the subset, or a read past the end of an array, at an exit: the interpreter goes on
    from there in the frame of the call, with one frame for each inlined function, as compiled code left them.
@@ -29,6 +31,7 @@
    - Inlining: KJ_MAX_DEPTH levels, and KJ_SMALL_BYTECODE-sized callees two more. A call past it is an exit on a path
      that may not run, else the function is refused.
    - One function: at most KJ_MAX_OPS IR ops and KJ_MAX_REGS registers, so a compile stays in the milliseconds.
+     At most KJ_MAX_WIDE locals widen to a number or undefined, with one translation retry per local.
    - All compiled code: KJ_CODE_BUDGET bytes, then no function compiles any more.
    - A hot loop of a function that the interpreter runs (a top level, a main(), a function outside the subset) compiles
      by itself, from its head to the code after it, for the variables of its frame (OSR: on-stack replacement, as
@@ -71,6 +74,7 @@ static const char *const kj_opnames[OP_COUNT] = {
 #define KJ_MAX_PARAMS 16
 #define KJ_MAX_OBJS 16
 #define KJ_MAX_FIELDS 64
+#define KJ_MAX_WIDE 8
 /* Register numbers are 16 bits; the caps keep a huge function (or N^depth inlining) out, and its compile short. */
 #define KJ_MAX_REGS 32768
 #define KJ_MAX_OPS 16384
@@ -125,6 +129,8 @@ typedef struct {
     uint8_t neg;    /* V_CMP: !(ca <cond> cb), which is not the inverse condition when an operand is NaN */
     uint8_t none;   /* V_NONE: NONE_UNDEF, NONE_UNINIT, or NONE_UNKNOWN */
     uint8_t pairs;  /* V_ITER: an iterator of a.entries(), whose elements are [index, element] */
+    uint8_t orundef; /* V_NUM: a variable that holds a number or undefined (kwide): register ur is 1 when undefined */
+    uint16_t ur;
     uint16_t ca, cb; /* V_CMP; V_ITER: cb 0 for a literal, 1 for a plain array with ca the index of its next element
                         (or KJ_DONE); in a for-of loop, that index in register ca: 2 for a plain array, 3 for a
                         literal */
@@ -278,9 +284,18 @@ typedef struct kjloop {
     struct kjloop *next;
 } kjloop;
 
+/* The locals that hold a number or undefined: `let x; for (...) x = i`, undefined at the head of the loop at its entry
+   and a number at its jump back. A jump back that finds such a local adds it, and the translation runs again. */
+typedef struct {
+    JSFunctionBytecode *b[KJ_MAX_WIDE];
+    uint16_t local[KJ_MAX_WIDE]; /* the index of the local, after the arguments */
+    int n, again;
+} kwide;
+
 /* The translation of one function. */
 typedef struct {
     JSContext *ctx;
+    kwide wide;
     irop *ops;
     int nops, capops;
     int nregs, capregs;
@@ -342,6 +357,7 @@ typedef struct F {
     int nargs, nvars;
     sv *var;
     uint16_t *home;
+    uint16_t *uhome; /* the register of each variable of kwide that is 1 when it holds undefined */
     int *posmap;
     kstate **snap;
     uint8_t *head; /* the target of a backward jump */
@@ -933,6 +949,26 @@ static sv kj_value(T *t, sv v)
     return b;
 }
 
+/* Whether variable i of f holds a number or undefined (kwide): a local of a function, not of the frame of a loop. */
+static int kj_wide(T *t, F *f, int i)
+{
+    for (int w = 0; !f->region && i >= f->nargs && w < t->wide.n; w++)
+        if (t->wide.b[w] == f->b && t->wide.local[w] == i - f->nargs)
+            return 1;
+    return 0;
+}
+
+/* Variable i of f has values of two kinds on the paths into a loop head or a read: the translation runs again with it
+   as a number or undefined (kwide), when it is a local. A kind other than those fails there again. */
+static void kj_widen(T *t, F *f, int i)
+{
+    if (f->region || i < f->nargs || kj_wide(t, f, i) || t->wide.n == KJ_MAX_WIDE)
+        return;
+    t->wide.b[t->wide.n] = f->b;
+    t->wide.local[t->wide.n++] = (uint16_t)(i - f->nargs);
+    t->wide.again = 1;
+}
+
 /* Before a write to register r: the stack values that read r get a copy, so they keep the old value. */
 static void kj_unalias(T *t, sv *st, int n, uint16_t r)
 {
@@ -940,12 +976,15 @@ static void kj_unalias(T *t, sv *st, int n, uint16_t r)
     for (int i = 0; i < n; i++) {
         sv *v = &st[i];
         int num = v->k == V_NUM && v->r == r, cmp = v->k == V_CMP && (v->ca == r || v->cb == r);
-        if (!num && !cmp)
+        int flag = v->k == V_NUM && v->orundef && v->ur == r;
+        if (!num && !cmp && !flag)
             continue;
         if (copy < 0) {
             copy = kj_reg(t);
             kj_emit(t, kj_op(IR_MOV, (uint16_t)copy, r, 0));
         }
+        if (flag)
+            v->ur = (uint16_t)copy;
         if (num)
             v->r = (uint16_t)copy;
         if (cmp && v->ca == r)
@@ -1077,7 +1116,8 @@ static int kj_unalias_slot(T *t, F *f, int pos, sv *st, int sp, int s)
    when both paths know the same value, and anything else is no value. */
 static void kj_meet(sv *s, const sv *v)
 {
-    if (s->k == V_NUM && v->k == V_NUM && s->r == v->r && s->isbool == v->isbool)
+    if (s->k == V_NUM && v->k == V_NUM && s->r == v->r && s->isbool == v->isbool && s->orundef == v->orundef &&
+        s->ur == v->ur)
         s->known = s->known && v->known && s->kval == v->kval;
     else if (s->k != v->k || s->r != v->r || s->obj != v->obj || s->none != v->none || s->k == V_NUM)
         *s = (sv){.k = V_NONE, .none = s->k == V_NONE && v->k == V_NONE && s->none == v->none ? s->none : NONE_UNKNOWN};
@@ -1124,8 +1164,14 @@ static int kj_flow(T *t, F *f, int pos, sv *st, int n)
             sv head = s->v[s->n + i], here = f->var[i];
             kj_meet(&head, &here);
             /* a variable with no value that the loop writes is unknown at the head already (kj_loop_writes) */
-            if (head.k != s->v[s->n + i].k || head.none != s->v[s->n + i].none)
+            if (head.k != s->v[s->n + i].k || head.none != s->v[s->n + i].none) {
+                /* undefined at the head and a number at the jump back, or the other way: a number or undefined in
+                   the translation that comes next */
+                sv a = s->v[s->n + i], c = f->var[i];
+                if ((a.k == V_UNDEF && (c.k == V_NUM || c.k == V_NONE)) || (c.k == V_UNDEF && a.k == V_NUM))
+                    kj_widen(t, f, i);
                 return kj_fail(t, "a loop that changes the kind of a variable, at %d", pos);
+            }
         }
     }
     int first = !s;
@@ -1552,9 +1598,9 @@ static int kj_exit_value(T *t, sv v, uint16_t *regs, int *n)
     case V_NUM: case V_CMP:
         if (regs)
             regs[*n] = v.k == V_NUM ? v.r : v.ca;
-        if (regs && v.k == V_CMP)
-            regs[*n + 1] = v.cb;
-        *n += v.k == V_NUM ? 1 : 2;
+        if (regs && (v.k == V_CMP || v.orundef))
+            regs[*n + 1] = v.k == V_CMP ? v.cb : v.ur;
+        *n += v.k == V_NUM && !v.orundef ? 1 : 2;
         return 1;
     case V_LIT: {
         int ok = 1;
@@ -1979,6 +2025,14 @@ static int kj_body(T *t, F *f)
         case OP_is_undefined: case OP_is_null: case OP_is_undefined_or_null: {
             /* a missing argument, or a default parameter: the translation knows the kind of each value */
             sv v = POP();
+            if (v.orundef && op != OP_is_null) {
+                /* a number or undefined: its flag; a copy under it (`x ?? d`) is a number where the test is false */
+                for (int i = 0; i < sp; i++)
+                    if (st[i].k == V_NUM && st[i].orundef && st[i].ur == v.ur)
+                        st[i] = kj_num(st[i].r);
+                PUSH(((sv){.k = V_CMP, .ca = v.ur, .cb = kj_const(t, 1), .cond = IRC_EQ}));
+                break;
+            }
             PUSH(kj_known(t, op == OP_is_undefined ? v.k == V_UNDEF
                              : op == OP_is_null    ? v.k == V_NULL
                                                    : v.k == V_UNDEF || v.k == V_NULL));
@@ -2030,9 +2084,35 @@ static int kj_body(T *t, F *f)
             if (i >= 0 && f->var[i].k == V_KEEP)
                 LEAVE(kj_fail(t, "a variable of the frame whose value is outside the subset, at %d", pos));
             /* undefined before an assignment, or a ReferenceError before the initialization */
+            if (i >= 0 && f->var[i].k == V_NONE && f->var[i].none == NONE_UNKNOWN)
+                kj_widen(t, f, i);
             if (i < 0 || f->var[i].k == V_NONE)
                 REFUSE(kj_fail(t, "a variable with no value, or another value on another path, at %d", pos));
-            PUSH(f->var[i]);
+            sv v = f->var[i];
+            if (v.orundef) {
+                /* a number or undefined: a test for undefined or null reads its flag; any other use takes a number,
+                   and leaves for the interpreter on undefined */
+                int n1 = code[next], at2 = next + short_opcode_info(n1).size, n2 = at2 < len ? code[at2] : -1;
+                int eq = n2 == OP_strict_eq || n2 == OP_strict_neq || n2 == OP_eq || n2 == OP_neq;
+                int self = n1 == OP_strict_eq || n1 == OP_strict_neq || n1 == OP_eq || n1 == OP_neq;
+                /* `undefined` is a read of the global, which get_var gives as undefined */
+                int nothing = n1 == OP_undefined || n1 == OP_null ||
+                              (n1 == OP_get_var && get_u32(code + next + 1) == JS_ATOM_undefined);
+                int test = (nothing && eq) || n1 == OP_is_undefined || n1 == OP_is_null ||
+                           n1 == OP_is_undefined_or_null || (n1 == OP_dup && n2 == OP_is_undefined_or_null) ||
+                           (self && sp && (st[sp - 1].k == V_UNDEF || st[sp - 1].k == V_NULL));
+                if (!test) {
+                    irop skip = kj_op(IR_JNOT, 0, v.ur, kj_const(t, 1));
+                    skip.c = IRC_EQ;
+                    skip.t = (uint32_t)t->nops + 2;
+                    kj_emit(t, skip);
+                    irop leave = kj_op(IR_LEAVE, 0, 0, 0);
+                    leave.t = (uint32_t)kj_exit(t, f, pre, presp, pos, "a read of a variable that holds undefined");
+                    kj_emit(t, leave);
+                    v = kj_num(v.r);
+                }
+            }
+            PUSH(v);
             break;
         }
         case OP_put_loc: case OP_put_loc_check: case OP_put_loc8: case OP_set_loc: case OP_set_loc8:
@@ -2049,6 +2129,18 @@ static int kj_body(T *t, F *f)
             sv v = kj_value(t, POP());
             if (i < 0 || (op == OP_put_loc_check && f->var[i].k == V_NONE))
                 REFUSE(kj_fail(t, "a write before the initialization, at %d", pos));
+            if (kj_wide(t, f, i) && (v.k == V_UNDEF || (v.k == V_NUM && !v.isbool))) {
+                /* a number or undefined: its value in its home, and 1 in its flag when undefined */
+                uint16_t u = v.k == V_UNDEF ? kj_const(t, 1) : v.orundef ? v.ur : kj_const(t, 0);
+                sv w = kj_assign(t, st, sp, f->home[i], v.k == V_UNDEF ? kj_num(kj_const(t, NAN)) : v);
+                kj_unalias(t, st, sp, f->uhome[i]);
+                if (u != f->uhome[i])
+                    kj_emit(t, kj_op(IR_MOV, f->uhome[i], u, 0));
+                f->var[i] = (sv){.k = V_NUM, .r = w.r, .orundef = 1, .ur = f->uhome[i]};
+                if (kj_is_set(op))
+                    PUSH(v.k == V_UNDEF ? v : kj_num(w.r));
+                break;
+            }
             if (v.k == V_NUM)
                 v = kj_assign(t, st, sp, f->home[i], v);
             else if (v.k != V_ARR && v.k != V_STR && v.k != V_OBJ && v.k != V_REC && v.k != V_LIT && v.k != V_UNDEF &&
@@ -2321,6 +2413,16 @@ static int kj_body(T *t, F *f)
         case OP_eq: case OP_neq: case OP_strict_eq: case OP_strict_neq: {
             sv y = kj_value(t, POP()), x = kj_value(t, POP());
             int xn = x.k == V_UNDEF || x.k == V_NULL, yn = y.k == V_UNDEF || y.k == V_NULL;
+            if ((x.orundef && yn) || (y.orundef && xn)) {
+                /* a number or undefined against undefined or null: its flag, but === null is never true */
+                sv m = x.orundef ? x : y;
+                int is = op == OP_eq || op == OP_strict_eq;
+                if ((op == OP_strict_eq || op == OP_strict_neq) && (x.k == V_NULL || y.k == V_NULL))
+                    PUSH(kj_known(t, !is));
+                else
+                    PUSH(((sv){.k = V_CMP, .ca = m.ur, .cb = kj_const(t, 1), .cond = is ? IRC_EQ : IRC_NE}));
+                break;
+            }
             if ((xn || yn) && (op == OP_eq || op == OP_neq || op == OP_strict_eq || op == OP_strict_neq)) {
                 /* undefined == null; === tells them apart; neither equals a number or another value of the subset */
                 int loose = op == OP_eq || op == OP_neq;
@@ -2699,9 +2801,18 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
     f.nvars = f.nargs + b->var_count;
     f.var = ir_must(malloc(f.nvars * sizeof(sv) + 1));
     f.home = ir_must(calloc(f.nvars + 1, sizeof(uint16_t)));
+    f.uhome = ir_must(calloc(f.nvars + 1, sizeof(uint16_t)));
+    f.region = region;
     for (int i = 0; i < f.nvars; i++) {
         f.var[i] = region || i < argc ? args[i] : (sv){.k = i < f.nargs ? V_UNDEF : V_NONE};
         f.home[i] = f.var[i].k == V_NUM ? f.var[i].r : kj_reg(t);
+        if (kj_wide(t, &f, i)) {
+            /* a var is undefined before its first write */
+            f.uhome[i] = kj_reg(t);
+            kj_emit(t, kj_op(IR_MOV, f.home[i], kj_const(t, NAN), 0));
+            kj_emit(t, kj_op(IR_MOV, f.uhome[i], kj_const(t, 1), 0));
+            f.var[i] = (sv){.k = V_NUM, .r = f.home[i], .orundef = 1, .ur = f.uhome[i]};
+        }
     }
     /* A written parameter gets a register of its own: the caller may pass the register of one of its locals. */
     uint8_t written[KJ_MAX_PARAMS] = {0};
@@ -2749,7 +2860,6 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
         f.inl = 1;
         f.ret = kj_reg(t);
     }
-    f.region = region;
     f.lo = region ? t->head : 0;
     f.hi = region ? f.loop_end[t->head] : 0;
     int r = region && !f.head[t->head] ? kj_fail(t, "no loop head at %d", t->head) : kj_body(t, &f);
@@ -2773,6 +2883,7 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
     free(f.snap);
     free(f.var);
     free(f.home);
+    free(f.uhome);
     free(f.head);
     free(f.loop_end);
     free(f.loop_start);
@@ -2926,8 +3037,8 @@ static int kj_captured(JSFunctionBytecode *b, int nargs, int i)
 
 /* Compile `p` for the arguments of this call, or with sf set, its loop at `head` for the variables of its frame sf,
    which the interpreter runs. On failure, *err says why. */
-static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *argv, JSStackFrame *sf, int head,
-                          char *err, size_t errn, int *kinds)
+static kjfunc *kj_compile_once(JSContext *ctx, JSObject *p, int argc, JSValueConst *argv, JSStackFrame *sf, int head,
+                               char *err, size_t errn, int *kinds, kwide *wide)
 {
     JSFunctionBytecode *b = p->u.func.function_bytecode;
     int nin = sf ? sf->arg_count + b->var_count : b->arg_count;
@@ -2937,6 +3048,8 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     T t;
     memset(&t, 0, sizeof t);
     t.ctx = ctx;
+    t.wide = *wide;
+    t.wide.again = 0;
     t.sf = sf;
     t.head = head;
     t.vcap = ir_must(calloc(nin + 1, 1));
@@ -3172,6 +3285,7 @@ out:
         free(t.k.ins);
     }
     *kinds = t.kinds;
+    *wide = t.wide;
     free(args);
     free(used);
     free(t.vcap);
@@ -3181,6 +3295,19 @@ out:
     free(t.livein);
     free(t.constv);
     free(t.consts);
+    return k;
+}
+
+/* Compile the function of p for a call (sf NULL) or the loop at head of frame sf: the translation runs again for each
+   local that a jump back finds undefined and a number (kwide). */
+static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *argv, JSStackFrame *sf, int head,
+                          char *err, size_t errn, int *kinds)
+{
+    kwide wide = {0};
+    kjfunc *k;
+    do
+        k = kj_compile_once(ctx, p, argc, argv, sf, head, err, errn, kinds, &wide);
+    while (!k && wide.again);
     return k;
 }
 
@@ -3571,7 +3698,7 @@ static JSValue kj_give(kjfunc *k, sv v, JSValue *made)
         }
         return js_dup(made[v.r]);
     }
-    case V_NUM: return kj_box(k->ctx, v.isbool, regs[v.r]);
+    case V_NUM: return v.orundef && regs[v.ur] != 0 ? JS_UNDEFINED : kj_box(k->ctx, v.isbool, regs[v.r]);
     case V_CMP: {
         double a = regs[v.ca], b = regs[v.cb];
         int r = v.cond == IRC_LT ? a < b : v.cond == IRC_LE ? a <= b : v.cond == IRC_GT ? a > b

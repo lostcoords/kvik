@@ -208,13 +208,14 @@ fn compiled_code_keeps_the_values_that_the_stack_and_the_joins_hold() {
     }
 }
 
-/// A local that holds a boolean is returned as a boolean, and a local read before any write (undefined, or a
-/// `ReferenceError` for `let`) stays in the interpreter.
+/// A local that holds a boolean is returned as a boolean, and a `var` that holds undefined until a loop writes a number
+/// compiles: a read of it while it holds undefined leaves, and the interpreter returns undefined.
 #[test]
-fn a_boolean_local_is_returned_and_a_local_read_before_any_write_stays_in_the_interpreter() {
+fn a_boolean_local_is_returned_and_a_read_of_a_local_that_holds_undefined_leaves() {
     let on = on_and_off("unassigned", &[]);
     assert!(logged(&on, "compiled", "flag"), "{}", on.stderr);
-    assert!(logged(&on, "not compiled", "last"), "{}", on.stderr);
+    assert!(logged(&on, "compiled", "last"), "{}", on.stderr);
+    assert!(logged(&on, "left", "last"), "{}", on.stderr);
 }
 
 /// A captured function that another closure replaced, even one that took the address of the old one, runs its own
@@ -908,4 +909,27 @@ fn a_for_of_loop_over_entries_compiles_and_reads_the_fields_of_records() {
         "{}",
         on.stderr
     );
+}
+
+/// A local that holds undefined at the head of a loop and a number at its jump back compiles as a number or undefined: a
+/// test for undefined or null (`=== undefined`, `== null`, `??`) reads its flag, and another read leaves for the
+/// interpreter while it holds undefined. An exit gives the interpreter undefined or the number, and a function that has
+/// one inlines it.
+#[test]
+fn a_local_that_holds_a_number_or_undefined_compiles() {
+    let on = on_and_off("maybe", &[]);
+    for function in [
+        "last",
+        "best",
+        "late",
+        "strictNull",
+        "clear",
+        "chain",
+        "first",
+        "pick",
+        "total",
+    ] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    assert!(logged(&on, "left", "first"), "{}", on.stderr);
 }

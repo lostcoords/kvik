@@ -60,7 +60,7 @@ function generateCase(k, r) {
   const pick = (list) => list[Math.floor(r() * list.length)]
 
   /** The names that an expression may read, the locals it may write, the arrays, and the loop variables. */
-  const scope = { reads: [], writes: [], bools: [], arrays: [], plain: [], records: [], strings: [], loops: [], helper: null, calls: [], hot: false }
+  const scope = { reads: [], writes: [], bools: [], arrays: [], plain: [], records: [], strings: [], loops: [], helper: null, calls: [], hot: false, maybe: false }
 
   /**
    * A number constant, in parentheses when it is negative.
@@ -223,6 +223,7 @@ function generateCase(k, r) {
     }
     if (roll < 0.575) return `${pad}${pick(scope.writes)}${pick(['++', '++', '--'])};\n`
     if (roll < 0.6 && scope.bools.length) return `${pad}${pick(scope.bools)} = ${r() < 0.4 ? pick(['true', 'false']) : cond(2)};\n`
+    if (scope.maybe && r() < 0.3) return `${pad}m0 = ${r() < 0.1 ? 'undefined' : expr(3)};\n`
     return `${pad}${pick(scope.writes)} ${pick(ASSIGN)} ${expr(3)};\n`
   }
 
@@ -322,6 +323,12 @@ function generateCase(k, r) {
     body += `    let v${n} = ${expr(2)};\n`
     scope.reads.push(`v${n}`)
     scope.writes.push(`v${n}`)
+  }
+  if (r() < 0.25) {
+    // a local that holds undefined until a write: a number or undefined, which its tests read
+    body += '    let m0;\n'
+    scope.reads.push('(m0 ?? c0)', '(m0 === undefined ? 0.5 : m0)', '(m0 == null ? c1 : m0)')
+    scope.maybe = true
   }
   if (r() < 0.4) body += `    let b0 = ${cond(1)};\n`
   if (body.includes('let b0')) scope.bools.push('b0')
