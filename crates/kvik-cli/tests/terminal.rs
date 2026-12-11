@@ -142,3 +142,55 @@ fn a_background_job_ends_without_waiting_to_be_brought_to_the_foreground() {
     };
     assert_eq!(status, Some(0), "kvik stopped on SIGTTOU at its exit");
 }
+
+/// Run `source` with a new pseudo-terminal as stdin and stderr and a pipe as stdout. After its first line, make the
+/// terminal raw as a pager does, and send it a byte. Give whether the terminal is normal after the end.
+#[expect(
+    unsafe_code,
+    reason = "cfmakeraw(3) and tcsetattr(3) change only the local structure and the terminal"
+)]
+fn run_before_a_pager(name: &str, source: &str) -> bool {
+    use std::io::{BufRead, Write};
+
+    let folder = kvik_core::testing::folder(&format!("kvik-cli-terminal-{name}"));
+    std::fs::write(folder.join("main.js"), source).unwrap();
+    let (master, terminal) = pseudo_terminal();
+    let mut program = Command::new(env!("CARGO_BIN_EXE_kvik"))
+        .arg("main.js")
+        .current_dir(&folder)
+        .env("XDG_CACHE_HOME", folder.join("cache"))
+        .stdin(terminal.try_clone().unwrap())
+        .stdout(std::process::Stdio::piped())
+        .stderr(terminal.try_clone().unwrap())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(program.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let mut settings = unsafe { std::mem::zeroed::<libc::termios>() };
+    unsafe {
+        assert_eq!(libc::tcgetattr(terminal.as_raw_fd(), &raw mut settings), 0);
+        libc::cfmakeraw(&raw mut settings);
+        assert_eq!(
+            libc::tcsetattr(terminal.as_raw_fd(), libc::TCSANOW, &raw const settings),
+            0
+        );
+    }
+    File::from(master).write_all(b"x").unwrap();
+    assert_eq!(program.wait().unwrap().code(), Some(0));
+    is_normal(&terminal)
+}
+
+#[test]
+fn the_end_of_a_program_whose_stdout_is_a_pipe_puts_back_only_the_modes_that_it_set() {
+    let wait = "console.log('ready'); process.stdin.once('data', () => process.exit(0));";
+    assert!(
+        !run_before_a_pager("pager", wait),
+        "the end put back the settings of a terminal that the program never changed"
+    );
+    assert!(
+        run_before_a_pager("pager-raw", &format!("process.stdin.setRawMode(true); {wait}")),
+        "the end did not put back a terminal that the program made raw"
+    );
+}
