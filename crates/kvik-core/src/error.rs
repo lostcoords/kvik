@@ -21,36 +21,6 @@ pub enum Error {
     Unsettled,
 }
 
-/// The level of an entry of `console`: `debug` for `console.log` and `console.debug`, and `info`,
-/// `warn`, and `error` for the methods of those names.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Level {
-    /// `console.log` and `console.debug`.
-    Debug,
-    /// `console.info`.
-    Info,
-    /// `console.warn`.
-    Warn,
-    /// `console.error`.
-    Error,
-}
-
-impl Level {
-    /// The level of the name `name`, as the console module sends it.
-    pub(crate) fn parse(name: &str) -> Option<Self> {
-        match name {
-            "debug" => Some(Self::Debug),
-            "info" => Some(Self::Info),
-            "warn" => Some(Self::Warn),
-            "error" => Some(Self::Error),
-            _ => None,
-        }
-    }
-}
-
-/// Receives each entry of `console`: its level and its formatted text. An error gives its stack frames on more lines.
-pub(crate) type ConsoleFunction = Rc<dyn Fn(Level, String)>;
-
 /// The function that sees each fault before the fault function, as `process` of Node sees an uncaught exception: a
 /// module such as `node:process` stores it with [`kvik_engine::Ctx::set_userdata`]. It takes the error, the origin
 /// (`uncaughtException` or `unhandledRejection`), and the promise of an unhandled rejection. It returns when it handled
@@ -124,11 +94,10 @@ pub fn report_uncaught<'js>(ctx: Ctx<'js>, error: Value<'js>) {
 /// with no handler.
 pub(crate) type FaultFunction = Rc<dyn Fn(ScriptError)>;
 
-/// Where the runtime sends what it reports outside of a call. Without a function of the host, each report is a line on
-/// stdout or stderr.
+/// Where the runtime sends faults outside of a call. Without a function of the host, each fault is a line on stderr.
 #[derive(Clone)]
 pub struct Reporter {
-    functions: Rc<RefCell<ReportFunctions>>,
+    fault: Rc<RefCell<FaultFunction>>,
 }
 
 impl fmt::Debug for Reporter {
@@ -137,46 +106,22 @@ impl fmt::Debug for Reporter {
     }
 }
 
-struct ReportFunctions {
-    console: ConsoleFunction,
-    fault: FaultFunction,
-}
-
 impl Reporter {
     pub(crate) fn new() -> Self {
-        let functions = ReportFunctions {
-            console: Rc::new(|level, text| {
-                _ = match level {
-                    Level::Debug | Level::Info => writeln!(io::stdout(), "{text}"),
-                    Level::Warn | Level::Error => writeln!(io::stderr(), "{text}"),
-                };
-            }),
-            fault: Rc::new(|fault| {
-                _ = writeln!(io::stderr(), "{fault}");
-            }),
-        };
         Self {
-            functions: Rc::new(RefCell::new(functions)),
+            fault: Rc::new(RefCell::new(Rc::new(|fault| {
+                _ = writeln!(io::stderr(), "{fault}");
+            }))),
         }
     }
 
-    pub(crate) fn set_console(&self, console: ConsoleFunction) {
-        self.functions.borrow_mut().console = console;
-    }
-
     pub(crate) fn set_fault(&self, fault: FaultFunction) {
-        self.functions.borrow_mut().fault = fault;
-    }
-
-    /// Send `text` at `level` to the console function.
-    pub(crate) fn console(&self, level: Level, text: String) {
-        let console = Rc::clone(&self.functions.borrow().console);
-        console(level, text);
+        *self.fault.borrow_mut() = fault;
     }
 
     /// Send `fault` to the fault function.
     pub fn fault(&self, fault: ScriptError) {
-        let report = Rc::clone(&self.functions.borrow().fault);
+        let report = Rc::clone(&self.fault.borrow());
         report(fault);
     }
 }

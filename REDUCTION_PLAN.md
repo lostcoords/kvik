@@ -38,7 +38,7 @@ These line counts and future savings are estimates from the original audit. Rech
 
 ## Non-Negotiable Invariants
 
-1. **Keep all user-facing features & APIs:** `kvik run`, `kvik test`, `kvik compile`, the `kvik` Rust embedding crate, all `node:*` modules, bare builtin specifiers (`import fs from "fs"` as well as `"node:fs"`), all Web globals, and `fetch`.
+1. **Keep all user-facing features & APIs:** `kvik <file>`, `kvik test`, `kvik compile`, the `kvik` Rust embedding crate, all `node:*` modules, bare builtin specifiers (`import fs from "fs"` as well as `"node:fs"`), all Web globals, and `fetch`.
 2. **Keep 100% Node compatibility:** Never regress `compat/baseline.txt` (102/117 builtins, 41/58 packages).
 3. **Keep performance:** Verify hot paths with `mise run bench-engine` and `mise run bench-runtimes` (especially `fetch` for `KVIK-20`, `fs`, and startup).
 4. **Gates after every chunk:**

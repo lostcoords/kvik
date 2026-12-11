@@ -10,7 +10,6 @@
 )]
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -18,8 +17,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use kvik_engine::{
-    Args, Code, Completion, Ctx, Engine, Function, IntoJs, Loader, Object, Persistent, Result, Source, Str, Turn, Type,
-    Value,
+    Args, Completion, Ctx, Engine, Function, IntoJs, Object, Persistent, Result, Str, Turn, Type, Value,
 };
 
 const STACK: usize = 1 << 20;
@@ -67,10 +65,6 @@ readFile(() => {
   Promise.resolve().then(() => log("promise"));
   process.nextTick(() => log("tick"));
 });"#;
-
-/// The standard output of `t.mjs` on Node 26.
-const NODE_ESM: &str =
-    "promise promise2 tick tick-from-promise \ntimeout tick promise \nio tick promise immediate timeout ";
 
 /// The standard output of `t.cjs` on Node 26.
 const NODE_CJS: &str =
@@ -230,13 +224,6 @@ impl Rig {
         }
     }
 
-    /// Run `source` as the main ES module.
-    fn run_module(&self, source: &str) {
-        self.engine
-            .set_loader(Files(HashMap::from([("/main.mjs".to_owned(), source.to_owned())])));
-        self.engine.ctx().run_main("/main.mjs");
-    }
-
     /// Turn the loop until nothing keeps it alive.
     fn drive(&self) {
         let started = Instant::now();
@@ -258,31 +245,6 @@ impl Rig {
             }
         }
     }
-}
-
-/// A loader with the files of a test, whose names resolve as they are.
-struct Files(HashMap<String, String>);
-
-impl Loader for Files {
-    fn resolve(&self, ctx: Ctx<'_>, base: &str, name: &str) -> Result<String> {
-        if self.0.contains_key(name) {
-            Ok(name.to_owned())
-        } else {
-            Err(ctx.throw_error(&format!("Cannot find module '{name}' imported from {base}")))
-        }
-    }
-
-    fn load<'js>(&self, ctx: Ctx<'js>, name: &str, _attributes: &[(String, String)]) -> Result<Source<'js>> {
-        Code::text(ctx, self.0[name].clone(), name).map(Source::from)
-    }
-}
-
-#[test]
-fn an_es_module_runs_in_the_order_of_node() {
-    let rig = Rig::new();
-    rig.run_module(ORDER);
-    rig.drive();
-    assert_eq!(rig.output(), NODE_ESM);
 }
 
 #[test]
@@ -473,22 +435,6 @@ fn an_unhandled_rejection_report_that_throws_reaches_the_uncaught_hook() {
         .set_unhandled(|ctx, _promise, _reason| Err(ctx.throw_error("report")));
     rig.run_script(r#"Promise.reject(new Error("a"));"#);
     assert_eq!(rig.events(), ["uncaught:report"]);
-}
-
-#[test]
-fn a_main_module_that_fails_is_an_uncaught_exception_and_not_an_unhandled_rejection() {
-    let thrown = Rig::new();
-    thrown.run_module(r#"emit("start"); await null; throw new Error("boom");"#);
-    assert_eq!(thrown.events(), ["start", "uncaught:boom"]);
-
-    drop(thrown);
-    let broken = Rig::new();
-    broken.run_module(r#"import "./missing.js"; emit("never");"#);
-    assert_eq!(
-        broken.events(),
-        ["uncaught:Cannot find module './missing.js' imported from /main.mjs"]
-    );
-    assert_eq!(broken.engine.turn(), Turn::Done);
 }
 
 #[test]

@@ -3,8 +3,8 @@
 //!
 //! A [`Runtime`] turns the event loop of its engine on a local tokio task. The core adds the module loader with the
 //! TypeScript strip cache, the resolution of Node with `node_modules`, the CommonJS loader with `node:module`, the
-//! timer globals, the general natives of `kvik:internal/native`, the console and fault
-//! sinks, and the futures of the natives ([`native::spawn_promise`]). Everything else is the `Ctx` API of kvik-engine:
+//! timer globals, the general natives of `kvik:internal/native`, the fault sink, and the futures of the natives
+//! ([`native::spawn_promise`]). Everything else is the `Ctx` API of kvik-engine:
 //! [`Runtime::with`] gives the context. A crate adds its built-in modules and its natives as an [`Extension`] with
 //! [`Runtime::install`], and its state with [`Runtime::set_app_data`]. The crates `kvik-web`, `kvik-fetch`, `kvik-fs`,
 //! `kvik-net`, `kvik-process`, and `kvik-tui` add their modules this way, and so does a host.
@@ -33,7 +33,7 @@ mod strip;
 pub mod testing;
 mod timers;
 
-pub use error::{Error, Level, ScriptError};
+pub use error::{Error, ScriptError};
 pub use extension::Extension;
 pub use loader::BakedModules;
 pub use program::{CompileError, Program};

@@ -11,8 +11,7 @@
 //!   outermost entry into JavaScript runs a checkpoint, so native code that calls back into JavaScript never sees the
 //!   jobs of the script run under it.
 //! - A **tick** is a callback of `process.nextTick` ([`Ctx::next_tick`]). The ticks run before the jobs, as in Node,
-//!   and a tick that a tick queues runs in the same drain. The top level of an ES module runs inside a job
-//!   ([`Ctx::run_main`]), so its promises run before its ticks.
+//!   and a tick that a tick queues runs in the same drain.
 //! - A **turn** runs the phases of Node in order: the timers that are due, the completions, and the immediates that
 //!   were queued before the phase began.
 //! - A **handle** keeps the loop alive: a timer, an immediate, or a [`Hold`] that the host owns for a socket, a child
@@ -740,31 +739,6 @@ impl<'js> Ctx<'js> {
             checkpoint(self);
         }
         result
-    }
-
-    /// Start the ES module `name` as the main module ([`Ctx::import_main`]) in a job, inside a macrotask. The import
-    /// of the host evaluates the top level of the module at once, so a job gives it Node's place: the checkpoint runs
-    /// the top level in the drain of the jobs, and the promises of the module run before its ticks. A failure to load
-    /// or to run the module goes to the hook of [`Engine::set_uncaught`], and not to the unhandled rejections.
-    ///
-    /// Call it from the host, outside JavaScript, so the checkpoint runs before it returns.
-    pub fn run_main(self, name: &str) {
-        let name = name.to_owned();
-        callback(self, None, || {
-            let start = Function::new(self, "runMain", 0, move |ctx, _args| {
-                let promise = ctx.import_main(&name)?;
-                let promise = crate::Promise::from_value(promise)
-                    .ok_or_else(|| ctx.throw_type_error("the import of the main module gave no promise"))?;
-                let fulfilled = Function::new(ctx, "", 1, |ctx, _args| Ok(ctx.undefined()))?;
-                let rejected = Function::new(ctx, "", 1, |ctx, args| {
-                    report_uncaught(ctx, args.value(0));
-                    Ok(ctx.undefined())
-                })?;
-                promise.then(&fulfilled, &rejected)?;
-                Ok(ctx.undefined())
-            })?;
-            self.enqueue_job(&start)
-        });
     }
 
     /// Call `callback` with no argument after `delay`, as a macrotask in the timers phase. The caller clamps the

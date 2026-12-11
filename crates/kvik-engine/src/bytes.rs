@@ -81,17 +81,6 @@ impl<'js> Uint8Array<'js> {
         typed_array(ctx, &buffer, qjs::JSTypedArrayEnum_JS_TYPED_ARRAY_UINT8).map(Self)
     }
 
-    /// An array with a copy of `bytes`.
-    ///
-    /// # Errors
-    ///
-    /// Throws a `RangeError` when `bytes` is longer than 2 GiB, and fails when the engine is out of memory.
-    pub fn copy_from(ctx: Ctx<'js>, bytes: &[u8]) -> Result<Self> {
-        // SAFETY: QuickJS copies `bytes.len()` bytes, and gives a new array or the exception marker.
-        let value = unsafe { ctx.check(qjs::JS_NewUint8ArrayCopy(ctx.as_ptr(), bytes.as_ptr(), bytes.len()))? };
-        Ok(Self(Object::from_value_unchecked(value)))
-    }
-
     /// The array of `value`, or `None` when `value` is no `Uint8Array`. A `Uint8ClampedArray` is none.
     pub fn from_value(value: Value<'js>) -> Option<Self> {
         // SAFETY: the check reads only the class of the value.

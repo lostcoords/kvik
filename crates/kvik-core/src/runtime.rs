@@ -17,7 +17,7 @@ use kvik_engine::{Ctx, Engine, FromJs, Function, Object, Persistent, Promise, Th
 use tokio::sync::{Notify, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{Error, Level, Origin, Reporter, ScriptError, caught, error_of, fault, offer, report};
+use crate::error::{Error, Origin, Reporter, ScriptError, caught, error_of, fault, offer, report};
 use crate::extension::Extension;
 use crate::loader::{ModuleLoader, Modules};
 use crate::native::{Stopping, Workers};
@@ -104,8 +104,6 @@ pub struct Runtime {
     reporter: Reporter,
     /// Stops each stretch of JavaScript, each future of a native, and the drive task.
     stop: CancellationToken,
-    /// The engine stops each stretch of JavaScript after this time, also a busy loop.
-    deadline: Rc<Cell<Option<Instant>>>,
 }
 
 impl fmt::Debug for Runtime {
@@ -168,11 +166,8 @@ impl Runtime {
         });
 
         let stop = CancellationToken::new();
-        let deadline = Rc::new(Cell::new(None));
-        let (stopped, until) = (stop.clone(), Rc::clone(&deadline));
-        engine.set_interrupt(move || {
-            stopped.is_cancelled() || until.get().is_some_and(|deadline| Instant::now() >= deadline)
-        });
+        let stopped = stop.clone();
+        engine.set_interrupt(move || stopped.is_cancelled());
 
         engine.set_uncaught(|ctx, error| report(ctx, error, Origin::Exception, None));
         engine.set_unhandled(|ctx, promise, reason| {
@@ -202,12 +197,7 @@ impl Runtime {
             modules,
         });
         tokio::task::spawn_local(drive(Rc::downgrade(&core), stop.clone()));
-        Ok(Self {
-            core,
-            reporter,
-            stop,
-            deadline,
-        })
+        Ok(Self { core, reporter, stop })
     }
 
     /// Run `f` with the context of the engine as one macrotask, and return its answer: the jobs and the ticks that `f`
@@ -229,12 +219,6 @@ impl Runtime {
     /// A copy of the app data of type `T`, or `None` when the runtime has none.
     pub fn app_data<T: Clone + 'static>(&self) -> Option<T> {
         self.core.engine.ctx().userdata::<T>().map(|data| T::clone(&data))
-    }
-
-    /// Send each entry of `console` to `console`, in place of a line on stdout (`log`, `info`, `debug`) or stderr
-    /// (`warn`, `error`).
-    pub fn set_console_function(&self, console: impl Fn(Level, String) + 'static) {
-        self.reporter.set_console(Rc::new(console));
     }
 
     /// Send each fault to `fault`, in place of a line on stderr. A fault is a throw that belongs to no call, such as a
@@ -393,11 +377,6 @@ impl Runtime {
     pub async fn wait_for_idle(&self) {
         let mut phase = self.core.phase.subscribe();
         _ = phase.wait_for(|phase| *phase == Phase::Idle).await;
-    }
-
-    /// Stop each stretch of JavaScript after `deadline`, or never with `None`.
-    pub fn set_deadline(&self, deadline: Option<Instant>) {
-        self.deadline.set(deadline);
     }
 
     /// Weak access to the engine, for code that can outlive this runtime.

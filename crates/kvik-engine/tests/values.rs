@@ -165,7 +165,7 @@ fn reading_bytes_copies_them_and_a_detached_buffer_fails() {
     .unwrap();
     assert_eq!(view.to_vec().unwrap(), [2, 3, 4]);
 
-    let copy = Uint8Array::copy_from(ctx, &[1, 2, 3]).unwrap();
+    let copy = Uint8Array::from_vec(ctx, vec![1, 2, 3]).unwrap();
     ctx.globals().set("copy", copy.clone()).unwrap();
     ctx.eval("copy[0] = 9", "test.js").unwrap();
     assert_eq!(copy.to_vec().unwrap(), [9, 2, 3]);
@@ -314,7 +314,13 @@ fn a_persistent_keeps_its_object_alive_until_the_last_one_drops() {
     drop(kept.clone());
     engine.run_gc();
     assert_eq!(drops.get(), 0);
-    assert!(kept.restore(ctx).is_same(&cloned.restore(ctx)));
+    let same = Function::from_value(ctx.eval("Object.is", "test.js").unwrap()).unwrap();
+    assert!(
+        same.call(&[kept.restore(ctx), cloned.restore(ctx)])
+            .unwrap()
+            .as_bool()
+            .unwrap()
+    );
     assert!(Instance::<Counted>::from_value(cloned.restore(ctx)).is_some());
 
     drop(kept);

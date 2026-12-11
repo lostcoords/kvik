@@ -158,12 +158,6 @@ impl<'js> Value<'js> {
             _ => None,
         }
     }
-
-    /// Whether the value is the same value as `other`, as `Object.is` checks.
-    pub fn is_same(&self, other: &Value<'js>) -> bool {
-        // SAFETY: the check reads both values of this context.
-        unsafe { qjs::JS_IsSameValue(self.ctx.as_ptr(), self.raw, other.raw) }
-    }
 }
 
 impl AsRef<Self> for Value<'_> {

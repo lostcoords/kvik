@@ -589,7 +589,7 @@ impl Resolvers {
                 Ok(None)
             }
             Json::Null => Ok(None),
-            _ => Err(invalid("")),
+            Json::Other => Err(invalid("")),
         }
     }
 
