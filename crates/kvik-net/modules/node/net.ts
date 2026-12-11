@@ -80,9 +80,7 @@ export function isIPv6(input: unknown): boolean {
 
 /** 4 for an IPv4 address, 6 for an IPv6 address, and 0 for anything else. */
 export function isIP(input: unknown): number {
-  if (isIPv4(input)) return 4;
-  if (isIPv6(input)) return 6;
-  return 0;
+  return isIPv4(input) ? 4 : isIPv6(input) ? 6 : 0;
 }
 
 /** `port` as a number, or a throw of `ERR_SOCKET_BAD_PORT`, as Node checks it. */

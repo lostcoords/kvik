@@ -510,26 +510,14 @@ webClass(EventTarget, "EventTarget");
 webClass(AbortSignal, "AbortSignal");
 webClass(AbortController, "AbortController");
 
-/**
- * The callbacks of the listeners of `type` on `target`, for `getEventListeners` of `node:events`.
- *
- * @param target The target.
- * @param type The type of the event.
- * @returns The callbacks, in order.
- */
+/** Return the active listener callbacks of `type` on `target` for `node:events`. */
 export function targetListeners(target: EventTarget, type: string): EventListenerOrEventListenerObject[] {
   return listenersOf(target)
     .filter((listener) => listener.type === type && !listener.removed)
     .map((listener) => listener.callback);
 }
 
-/**
- * A `DOMException` whose stack starts with its name and its message, as in Node: QuickJS-NG gives it the frames only.
- *
- * @param message The message.
- * @param name The name, such as `AbortError`.
- * @returns The exception.
- */
+/** Build a `DOMException` whose stack starts with `name: message`. */
 function domException(message: string, name: string): DOMException {
   const exception = new DOMException(message, name);
   const frames = String(exception.stack ?? "");

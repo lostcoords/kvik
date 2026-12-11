@@ -705,6 +705,19 @@ function checkExecSyncError(result: SyncResult, args: string[] | undefined, cmd?
   return undefined;
 }
 
+function runExecSync(
+  file: string,
+  args: string[] | undefined,
+  options: ExecFileOptions,
+  cmd?: string,
+): Buffer | string {
+  const result = args === undefined ? spawnSync(file, options) : spawnSync(file, args, options);
+  if (!options.stdio && result.stderr) processGlobal().stderr.write(result.stderr);
+  const error = checkExecSyncError(result, args === undefined ? undefined : [options.argv0 || file, ...args], cmd);
+  if (error) throw error;
+  return result.stdout;
+}
+
 /** Run `file` to its end and give its stdout, as `execFileSync` of Node. */
 export function execFileSync(
   file: string,
@@ -713,24 +726,14 @@ export function execFileSync(
 ): Buffer | string;
 export function execFileSync(file: string, args?: unknown, options?: unknown): Buffer | string {
   const normalized = normalizeExecFileArgs(file, args, options);
-  const inheritStderr = !normalized.options.stdio;
-  const result = spawnSync(normalized.file, normalized.args, normalized.options);
-  if (inheritStderr && result.stderr) processGlobal().stderr.write(result.stderr);
-  const error = checkExecSyncError(result, [normalized.options.argv0 || normalized.file, ...normalized.args]);
-  if (error) throw error;
-  return result.stdout;
+  return runExecSync(normalized.file, normalized.args, normalized.options);
 }
 
 /** Run `command` in a shell to its end and give its stdout, as `execSync` of Node. */
 export function execSync(command: string, options?: ExecOptions): Buffer | string;
 export function execSync(command: string, options?: unknown): Buffer | string {
   const normalized = normalizeExecArgs(command, options, null);
-  const inheritStderr = !normalized.options.stdio;
-  const result = spawnSync(normalized.file, normalized.options);
-  if (inheritStderr && result.stderr) processGlobal().stderr.write(result.stderr);
-  const error = checkExecSyncError(result, undefined, command);
-  if (error) throw error;
-  return result.stdout;
+  return runExecSync(normalized.file, undefined, normalized.options, command);
 }
 
 /** `fork` of Node, which needs the IPC channel that kvik does not have: it throws `ERR_METHOD_NOT_IMPLEMENTED`. */

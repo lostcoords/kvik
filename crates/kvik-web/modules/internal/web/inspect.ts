@@ -8,32 +8,17 @@ import { promiseState, textWidth } from "kvik:internal/web/native";
 
 /** The options of `inspect`, with the names and the defaults of `util.inspect` of Node. */
 export interface InspectOptions {
-  /** Include non-enumerable own properties and symbols. The default is `false`. */
   showHidden?: boolean;
-  /**
-   * The depth of nested objects that the text shows. A deeper object shows as `[Object]`. The default is 2, and `null` has
-   * no limit.
-   */
   depth?: number | null;
-  /** Style primitives with ANSI escape codes. The default is `false`. */
   colors?: boolean;
-  /** Sort the entries of an object, a map, and a set by their text. */
   sorted?: boolean;
-  /** Join up to this count of inner levels on one line, or put each entry on its own line with `false`. */
   compact?: number | false;
-  /** The most items of an array, a map, or a set. The default is 100. */
   maxArrayLength?: number;
-  /** Show the value of each getter. */
   getters?: boolean;
-  /** The most characters of a string. The default is 10000. */
   maxStringLength?: number;
-  /** The width of a line that a value on one line keeps under. The default is 80. */
   breakLength?: number;
-  /** Call the `[Symbol.for("nodejs.util.inspect.custom")]` method of a value. The default is `true`. */
   customInspect?: boolean;
-  /** Show Proxy targets and handlers. */
   showProxy?: boolean;
-  /** Separate digits of numbers with underscores. */
   numericSeparator?: boolean;
 }
 
@@ -97,13 +82,7 @@ const BOXED_TYPES: Readonly<Record<string, string>> = {
   symbol: "Symbol",
 };
 
-/**
- * The text of `value`, as `util.inspect` of Node gives it.
- *
- * @param value The value.
- * @param options The options of `util.inspect`.
- * @returns The text.
- */
+/** Format `value` as Node's `util.inspect`. */
 export function inspect(value: unknown, options: InspectOptions = {}, inspectRef?: unknown): string {
   const context: Context = {
     showHidden: options.showHidden ?? false,
@@ -125,15 +104,7 @@ export function inspect(value: unknown, options: InspectOptions = {}, inspectRef
   return formatValue(context, value, 0);
 }
 
-/**
- * The text of `value` at the depth `recurseTimes`. An object with a `nodejs.util.inspect.custom` method gets the text
- * that the method returns, or the text of the other value that it returns.
- *
- * @param context The state of the call.
- * @param value The value.
- * @param recurseTimes The depth of the value.
- * @returns The text.
- */
+/** Format `value` at `recurseTimes`, honoring `util.inspect.custom` and circular references. */
 function formatValue(context: Context, value: unknown, recurseTimes: number): string {
   if (value === null) return stylize(context.colors, "null", "null");
   if (typeof value !== "object" && typeof value !== "function") return formatPrimitive(context, value);
@@ -176,14 +147,7 @@ function formatValue(context: Context, value: unknown, recurseTimes: number): st
   return formatRaw(context, value, recurseTimes);
 }
 
-/**
- * The text of a value that is no object.
- *
- * @param context The state of the call.
- * @param value The value.
- * @param split Let a long string go on many lines.
- * @returns The text.
- */
+/** Format a primitive value. */
 function formatPrimitive(context: Context, value: unknown, split = true): string {
   switch (typeof value) {
     case "string":
@@ -203,15 +167,7 @@ function formatPrimitive(context: Context, value: unknown, split = true): string
   }
 }
 
-/**
- * A quoted string. A string past `maxStringLength` gets cut, and a long string with line breaks gets one part on each
- * line.
- *
- * @param context The state of the call.
- * @param value The string.
- * @param split Let a long string go on many lines.
- * @returns The text.
- */
+/** Quote and truncate/split a string value. */
 function formatString(context: Context, value: string, split: boolean): string {
   let text = value;
   let trailer = "";
@@ -230,13 +186,7 @@ function formatString(context: Context, value: string, split: boolean): string {
 /** The escapes of `util.inspect` for the control characters, by code. */
 const ESCAPES: Readonly<Record<number, string>> = { 8: "\\b", 9: "\\t", 10: "\\n", 12: "\\f", 13: "\\r" };
 
-/**
- * `text` in quotes, as `util.inspect` of Node gives it: single quotes, else double quotes for a text with a single quote,
- * else backticks for a text with both.
- *
- * @param text The text.
- * @returns The quoted text.
- */
+/** Quote `text` with `'`, `"`, or `` ` `` as `util.inspect` does. */
 function quote(text: string): string {
   let mark = "'";
   if (text.includes("'")) {
@@ -246,14 +196,7 @@ function quote(text: string): string {
   return `${mark}${escapeText(text, mark === "'" ? 39 : -1)}${mark}`;
 }
 
-/**
- * `text` with the escapes of `util.inspect`: the character of the code `quoteCode`, the backslash, the control
- * characters, and a lone surrogate.
- *
- * @param text The text.
- * @param quoteCode The code of the quote to escape, or -1 for none.
- * @returns The escaped text.
- */
+/** Escape `quoteCode`, backslashes, control characters, and lone surrogates in `text`. */
 function escapeText(text: string, quoteCode: number): string {
   let result = "";
   for (let index = 0; index < text.length; index++) {
@@ -277,23 +220,12 @@ function escapeText(text: string, quoteCode: number): string {
   return result;
 }
 
-/**
- * The text of a symbol, as `util.inspect` gives it.
- *
- * @param symbol The symbol.
- * @returns The text.
- */
+/** Return the string representation of `symbol`. */
 function formatSymbol(symbol: symbol): string {
   return symbol.toString();
 }
 
-/**
- * The name of the constructor of `value`: the name of the first constructor along the prototypes whose instance
- * `value` is, or `null` for an object with no prototype.
- *
- * @param value The object.
- * @returns The name, or `null`.
- */
+/** Find the first named constructor on `value`'s prototype chain, or `null`. */
 function constructorName(value: object): string | null {
   let current: object | null = value;
   while (current !== null) {
@@ -307,15 +239,7 @@ function constructorName(value: object): string | null {
   return null;
 }
 
-/**
- * The prefix of a value: its constructor, its size, and its tag.
- *
- * @param className The name of the constructor, or `null`.
- * @param tag The tag, or `""`.
- * @param fallback The name for a value with no prototype.
- * @param size The size, such as `(3)`, or `""`.
- * @returns The prefix, with a space at its end.
- */
+/** Build the constructor/size/tag prefix with a trailing space. */
 function prefixOf(className: string | null, tag: string, fallback: string, size = ""): string {
   if (className === null) {
     return tag !== "" && fallback !== tag
@@ -325,13 +249,7 @@ function prefixOf(className: string | null, tag: string, fallback: string, size 
   return tag !== "" && className !== tag ? `${className}${size} [${tag}] ` : `${className}${size} `;
 }
 
-/**
- * The own enumerable keys of `value` that `inspect` shows: the strings, then the symbols.
- *
- * @param value The object.
- * @param skipIndexes Leave out the keys that are array indexes.
- * @returns The keys.
- */
+/** Return own string and symbol keys of `value`. */
 function keysOf(value: object, skipIndexes = false, showHidden = false): (string | symbol)[] {
   const rawNames = showHidden ? Object.getOwnPropertyNames(value) : Object.keys(value);
   const names = rawNames.filter((key) => !skipIndexes || !/^(0|[1-9][0-9]*)$/.test(key));
@@ -355,14 +273,7 @@ interface Shape {
   entries?: (depth: number) => string[];
 }
 
-/**
- * The text of an object: its prefix, its entries, and its properties.
- *
- * @param context The state of the call.
- * @param value The object.
- * @param recurseTimes The depth of the value.
- * @returns The text.
- */
+/** Format an object's prefix, entries, and properties. */
 function formatRaw(context: Context, value: object, recurseTimes: number): string {
   const className = constructorName(value);
   const tagValue: unknown = Reflect.get(value, Symbol.toStringTag);
@@ -391,16 +302,7 @@ function formatRaw(context: Context, value: object, recurseTimes: number): strin
   return reduceToSingleString(context, lines, marked, shape.open, shape.items, depth);
 }
 
-/**
- * The shape of `value`, or its whole text when it has no entries to show.
- *
- * @param context The state of the call.
- * @param value The object.
- * @param className The name of its constructor, or `null`.
- * @param tag Its tag, or `""`.
- * @param recurseTimes The depth of the value.
- * @returns The shape, or the text.
- */
+/** Compute the formatting shape of `value`, or its final string when it has no entries. */
 function shapeOf(
   context: Context,
   value: object,
@@ -488,28 +390,13 @@ function shapeOf(
   return { base, open, keys };
 }
 
-/**
- * `text` of a value of the type `type`, with the prefix of its constructor and its tag when they are not the usual ones.
- *
- * @param text The text.
- * @param className The name of its constructor, or `null`.
- * @param tag Its tag, or `""`.
- * @param type The type, such as `Date`.
- * @returns The text with its prefix.
- */
+/** Prepend the constructor/tag prefix to `text` when it differs from `type`. */
 function withPrefix(text: string, className: string | null, tag: string, type: string): string {
   const prefix = prefixOf(className, tag, type);
   return prefix === `${type} ` ? text : `${prefix}${text}`;
 }
 
-/**
- * The prefix of an object of another kind: its constructor and its tag.
- *
- * @param value The object.
- * @param className The name of its constructor, or `null`.
- * @param tag Its tag, or `""`.
- * @returns The prefix, with a space at its end.
- */
+/** Build the prefix of a generic object. */
 function styleOf(value: object, className: string | null, tag: string): string {
   let fallback = "";
   if (className === null) {
@@ -519,12 +406,7 @@ function styleOf(value: object, className: string | null, tag: string): string {
   return prefixOf(className, tag, fallback);
 }
 
-/**
- * Whether `value` is a boxed primitive, such as `new Number(1)`.
- *
- * @param value The object.
- * @returns Whether it is one.
- */
+/** Whether `value` is a boxed primitive. */
 function isBoxed(value: object): boolean {
   return (
     value instanceof Number ||
@@ -535,14 +417,7 @@ function isBoxed(value: object): boolean {
   );
 }
 
-/**
- * The text of a function or a class.
- *
- * @param value The function.
- * @param className The name of its constructor, or `null`.
- * @param tag Its tag, or `""`.
- * @returns The text.
- */
+/** Format a function or class header. */
 function functionBase(value: { readonly name: string }, className: string | null, tag: string): string {
   const source = Function.prototype.toString.call(value);
   if (source.startsWith("class") && source.endsWith("}")) {
@@ -563,12 +438,7 @@ function functionBase(value: { readonly name: string }, className: string | null
   return base;
 }
 
-/**
- * The text of an error: its name, its message, and its stack, or the name and the message in brackets without a stack.
- *
- * @param error The error.
- * @returns The text.
- */
+/** Format an Error's header and stack. */
 function errorBase(context: Context, error: Error, className: string | null): string {
   const name = error.name == null ? "Error" : String(error.name);
   const message = error.message == null ? "" : String(error.message);
@@ -580,15 +450,7 @@ function errorBase(context: Context, error: Error, className: string | null): st
   return context.indentationLevel === 0 ? text : text.replaceAll("\n", `\n${" ".repeat(context.indentationLevel)}`);
 }
 
-/**
- * `text`, the text of an error whose name is `name`, with the name of its class first, as `improveStack` of Node does:
- * `ConfigError: …` for a class whose name holds the name, and `E [Error]: …` for another.
- *
- * @param text The text of the error.
- * @param className The name of the class of the error.
- * @param name The name of the error.
- * @returns The text.
- */
+/** Annotate an error header with its subclass name when it differs from `name`. */
 function withClassName(text: string, className: string | null, name: string): string {
   if (className === null || className === name || !name.endsWith("Error") || !text.startsWith(name)) return text;
   const next = text[name.length];
@@ -597,14 +459,7 @@ function withClassName(text: string, className: string | null, name: string): st
   return className.includes(name) ? `${className}${rest}` : `${className} [${name}]${rest}`;
 }
 
-/**
- * The items of an array or a typed array, with the holes as `<n empty items>`, up to `maxArrayLength`.
- *
- * @param context The state of the call.
- * @param value The array.
- * @param depth The depth of the items.
- * @returns The texts of the items.
- */
+/** Format array or typed-array items up to `maxArrayLength`. */
 function formatArray(context: Context, value: ArrayLike<unknown>, depth: number): string[] {
   const output: string[] = [];
   let index = 0;
@@ -624,14 +479,7 @@ function formatArray(context: Context, value: ArrayLike<unknown>, depth: number)
   return output;
 }
 
-/**
- * The entries of a set or a map, up to `maxArrayLength`.
- *
- * @param context The state of the call.
- * @param value The set or the map.
- * @param depth The depth of the entries.
- * @returns The texts of the entries.
- */
+/** Format `Set` or `Map` entries up to `maxArrayLength`. */
 function formatCollection(context: Context, value: Set<unknown> | Map<unknown, unknown>, depth: number): string[] {
   context.indentationLevel += 2;
   const output: string[] = [];
@@ -648,13 +496,7 @@ function formatCollection(context: Context, value: Set<unknown> | Map<unknown, u
   return output;
 }
 
-/**
- * The bytes of a buffer in hex, up to `maxArrayLength`.
- *
- * @param context The state of the call.
- * @param buffer The buffer.
- * @returns The text of the bytes.
- */
+/** Format `ArrayBuffer` bytes in hex up to `maxArrayLength`. */
 function formatBufferBytes(context: Context, buffer: ArrayBuffer | SharedArrayBuffer): string {
   const bytes = new Uint8Array(buffer);
   const count = Math.min(context.maxArrayLength, bytes.length);
@@ -664,14 +506,7 @@ function formatBufferBytes(context: Context, buffer: ArrayBuffer | SharedArrayBu
   return `[Uint8Contents]: <${text}>`;
 }
 
-/**
- * The state of a promise: its value, `<pending>`, or `<rejected>` and its reason.
- *
- * @param context The state of the call.
- * @param value The promise.
- * @param depth The depth of its value.
- * @returns The text.
- */
+/** Format a `Promise`'s internal state. */
 function formatPromise(context: Context, value: Promise<unknown>, depth: number): string {
   const state = promiseState(value);
   if (state.state === "pending") return "<pending>";
@@ -681,26 +516,12 @@ function formatPromise(context: Context, value: Promise<unknown>, depth: number)
   return state.state === "rejected" ? `<rejected> ${text}` : text;
 }
 
-/**
- * The text of the count of the items that a value leaves out.
- *
- * @param remaining The count.
- * @returns The text.
- */
+/** Format the truncated-items trailer. */
 function moreItems(remaining: number): string {
   return `... ${remaining} more item${remaining > 1 ? "s" : ""}`;
 }
 
-/**
- * The text of one property: its key and its value, or the value alone for an array item.
- *
- * @param context The state of the call.
- * @param value The object.
- * @param depth The depth of the property.
- * @param key The key.
- * @param item Whether it is an item of an array, which shows without its key.
- * @returns The text.
- */
+/** Format one own property or array element. */
 function formatProperty(context: Context, value: object, depth: number, key: string | symbol, item: boolean): string {
   const descriptor = Object.getOwnPropertyDescriptor(value, key) ?? {
     value: Reflect.get(value, key),
@@ -731,16 +552,7 @@ function formatProperty(context: Context, value: object, depth: number, key: str
   return `${descriptor.enumerable === false ? `[${name}]` : name}: ${text}`;
 }
 
-/**
- * The text of the value of a getter, as `getters: true` shows it.
- *
- * @param context The state of the call.
- * @param value The object of the getter.
- * @param getter The getter.
- * @param label `Getter`, or `Getter/Setter`.
- * @param depth The depth of the value.
- * @returns The text.
- */
+/** Format the result of invoking a getter when `getters: true`. */
 function formatGetter(context: Context, value: object, getter: () => unknown, label: string, depth: number): string {
   let result: unknown;
   try {
@@ -758,15 +570,7 @@ function formatGetter(context: Context, value: object, getter: () => unknown, la
   return text;
 }
 
-/**
- * Whether `output` fits on one line from the column `start`.
- *
- * @param context The state of the call.
- * @param output The texts of the entries.
- * @param start The column of the first entry.
- * @param base The text before the entries.
- * @returns Whether it fits.
- */
+/** Whether `output` fits on one line starting at column `start`. */
 function isBelowBreakLength(context: Context, output: readonly string[], start: number, base: string): boolean {
   let total = output.length + start;
   if (total + output.length > context.breakLength) return false;
@@ -777,17 +581,7 @@ function isBelowBreakLength(context: Context, output: readonly string[], start: 
   return !base.includes("\n");
 }
 
-/**
- * Join the entries of a value on one line when they fit, and else put each one on its own line.
- *
- * @param context The state of the call.
- * @param output The texts of the entries.
- * @param base The text before the opening brace.
- * @param open The opening brace, with its prefix.
- * @param items The items of an array, whose long list goes in columns.
- * @param depth The depth of the entries.
- * @returns The text.
- */
+/** Join formatted entries on one line when they fit, otherwise across lines. */
 function reduceToSingleString(
   context: Context,
   output: string[],
@@ -813,14 +607,7 @@ function reduceToSingleString(
   return `${basePart}${open}${indentation}  ${lines.join(`,${indentation}  `)}${indentation}${close}`;
 }
 
-/**
- * Group the short items of an array into columns, as `util.inspect` does for more than six items.
- *
- * @param context The state of the call.
- * @param output The texts of the items.
- * @param items The items. They align on the right when each one is a number or a bigint.
- * @returns The lines of the columns, or `output` when the items are too long.
- */
+/** Group short array elements into aligned columns. */
 function groupArrayElements(context: Context, output: string[], items: ArrayLike<unknown>): string[] {
   const separatorSpace = 2;
   const count = output.length > context.maxArrayLength ? output.length - 1 : output.length;
@@ -864,12 +651,7 @@ function groupArrayElements(context: Context, output: string[], items: ArrayLike
   return lines;
 }
 
-/**
- * The columns that `text` takes in a terminal, as `getStringWidth` of Node counts them: each code point of the NFC form.
- *
- * @param text The text.
- * @returns The columns.
- */
+/** Return the terminal column width of `text`. */
 export function displayWidth(text: string): number {
   const plain = text.includes("\u001b") ? text.replace(ANSI_STRIP_RE, "") : text;
   return /^[\x20-\x7e]*$/.test(plain) ? plain.length : textWidth(plain.normalize("NFC"));

@@ -151,49 +151,25 @@ const COLORS_16 = 4;
 const COLORS_256 = 8;
 const COLORS_16m = 24;
 
-const TERM_ENVS: Record<string, number> = {
-  eterm: COLORS_16,
-  cons25: COLORS_16,
-  console: COLORS_16,
-  cygwin: COLORS_16,
-  dtterm: COLORS_16,
-  gnome: COLORS_16,
-  hurd: COLORS_16,
-  jfbterm: COLORS_16,
-  konsole: COLORS_16,
-  kterm: COLORS_16,
-  mlterm: COLORS_16,
-  mosh: COLORS_16m,
-  putty: COLORS_16,
-  st: COLORS_16,
-  "rxvt-unicode-24bit": COLORS_16m,
-  terminator: COLORS_16m,
-  "xterm-kitty": COLORS_16m,
-};
-
-const CI_ENVS: [string, number][] = [
-  ["APPVEYOR", COLORS_256],
-  ["BUILDKITE", COLORS_256],
-  ["CIRCLECI", COLORS_16m],
-  ["DRONE", COLORS_256],
-  ["GITEA_ACTIONS", COLORS_16m],
-  ["GITHUB_ACTIONS", COLORS_16m],
-  ["GITLAB_CI", COLORS_256],
-  ["TRAVIS", COLORS_256],
-];
-
-const TERM_ENVS_REG_EXP = [
-  /ansi/,
-  /color/,
-  /linux/,
-  /direct/,
-  /^con[0-9]*x[0-9]/,
-  /^rxvt/,
-  /^screen/,
-  /^xterm/,
-  /^vt100/,
-  /^vt220/,
-];
+const TERM_16 = new Set([
+  "eterm",
+  "cons25",
+  "console",
+  "cygwin",
+  "dtterm",
+  "gnome",
+  "hurd",
+  "jfbterm",
+  "konsole",
+  "kterm",
+  "mlterm",
+  "putty",
+  "st",
+]);
+const TERM_24 = new Set(["mosh", "rxvt-unicode-24bit", "terminator", "xterm-kitty"]);
+const CI_256 = ["APPVEYOR", "BUILDKITE", "DRONE", "GITLAB_CI", "TRAVIS"];
+const CI_24 = ["CIRCLECI", "GITEA_ACTIONS", "GITHUB_ACTIONS"];
+const TERM_PATTERN = /ansi|color|linux|direct|^con\d*x\d|^rxvt|^screen|^xterm|^vt(?:100|220)/;
 
 type Environment = Record<string, string | undefined>;
 
@@ -247,7 +223,8 @@ function getColorDepth(env: Environment = processGlobal().env): number {
   if (env.TMUX) return COLORS_16m;
   if (Object.hasOwn(env, "TF_BUILD") && Object.hasOwn(env, "AGENT_NAME")) return COLORS_16;
   if (Object.hasOwn(env, "CI")) {
-    for (const [name, colors] of CI_ENVS) if (Object.hasOwn(env, name)) return colors;
+    if (CI_24.some((name) => Object.hasOwn(env, name))) return COLORS_16m;
+    if (CI_256.some((name) => Object.hasOwn(env, name))) return COLORS_256;
     return env.CI_NAME === "codeship" ? COLORS_256 : COLORS_2;
   }
   if ("TEAMCITY_VERSION" in env) {
@@ -264,11 +241,11 @@ function getColorDepth(env: Environment = processGlobal().env): number {
   }
   if (env.COLORTERM === "truecolor" || env.COLORTERM === "24bit") return COLORS_16m;
   if (env.TERM) {
-    if (/truecolor/.test(env.TERM)) return COLORS_16m;
-    if (/^xterm-256/.test(env.TERM)) return COLORS_256;
+    if (env.TERM.includes("truecolor")) return COLORS_16m;
+    if (env.TERM.startsWith("xterm-256")) return COLORS_256;
     const term = env.TERM.toLowerCase();
-    if (TERM_ENVS[term]) return TERM_ENVS[term];
-    if (TERM_ENVS_REG_EXP.some((pattern) => pattern.test(term))) return COLORS_16;
+    if (TERM_24.has(term)) return COLORS_16m;
+    if (TERM_16.has(term) || TERM_PATTERN.test(term)) return COLORS_16;
   }
   return env.COLORTERM ? COLORS_16 : COLORS_2;
 }
@@ -308,22 +285,16 @@ Object.assign(WriteStream.prototype, {
       this.emit("resize");
     }
   },
-  cursorTo(this: WriteStream, x: number, y?: number | Callback, callback?: Callback) {
-    return readline().cursorTo(this, x, y, callback);
-  },
-  moveCursor(this: WriteStream, dx: number, dy: number, callback?: Callback) {
-    return readline().moveCursor(this, dx, dy, callback);
-  },
-  clearLine(this: WriteStream, dir: number, callback?: Callback) {
-    return readline().clearLine(this, dir, callback);
-  },
-  clearScreenDown(this: WriteStream, callback?: Callback) {
-    return readline().clearScreenDown(this, callback);
-  },
   getWindowSize(this: WriteStream) {
     return [this.columns, this.rows];
   },
 });
+
+for (const method of ["cursorTo", "moveCursor", "clearLine", "clearScreenDown"] as const) {
+  WriteStream.prototype[method] = function (this: WriteStream, ...args: unknown[]) {
+    return (readline()[method] as (...params: unknown[]) => boolean)(this, ...args);
+  };
+}
 
 const tty = { isatty, ReadStream, WriteStream };
 export default tty;

@@ -129,15 +129,7 @@ function within<T>(test: Test, fn: () => T): T {
   }
 }
 
-/**
- * Call `fn` with `args` and a callback when it takes one more parameter, and give the promise of its end, as Node does:
- * a second call of the callback throws, and a promise that `fn` returns beside the callback fails `test`.
- *
- * @param test The test or the hook of `fn`.
- * @param fn The function of a test or a hook.
- * @param args Its arguments.
- * @returns A promise that settles when `fn` ends.
- */
+/** Call `fn` with `args` (plus `done` callback if expected) and return its settlement promise. */
 function callTestFn(test: Test, fn: TestFn, args: unknown[]): Promise<unknown> {
   if (fn.length !== args.length + 1) return new Promise((resolve) => resolve(Reflect.apply(fn, undefined, args)));
   const ended = Promise.withResolvers<unknown>();
@@ -633,154 +625,102 @@ export class Suite extends Test {
   }
 }
 
-/** The context of a test: its name, its signal, and the functions that act on it. */
-export class TestContext {
-  readonly #test: Test;
+const testOf = Symbol("test");
 
-  constructor(test: Test) {
-    this.#test = test;
+/** Shared context of a suite or test: name, fullName, filePath, and abort signal. */
+export class SuiteContext {
+  readonly [testOf]: Test;
+
+  constructor(owner: Test) {
+    this[testOf] = owner;
   }
 
-  /** The name of the test. */
   get name(): string {
-    return this.#test.name;
+    return this[testOf].name;
   }
 
-  /** The names of the parents and of the test, joined with ` > `. */
   get fullName(): string {
-    return this.#test.fullName;
+    return this[testOf].fullName;
   }
 
-  /** The path of the file that runs. */
   get filePath(): string | undefined {
     return harness.entryFile;
   }
 
-  /** A signal that aborts when the test ends. */
   get signal(): AbortSignal {
-    return this.#test.abort.signal;
-  }
-
-  /** Print `message` after the result of the test. */
-  diagnostic(message: string): void {
-    this.#test.diagnostics.push(message);
-  }
-
-  /** Mark the test as skipped, with `message` as the reason. */
-  skip(message?: string): void {
-    this.#test.skipped = true;
-    this.#test.message = message ?? null;
-  }
-
-  /** Mark the test as to do, with `message` as the reason. */
-  todo(message?: string): void {
-    this.#test.isTodo = true;
-    this.#test.message = message ?? null;
-  }
-
-  /** Run only the subtests with `only`, when `value` is true. */
-  runOnly(value: boolean): void {
-    this.#test.runOnlySubtests = Boolean(value);
-  }
-
-  /** Expect `count` assertions and subtests. */
-  plan(count: number): void {
-    if (this.#test.planned !== null && this.#test.startTime !== null && this.#test.assertions > 0) {
-      throw new TestFailure("cannot set plan more than once", "testCodeFailure");
-    }
-    this.#test.planned = count;
-  }
-
-  /** The assertions of `node:assert`, each of which counts for `plan`. */
-  get assert(): Record<string, (...args: unknown[]) => unknown> {
-    const test = this.#test;
-    const counted: Record<string, (...args: unknown[]) => unknown> = {};
-    for (const name of ASSERTIONS) {
-      const check = (assert as unknown as Record<string, (...args: unknown[]) => unknown>)[name];
-      if (typeof check !== "function") continue;
-      counted[name] = (...args: unknown[]) => {
-        test.assertions++;
-        return Reflect.apply(check, assert, args);
-      };
-    }
-    return counted;
-  }
-
-  /** Run a subtest, and give the promise of its end. */
-  test(name?: unknown, options?: unknown, fn?: unknown): Promise<void> {
-    this.#test.assertions++;
-    return register(Test, this.#test, [name, options, fn], this.test);
-  }
-
-  /** Run `fn` once, before the subtests. */
-  before(fn: TestFn): void {
-    this.#test.addHook("before", fn, this.before);
-  }
-
-  /** Run `fn` once, after the test. */
-  after(fn: TestFn): void {
-    this.#test.addHook("after", fn, this.after);
-  }
-
-  /** Run `fn` before each subtest. */
-  beforeEach(fn: TestFn): void {
-    this.#test.addHook("beforeEach", fn, this.beforeEach);
-  }
-
-  /** Run `fn` after each subtest. */
-  afterEach(fn: TestFn): void {
-    this.#test.addHook("afterEach", fn, this.afterEach);
+    return this[testOf].abort.signal;
   }
 }
 
-/** The assertions of `t.assert`, each of which counts for `t.plan`. */
-const ASSERTIONS = [
-  "deepEqual",
-  "deepStrictEqual",
-  "doesNotMatch",
-  "doesNotReject",
-  "doesNotThrow",
-  "equal",
-  "fail",
-  "ifError",
-  "match",
-  "notDeepEqual",
-  "notDeepStrictEqual",
-  "notEqual",
-  "notStrictEqual",
-  "ok",
-  "partialDeepStrictEqual",
-  "rejects",
-  "strictEqual",
-  "throws",
-];
-
-/** The context of a suite: its name and its signal. */
-export class SuiteContext {
-  readonly #suite: Suite;
-
-  constructor(suite: Suite) {
-    this.#suite = suite;
+/** The context of a test: suite metadata plus diagnostic, skip, todo, plan, assert, subtest, and hook methods. */
+export class TestContext extends SuiteContext {
+  diagnostic(message: string): void {
+    this[testOf].diagnostics.push(message);
   }
 
-  /** The name of the suite. */
-  get name(): string {
-    return this.#suite.name;
+  skip(message?: string): void {
+    this[testOf].skipped = true;
+    this[testOf].message = message ?? null;
   }
 
-  /** The names of the parents and of the suite, joined with ` > `. */
-  get fullName(): string {
-    return this.#suite.fullName;
+  todo(message?: string): void {
+    this[testOf].isTodo = true;
+    this[testOf].message = message ?? null;
   }
 
-  /** The path of the file that runs. */
-  get filePath(): string | undefined {
-    return harness.entryFile;
+  runOnly(value: boolean): void {
+    this[testOf].runOnlySubtests = Boolean(value);
   }
 
-  /** A signal that aborts when the suite ends. */
-  get signal(): AbortSignal {
-    return this.#suite.abort.signal;
+  plan(count: number): void {
+    if (this[testOf].planned !== null && this[testOf].startTime !== null && this[testOf].assertions > 0) {
+      throw new TestFailure("cannot set plan more than once", "testCodeFailure");
+    }
+    this[testOf].planned = count;
+  }
+
+  get assert(): Record<string, (...args: unknown[]) => unknown> {
+    const test = this[testOf];
+    const source = assert as unknown as Record<string, unknown>;
+    return new Proxy({} as Record<string, (...args: unknown[]) => unknown>, {
+      get(_target, property) {
+        if (
+          typeof property !== "string" ||
+          property === "AssertionError" ||
+          property === "strict" ||
+          !Object.hasOwn(source, property)
+        ) {
+          return undefined;
+        }
+        const check = source[property];
+        if (typeof check !== "function") return undefined;
+        return (...args: unknown[]) => {
+          test.assertions++;
+          return Reflect.apply(check, assert, args);
+        };
+      },
+    });
+  }
+
+  test(name?: unknown, options?: unknown, fn?: unknown): Promise<void> {
+    this[testOf].assertions++;
+    return register(Test, this[testOf], [name, options, fn], this.test);
+  }
+
+  before(fn: TestFn): void {
+    this[testOf].addHook("before", fn, this.before);
+  }
+
+  after(fn: TestFn): void {
+    this[testOf].addHook("after", fn, this.after);
+  }
+
+  beforeEach(fn: TestFn): void {
+    this[testOf].addHook("beforeEach", fn, this.beforeEach);
+  }
+
+  afterEach(fn: TestFn): void {
+    this[testOf].addHook("afterEach", fn, this.afterEach);
   }
 }
 
@@ -903,16 +843,7 @@ function argumentsOf(args: readonly unknown[]): [string | undefined, TestOptions
   ];
 }
 
-/**
- * Register a test or a suite under `parent`, or under the current test, or under the root, and start it.
- *
- * @param type `Test` or `Suite`.
- * @param parent The parent, or `null` for the current test or the root.
- * @param args The name, the options, and the function, each optional.
- * @param start The function that the user called, whose caller is the place of the test.
- * @param overrides Options that the form of the call sets, such as `skip` for `test.skip`.
- * @returns The promise of the end of the test.
- */
+/** Register a test or suite under `parent`, the current test, or the root, and start it. */
 export function register(
   type: typeof Test,
   parent: Test | null,
