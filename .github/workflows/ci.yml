@@ -38,20 +38,24 @@ jobs:
 
   # The release build of each platform: on Linux it also runs random seeds of the JIT fuzzer (more at night). On a push,
   # its archive and its binary go to the nightly release (release-nightly.yml), or to the release of a tag (release.yml).
+  # Linux builds in a manylinux_2_28 image, so the binary needs glibc 2.28 or newer.
   package:
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: x86_64-unknown-linux-gnu
-            runner: ubuntu-22.04
+            runner: ubuntu-24.04
+            image: quay.io/pypa/manylinux_2_28_x86_64:2026.12.09-1@sha256:0f9ea13290d1f6b5c77cffbade29e127b0b1905a240afa4d79a18f5276c1a08d
           - target: aarch64-unknown-linux-gnu
-            runner: ubuntu-22.04-arm
+            runner: ubuntu-24.04-arm
+            image: quay.io/pypa/manylinux_2_28_aarch64:2026.12.09-1@sha256:dfe4867a17a887bb249f5a293a001e063c4a2a28b063b1a3a6d72f479cada460
           - target: x86_64-apple-darwin
             runner: macos-15-intel
           - target: aarch64-apple-darwin
             runner: macos-15
     runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
@@ -62,6 +66,12 @@ jobs:
         run: |
           echo 'let sum = 0; for (let i = 0; i < 1e6; i++) sum += i; console.log(sum)' > smoke.js
           test "$(target/release/kvik smoke.js)" = 499999500000
+      - if: runner.os == 'Linux'
+        name: Need glibc 2.28 at most
+        run: |
+          newest=$(objdump -T target/release/kvik | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -n 1)
+          test "$(printf '%s\nGLIBC_2.28\n' "$newest" | sort -V | tail -n 1)" = GLIBC_2.28 \
+            || { echo "kvik needs $newest, above GLIBC_2.28" >&2; exit 1; }
       - if: runner.os == 'Linux'
         run: mise run fuzz-jit random ${{ github.event_name == 'schedule' && 3000 || 300 }}
       - if: failure()

@@ -4,7 +4,7 @@
 modules and Node globals. The `kvik:*` namespace keeps only APIs that Node does not provide; the public module in that
 namespace is `kvik:tui`.
 
-The commands in this document describe the `kvik` binary.
+The commands in this document describe the `kvik` binary. The Linux binaries need glibc 2.28 or newer.
 
 ## Scope
 
