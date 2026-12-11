@@ -50,8 +50,6 @@ const WANTED_BYTES = "an instance of Buffer or Uint8Array";
 
 /**
  * `value` is an `ArrayBuffer` or a `SharedArrayBuffer`.
- *
- * @param value The value to test.
  */
 function isArrayBuffer(value: unknown): value is ArrayBuffer {
   return value instanceof ArrayBuffer || value instanceof SharedArrayBuffer;
@@ -59,10 +57,6 @@ function isArrayBuffer(value: unknown): value is ArrayBuffer {
 
 /**
  * Check an integer argument against its range, from 0 to `max`.
- *
- * @param value The argument.
- * @param name Its name in the message.
- * @param max The greatest value.
  */
 function validateOffset(value: unknown, name: string, max = kMaxLength): asserts value is number {
   validateInteger(value, name, 0, max);
@@ -71,10 +65,6 @@ function validateOffset(value: unknown, name: string, max = kMaxLength): asserts
 /**
  * The error for an access of a number outside a buffer: an offset that is no integer, a buffer that is too short, or an
  * offset out of range.
- *
- * @param value The offset or the byte length.
- * @param length The greatest valid value.
- * @param type The name of the argument, when it is not `offset`.
  */
 function boundsError(value: unknown, length: number, type?: string): never {
   if (Math.floor(value as number) !== value) {
@@ -87,10 +77,6 @@ function boundsError(value: unknown, length: number, type?: string): never {
 
 /**
  * Check that `size` bytes from `offset` are in `bytes`.
- *
- * @param bytes The bytes.
- * @param offset The offset of the argument.
- * @param size The count of bytes.
  */
 function checkBounds(bytes: Uint8Array, offset: unknown, size: number): asserts offset is number {
   if (typeof offset !== "number") validateNumber(offset, "offset");
@@ -101,9 +87,6 @@ function checkBounds(bytes: Uint8Array, offset: unknown, size: number): asserts 
 
 /**
  * Check the arguments of `readUIntLE` and the others, which take the count of bytes after the offset.
- *
- * @param offset The offset of the argument.
- * @param byteLength The count of bytes, from 1 to 6.
  */
 function checkVariable(offset: unknown, byteLength: unknown): asserts byteLength is number {
   if (offset === undefined) throw invalidArgType("offset", "of type number", offset);
@@ -114,12 +97,6 @@ function checkVariable(offset: unknown, byteLength: unknown): asserts byteLength
 
 /**
  * The integer of `size` bytes at `offset`. The sizes 1, 2, and 4 have no loop.
- *
- * @param bytes The bytes.
- * @param offset The offset of the argument.
- * @param size The count of bytes, up to 6.
- * @param little The first byte is the least significant.
- * @param signed The bytes are a two's complement integer.
  */
 function readInteger(bytes: Uint8Array, offset: unknown, size: number, little: boolean, signed: boolean): number {
   checkBounds(bytes, offset, size);
@@ -146,14 +123,6 @@ function readInteger(bytes: Uint8Array, offset: unknown, size: number, little: b
 
 /**
  * Write the integer `input` of `size` bytes at `offset`. The sizes 1, 2, and 4 have no loop.
- *
- * @param bytes The bytes.
- * @param input The value.
- * @param offset The offset of the argument.
- * @param size The count of bytes, up to 6.
- * @param little The first byte is the least significant.
- * @param signed The value is a two's complement integer.
- * @returns The offset after the bytes.
  */
 function writeInteger(
   bytes: Uint8Array,
@@ -204,11 +173,6 @@ function writeInteger(
 
 /**
  * The integer of 8 bytes at `offset`.
- *
- * @param bytes The bytes.
- * @param offset The offset of the argument.
- * @param little The first byte is the least significant.
- * @param signed The bytes are a two's complement integer.
  */
 function readBigInteger(bytes: Uint8Array, offset: unknown, little: boolean, signed: boolean): bigint {
   checkBounds(bytes, offset, 8);
@@ -218,13 +182,6 @@ function readBigInteger(bytes: Uint8Array, offset: unknown, little: boolean, sig
 
 /**
  * Write the integer `value` of 8 bytes at `offset`.
- *
- * @param bytes The bytes.
- * @param value The value.
- * @param offset The offset of the argument.
- * @param little The first byte is the least significant.
- * @param signed The value is a two's complement integer.
- * @returns The offset after the bytes.
  */
 function writeBigInteger(bytes: Uint8Array, value: unknown, offset: unknown, little: boolean, signed: boolean): number {
   const min = signed ? -(2n ** 63n) : 0n;
@@ -242,11 +199,6 @@ function writeBigInteger(bytes: Uint8Array, value: unknown, offset: unknown, lit
 
 /**
  * The float of `size` bytes at `offset`.
- *
- * @param bytes The bytes.
- * @param offset The offset of the argument.
- * @param size 4 or 8.
- * @param little The first byte is the least significant.
  */
 function readFloat(bytes: Uint8Array, offset: unknown, size: number, little: boolean): number {
   checkBounds(bytes, offset, size);
@@ -256,13 +208,6 @@ function readFloat(bytes: Uint8Array, offset: unknown, size: number, little: boo
 
 /**
  * Write the float `value` of `size` bytes at `offset`.
- *
- * @param bytes The bytes.
- * @param value The value.
- * @param offset The offset of the argument.
- * @param size 4 or 8.
- * @param little The first byte is the least significant.
- * @returns The offset after the bytes.
  */
 function writeFloat(bytes: Uint8Array, value: unknown, offset: unknown, size: number, little: boolean): number {
   const number = +(value as number);
@@ -275,9 +220,6 @@ function writeFloat(bytes: Uint8Array, value: unknown, offset: unknown, size: nu
 
 /**
  * The order of two byte arrays: -1, 0, or 1.
- *
- * @param first The first bytes.
- * @param second The second bytes.
  */
 function compareBytes(first: Uint8Array, second: Uint8Array): -1 | 0 | 1 {
   const shared = Math.min(first.length, second.length);
@@ -291,8 +233,6 @@ function compareBytes(first: Uint8Array, second: Uint8Array): -1 | 0 | 1 {
 
 /**
  * The bytes of any `ArrayBufferView` as a `Uint8Array` of the same memory.
- *
- * @param view The view.
  */
 function bytesOf(view: ArrayBufferView): Uint8Array {
   return new Uint8Array(view.buffer, view.byteOffset, view.byteLength);
@@ -300,11 +240,6 @@ function bytesOf(view: ArrayBufferView): Uint8Array {
 
 /**
  * `needle` from its second byte on is in `haystack` at `index`.
- *
- * @param haystack The bytes to search.
- * @param needle The bytes to find.
- * @param index Where the first byte of `needle` is in `haystack`.
- * @param size The count of bytes to compare.
  */
 function continuesAt(haystack: Uint8Array, needle: Uint8Array, index: number, size: number): boolean {
   for (let inner = 1; inner < size; inner++) {
@@ -317,12 +252,6 @@ function continuesAt(haystack: Uint8Array, needle: Uint8Array, index: number, si
  * The index of the first match of `needle` in `haystack` from `start`, or the last match at or before `start`. A match
  * of UTF-16 text sits at an even index. The native search of a byte array finds each place where the first byte of
  * `needle` is, and the bytes after it are compared here.
- *
- * @param haystack The bytes to search.
- * @param needle The bytes to find.
- * @param offset The `byteOffset` of the call, an integer.
- * @param forward Search to the end, not to the start.
- * @param aligned The match is in units of two bytes.
  */
 function indexOfBytes(
   haystack: Uint8Array,
@@ -372,13 +301,6 @@ function indexOfBytes(
 
 /**
  * The index of `value` in `bytes` for `indexOf`, `lastIndexOf`, and `includes`.
- *
- * @param bytes The bytes to search.
- * @param value A number, a string, or bytes.
- * @param byteOffset Where the search starts, or the encoding.
- * @param end Where the search ends.
- * @param encoding The encoding of a string.
- * @param forward Search to the end, not to the start.
  */
 function search(
   bytes: Uint8Array,
@@ -416,13 +338,6 @@ function search(
 /**
  * Write the bytes of `text` in `encoding` to `bytes` from `offset`, at most `length` bytes. A character of more bytes
  * is written whole or not at all.
- *
- * @param bytes The target.
- * @param text The string.
- * @param offset Where to write.
- * @param length The most bytes.
- * @param encoding The encoding.
- * @returns The count of bytes written.
  */
 function writeText(bytes: Uint8Array, text: unknown, offset: number, length: number, encoding: Encoding): number {
   if (typeof text !== "string") throw coded(TypeError, "ERR_INVALID_ARG_TYPE", "argument must be a string");
@@ -443,8 +358,6 @@ function writeText(bytes: Uint8Array, text: unknown, offset: number, length: num
 
 /**
  * The encoding of `name` for a method that takes a name, or a `TypeError` for an unknown one.
- *
- * @param name The name, `undefined` for UTF-8.
  */
 function encodingOrThrow(name: unknown): Encoding {
   if (name === undefined) return "utf8";
@@ -455,9 +368,6 @@ function encodingOrThrow(name: unknown): Encoding {
 
 /**
  * The index that `subarray` takes for `offset`: a negative one counts from the end, and the result is in `0..length`.
- *
- * @param offset The argument.
- * @param length The length of the buffer.
  */
 function adjustOffset(offset: unknown, length: number): number {
   const integer = Math.trunc(offset as number);
@@ -469,10 +379,6 @@ function adjustOffset(offset: unknown, length: number): number {
 
 /**
  * The index that an argument of `utf8Slice`, `utf8Write`, and the others gives: its integer part, 0 for `NaN`.
- *
- * @param value The argument.
- * @param fallback The index when there is no argument.
- * @param outside The name of the argument for the error of an encoding of bytes, or `undefined` for the other error.
  */
 function indexArgument(value: unknown, fallback: number, outside?: string): number {
   if (value === undefined) return fallback;
@@ -485,9 +391,6 @@ function indexArgument(value: unknown, fallback: number, outside?: string): numb
 
 /**
  * Swap the bytes of each unit of `size` bytes, in place.
- *
- * @param bytes The bytes.
- * @param size The size of a unit.
  */
 function swap(bytes: Uint8Array, size: number): void {
   if (bytes.length % size !== 0) throw invalidBufferSize(`${size * 8}-bits`);
@@ -942,9 +845,6 @@ for (const name of Object.getOwnPropertyNames(prototype)) {
 
 /**
  * A buffer of the bytes of `text` in the encoding `name`.
- *
- * @param text The string.
- * @param name The name of the encoding. A value that is no string means UTF-8.
  */
 function fromString(text: string, name: unknown): FastBuffer {
   const encoding = !name || name === "utf8" || typeof name !== "string" ? "utf8" : encodingOf(name);
@@ -955,10 +855,6 @@ function fromString(text: string, name: unknown): FastBuffer {
 
 /**
  * A buffer that views `arrayBuffer`.
- *
- * @param arrayBuffer The memory.
- * @param byteOffset The offset of the view. `NaN` and no value mean 0.
- * @param length The length of the view. No value means to the end.
  */
 function fromArrayBuffer(arrayBuffer: ArrayBuffer, byteOffset: unknown, length: unknown): FastBuffer {
   let offset = byteOffset === undefined ? 0 : +(byteOffset as number);
@@ -979,8 +875,6 @@ function fromArrayBuffer(arrayBuffer: ArrayBuffer, byteOffset: unknown, length: 
 
 /**
  * A buffer with a copy of the items of `source`, each one as a byte.
- *
- * @param source An array-like.
  */
 function fromArrayLike(source: ArrayLike<number>): FastBuffer {
   const bytes = new FastBuffer(Math.max(source.length, 0));
@@ -990,8 +884,6 @@ function fromArrayLike(source: ArrayLike<number>): FastBuffer {
 
 /**
  * A buffer of the bytes of an array-like object, or of the object that `toJSON` gives.
- *
- * @param value The object.
  */
 function fromObject(value: Record<string, unknown>): FastBuffer | undefined {
   if (value.length !== undefined || isArrayBuffer(value.buffer)) {
@@ -1003,10 +895,6 @@ function fromObject(value: Record<string, unknown>): FastBuffer | undefined {
 
 /**
  * A buffer of a string, an array, an `ArrayBuffer`, or an object that has one of them as its value.
- *
- * @param value The value.
- * @param encodingOrOffset The encoding of a string, or the offset in an `ArrayBuffer`.
- * @param length The length in an `ArrayBuffer`.
  */
 function from(value: unknown, encodingOrOffset?: unknown, length?: unknown): FastBuffer {
   if (typeof value === "string") return fromString(value, encodingOrOffset);
@@ -1039,8 +927,6 @@ function from(value: unknown, encodingOrOffset?: unknown, length?: unknown): Fas
 
 /**
  * A buffer of the numbers `items`.
- *
- * @param items The bytes.
  */
 function of(...items: number[]): FastBuffer {
   return fromArrayLike(items);
@@ -1048,10 +934,6 @@ function of(...items: number[]): FastBuffer {
 
 /**
  * A buffer of `size` bytes, zeroed or filled.
- *
- * @param size The count of bytes.
- * @param fill The value to repeat.
- * @param encoding The encoding of a string `fill`.
  */
 function alloc(size: unknown, fill?: unknown, encoding?: unknown): FastBuffer {
   validateNumber(size, "size", 0, kMaxLength);
@@ -1062,8 +944,6 @@ function alloc(size: unknown, fill?: unknown, encoding?: unknown): FastBuffer {
 
 /**
  * A buffer of `size` bytes. Its bytes are zero, as for `alloc`.
- *
- * @param size The count of bytes.
  */
 function allocUnsafe(size: unknown): FastBuffer {
   validateNumber(size, "size", 0, kMaxLength);
@@ -1072,9 +952,6 @@ function allocUnsafe(size: unknown): FastBuffer {
 
 /**
  * The bytes of `list` one after the other.
- *
- * @param list The byte arrays.
- * @param totalLength The length of the result. The default is the sum of the lengths.
  */
 function concat(list: unknown, totalLength?: unknown): FastBuffer {
   if (!Array.isArray(list)) throw invalidArgType("list", "an instance of Array", list);
@@ -1101,9 +978,6 @@ function concat(list: unknown, totalLength?: unknown): FastBuffer {
 
 /**
  * The count of bytes of a string in an encoding, or of a view or an `ArrayBuffer`.
- *
- * @param value The value.
- * @param encoding The encoding of a string. An unknown name means UTF-8.
  */
 function byteLength(value: unknown, encoding?: unknown): number {
   if (typeof value !== "string") {
@@ -1117,10 +991,6 @@ function byteLength(value: unknown, encoding?: unknown): number {
 
 /**
  * A buffer with a copy of the bytes of the items of `view`.
- *
- * @param view A typed array.
- * @param offset The index of the first item.
- * @param length The most items.
  */
 function copyBytesFrom(view: unknown, offset?: unknown, length?: unknown): FastBuffer {
   if (!ArrayBuffer.isView(view) || view instanceof DataView)
@@ -1146,10 +1016,6 @@ function copyBytesFrom(view: unknown, offset?: unknown, length?: unknown): FastB
 
 /**
  * The deprecated constructor: a buffer of a size, or the `from` of the arguments.
- *
- * @param argument The size, or the value for `from`.
- * @param encodingOrOffset The encoding or the offset for `from`.
- * @param length The length for `from`.
  */
 function BufferFunction(argument?: unknown, encodingOrOffset?: unknown, length?: unknown): FastBuffer {
   if (typeof argument === "number") {
@@ -1223,8 +1089,6 @@ export const Buffer = BufferFunction as unknown as BufferConstructor;
 
 /**
  * The bytes of `input`, an `ArrayBuffer` or a view.
- *
- * @param input The argument.
  */
 function inputBytes(input: unknown): Uint8Array {
   if (isArrayBuffer(input)) return new Uint8Array(input);
@@ -1234,8 +1098,6 @@ function inputBytes(input: unknown): Uint8Array {
 
 /**
  * `input` is all valid UTF-8.
- *
- * @param input An `ArrayBuffer` or a view.
  */
 export function isUtf8(input: ArrayBufferLike | ArrayBufferView): boolean {
   const bytes = inputBytes(input);
@@ -1249,8 +1111,6 @@ export function isUtf8(input: ArrayBufferLike | ArrayBufferView): boolean {
 
 /**
  * `input` has only bytes below 128.
- *
- * @param input An `ArrayBuffer` or a view.
  */
 export function isAscii(input: ArrayBufferLike | ArrayBufferView): boolean {
   return inputBytes(input).every((byte) => byte < 128);

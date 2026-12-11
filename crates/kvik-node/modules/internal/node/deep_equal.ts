@@ -2,7 +2,7 @@
  * Deep structural equality (`isDeepStrictEqual` and `isDeepEqual`) shared by `node:util` and `node:assert`.
  */
 
-import { promiseState } from "kvik:internal/web/native";
+import { types } from "node:util";
 
 /** Own enumerable string and symbol keys of `value`, optionally skipping integer array/typed-array indexes. */
 function ownEnumerableKeys(value: object, skipIndexes: boolean): (string | symbol)[] {
@@ -46,50 +46,12 @@ const typedArrayTag = Object.getOwnPropertyDescriptor(
   Symbol.toStringTag,
 )?.get;
 const dateGetTime = Date.prototype.getTime;
-const regExpDotAll = Object.getOwnPropertyDescriptor(RegExp.prototype, "dotAll")?.get;
-const mapSize = Object.getOwnPropertyDescriptor(Map.prototype, "size")?.get;
-const setSize = Object.getOwnPropertyDescriptor(Set.prototype, "size")?.get;
-const weakMapHas = WeakMap.prototype.has;
-const weakSetHas = WeakSet.prototype.has;
-const arrayBufferLen = Object.getOwnPropertyDescriptor(ArrayBuffer.prototype, "byteLength")?.get;
-const sharedBufferLen =
-  typeof SharedArrayBuffer === "function"
-    ? Object.getOwnPropertyDescriptor(SharedArrayBuffer.prototype, "byteLength")?.get
-    : undefined;
-const dataViewBuffer = Object.getOwnPropertyDescriptor(DataView.prototype, "buffer")?.get;
 const urlHref = Object.getOwnPropertyDescriptor(URL.prototype, "href")?.get;
 
-function hasBrand(value: object, getter: (() => unknown) | undefined): boolean {
-  if (getter === undefined) return false;
+function isUrl(value: object): boolean {
+  if (urlHref === undefined) return false;
   try {
-    getter.call(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isRegExp(value: object): value is RegExp {
-  if (regExpDotAll === undefined) return false;
-  try {
-    return typeof regExpDotAll.call(value) === "boolean";
-  } catch {
-    return false;
-  }
-}
-
-function isPromise(value: object): boolean {
-  try {
-    promiseState(value as Promise<unknown>);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isWeak(value: object, check: (this: unknown, key: object) => boolean): boolean {
-  try {
-    check.call(value, value);
+    urlHref.call(value);
     return true;
   } catch {
     return false;
@@ -190,12 +152,12 @@ function floatArrayEqual(a: Float32Array | Float64Array, b: Float32Array | Float
  */
 function compareBuiltins(a: object, b: object, strict: boolean, memo: Memo): boolean | undefined {
   if (
-    isPromise(a) ||
-    isPromise(b) ||
-    isWeak(a, weakMapHas) ||
-    isWeak(b, weakMapHas) ||
-    isWeak(a, weakSetHas) ||
-    isWeak(b, weakSetHas)
+    types.isPromise(a) ||
+    types.isPromise(b) ||
+    types.isWeakMap(a) ||
+    types.isWeakMap(b) ||
+    types.isWeakSet(a) ||
+    types.isWeakSet(b)
   ) {
     return false;
   }
@@ -215,16 +177,18 @@ function compareBuiltins(a: object, b: object, strict: boolean, memo: Memo): boo
 
   if (strict && isArguments(a) !== isArguments(b)) return false;
 
-  const aDate = hasBrand(a, dateGetTime);
-  if (aDate !== hasBrand(b, dateGetTime)) return false;
+  const aDate = types.isDate(a);
+  if (aDate !== types.isDate(b)) return false;
   if (aDate) return Object.is(dateGetTime.call(a), dateGetTime.call(b)) ? undefined : false;
 
-  const aRe = isRegExp(a);
-  if (aRe !== isRegExp(b)) return false;
+  const aRe = types.isRegExp(a);
+  if (aRe !== types.isRegExp(b)) return false;
   if (aRe) {
-    const ra = a as RegExp;
-    const rb = b as RegExp;
-    return ra.source === rb.source && ra.flags === rb.flags && ra.lastIndex === rb.lastIndex ? undefined : false;
+    return a.source === (b as RegExp).source &&
+      a.flags === (b as RegExp).flags &&
+      a.lastIndex === (b as RegExp).lastIndex
+      ? undefined
+      : false;
   }
 
   const aErr = Error.isError(a);
@@ -240,8 +204,8 @@ function compareBuiltins(a: object, b: object, strict: boolean, memo: Memo): boo
     return undefined;
   }
 
-  const aUrl = hasBrand(a, urlHref);
-  if (aUrl !== hasBrand(b, urlHref)) return false;
+  const aUrl = isUrl(a);
+  if (aUrl !== isUrl(b)) return false;
   if (aUrl) return urlHref?.call(a) === urlHref?.call(b) ? undefined : false;
 
   const aView = ArrayBuffer.isView(a);
@@ -249,8 +213,8 @@ function compareBuiltins(a: object, b: object, strict: boolean, memo: Memo): boo
   if (aView) {
     const va = a as ArrayBufferView;
     const vb = b as ArrayBufferView;
-    const aDv = hasBrand(a, dataViewBuffer);
-    if (aDv !== hasBrand(b, dataViewBuffer)) return false;
+    const aDv = types.isDataView(a);
+    if (aDv !== types.isDataView(b)) return false;
     const tagA = aDv ? undefined : typedArrayTag?.call(va);
     const tagB = aDv ? undefined : typedArrayTag?.call(vb);
     if (tagA !== tagB) return false;
@@ -267,12 +231,12 @@ function compareBuiltins(a: object, b: object, strict: boolean, memo: Memo): boo
     return !aDv ? true : undefined;
   }
 
-  const aAb = hasBrand(a, arrayBufferLen);
-  if (aAb !== hasBrand(b, arrayBufferLen)) return false;
+  const aAb = types.isArrayBuffer(a);
+  if (aAb !== types.isArrayBuffer(b)) return false;
   if (aAb) return bytesEqual(new Uint8Array(a as ArrayBuffer), new Uint8Array(b as ArrayBuffer)) ? undefined : false;
 
-  const aSab = hasBrand(a, sharedBufferLen);
-  if (aSab !== hasBrand(b, sharedBufferLen)) return false;
+  const aSab = types.isSharedArrayBuffer(a);
+  if (aSab !== types.isSharedArrayBuffer(b)) return false;
   if (aSab) {
     return bytesEqual(new Uint8Array(a as SharedArrayBuffer), new Uint8Array(b as SharedArrayBuffer))
       ? undefined
@@ -289,12 +253,12 @@ function compareBuiltins(a: object, b: object, strict: boolean, memo: Memo): boo
     return same ? undefined : false;
   }
 
-  const aSet = hasBrand(a, setSize);
-  if (aSet !== hasBrand(b, setSize)) return false;
+  const aSet = types.isSet(a);
+  if (aSet !== types.isSet(b)) return false;
   if (aSet) return setsEqual(a as Set<unknown>, b as Set<unknown>, strict, memo) ? undefined : false;
 
-  const aMap = hasBrand(a, mapSize);
-  if (aMap !== hasBrand(b, mapSize)) return false;
+  const aMap = types.isMap(a);
+  if (aMap !== types.isMap(b)) return false;
   if (aMap) return mapsEqual(a as Map<unknown, unknown>, b as Map<unknown, unknown>, strict, memo) ? undefined : false;
 
   return undefined;

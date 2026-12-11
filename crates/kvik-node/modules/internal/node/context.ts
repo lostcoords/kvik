@@ -24,12 +24,6 @@ export function enterFrame(frame: Frame): void {
 
 /**
  * Call `fn` with `args` in `frame`, and come back to the context before it, also when `fn` throws.
- *
- * @param frame The context of the call.
- * @param fn The function.
- * @param thisArg The `this` of the call.
- * @param args The arguments.
- * @returns What `fn` returns.
  */
 export function runInFrame<A extends unknown[], R>(
   frame: Frame,

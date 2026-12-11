@@ -26,8 +26,6 @@ const CHUNK = 4096;
 
 /**
  * The string whose UTF-16 units are the items of `units`.
- *
- * @param units The units, each one below 65536.
  */
 function charsOf(units: Uint8Array | Uint16Array): string {
   let text = "";
@@ -39,8 +37,6 @@ function charsOf(units: Uint8Array | Uint16Array): string {
 
 /**
  * The canonical encoding of `name`, or `undefined` when `name` is no encoding. The case does not matter.
- *
- * @param name The name of the encoding.
  */
 export function encodingOf(name: unknown): Encoding | undefined {
   return NAMES[`${name}`.toLowerCase()];
@@ -49,9 +45,6 @@ export function encodingOf(name: unknown): Encoding | undefined {
 /**
  * The bytes of `text` in `encoding`. A malformed text gives what Node gives: base64 skips a character that is no digit
  * and stops at `=`, and hex stops at the first pair that is no hex digits.
- *
- * @param text The string.
- * @param encoding The encoding.
  */
 export function encode(text: string, encoding: Encoding): Uint8Array {
   switch (encoding) {
@@ -82,9 +75,6 @@ export function encode(text: string, encoding: Encoding): Uint8Array {
 
 /**
  * The string of `bytes` in `encoding`. UTF-8 keeps a byte order mark and puts U+FFFD for each malformed sequence.
- *
- * @param bytes The bytes.
- * @param encoding The encoding.
  */
 export function decode(bytes: Uint8Array, encoding: Encoding): string {
   switch (encoding) {
@@ -113,8 +103,6 @@ export function decode(bytes: Uint8Array, encoding: Encoding): string {
 /**
  * `text` with each UTF-16 unit above 0xFF cut to its low byte. Node decodes a base64 or hex text from the low bytes of
  * its units: U+0141 is `A`, and U+D83D is `=`.
- *
- * @param text The base64 or hex text.
  */
 function lowBytes(text: string): string {
   return text.replace(/[\u0100-\uffff]/g, (unit) => String.fromCharCode(unit.charCodeAt(0) & 0xff));
@@ -124,8 +112,6 @@ function lowBytes(text: string): string {
  * The bytes of a base64 or base64url text. Both alphabets are valid, a character outside them is skipped, and the first
  * `=` ends the text. A last digit with no byte and the bits of an incomplete last byte are dropped. A text that the
  * engine takes as it is goes the fast way.
- *
- * @param text The base64 text.
  */
 function fromBase64(text: string): Uint8Array {
   try {
@@ -147,8 +133,6 @@ function fromBase64(text: string): Uint8Array {
  * The bytes of a hex text: each pair of hex digits is a byte. The bytes end before the first pair with a character
  * that is no hex digit, and a lone digit at the end is dropped. A text that the engine takes as it is goes the fast
  * way.
- *
- * @param text The hex text.
  */
 function fromHex(text: string): Uint8Array {
   try {
@@ -163,9 +147,6 @@ function fromHex(text: string): Uint8Array {
 /**
  * The number of bytes that `Buffer.byteLength` reports for `text` in `encoding`. For base64 it counts the digits,
  * without the `=` at the end.
- *
- * @param text The string.
- * @param encoding The encoding.
  */
 export function byteLength(text: string, encoding: Encoding): number {
   switch (encoding) {

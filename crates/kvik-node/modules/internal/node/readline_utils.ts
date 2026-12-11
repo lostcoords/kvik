@@ -139,8 +139,6 @@ interface Emitter {
 /**
  * Parse the characters of a terminal, one for each `next`, and emit a `keypress` with the character and its key for
  * each key, as `emitKeys` of Node. A broken escape sequence emits nothing.
- *
- * @param stream The emitter of the `keypress` events.
  */
 export function* emitKeys(stream: Emitter): Generator<void, never, string> {
   while (true) {

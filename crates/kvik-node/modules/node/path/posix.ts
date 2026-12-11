@@ -4,7 +4,7 @@
 
 import { cwd } from "kvik:internal/node/native";
 import * as windows from "kvik:internal/node/path_win32";
-import { validateObject, validateString } from "kvik:internal/node/validators";
+import { validateString } from "kvik:internal/node/validators";
 
 export interface ParsedPath {
   root: string;
@@ -41,30 +41,9 @@ export interface PlatformPath {
 }
 
 const SLASH = 0x2f;
+const isSlash = (code: number) => code === SLASH;
 
-/**
- * `path` with each `.` and `..` segment resolved and each run of slashes made one. A path above the root keeps its
- * `..` segments only with `allowAboveRoot`.
- *
- * @param path The path.
- * @param allowAboveRoot Keep the `..` segments that leave the start of a relative path.
- */
-function normalizeString(path: string, allowAboveRoot: boolean): string {
-  const stack: string[] = [];
-  for (const segment of path.split("/")) {
-    if (segment === "" || segment === ".") continue;
-    if (segment !== "..") stack.push(segment);
-    else if (stack.length > 0 && stack[stack.length - 1] !== "..") stack.pop();
-    else if (allowAboveRoot) stack.push("..");
-  }
-  return stack.join("/");
-}
-
-/**
- * The absolute path of the segments, from the right to the first absolute one, then the working folder.
- *
- * @param paths The segments.
- */
+/** Resolve path segments from right to left into an absolute POSIX path. */
 export function resolve(...paths: string[]): string {
   let resolved = "";
   for (let index = paths.length - 1; index >= 0 && resolved.charCodeAt(0) !== SLASH; index--) {
@@ -73,43 +52,28 @@ export function resolve(...paths: string[]): string {
     if (segment.length > 0) resolved = `${segment}/${resolved}`;
   }
   if (resolved.charCodeAt(0) !== SLASH) resolved = `${cwd()}/${resolved}`;
-  return `/${normalizeString(resolved, false)}`;
+  return `/${windows.normalizeString(resolved, false, "/", "/")}`;
 }
 
-/**
- * `path` without `.`, `..`, and repeated slashes. A trailing slash stays.
- *
- * @param path The path.
- */
+/** Normalize `.`, `..`, and repeated slashes in a POSIX path. */
 export function normalize(path: string): string {
   validateString(path, "path");
   if (path.length === 0) return ".";
-  const isAbsolute = path.charCodeAt(0) === SLASH;
-  const trailingSeparator = path.charCodeAt(path.length - 1) === SLASH;
-  let normalized = normalizeString(path, !isAbsolute);
-  if (normalized.length === 0) {
-    if (isAbsolute) return "/";
-    return trailingSeparator ? "./" : ".";
-  }
-  if (trailingSeparator) normalized += "/";
-  return isAbsolute ? `/${normalized}` : normalized;
+  const absolute = path.charCodeAt(0) === SLASH;
+  const trailing = path.charCodeAt(path.length - 1) === SLASH;
+  let normalized = windows.normalizeString(path, !absolute, "/", "/");
+  if (normalized.length === 0) return absolute ? "/" : trailing ? "./" : ".";
+  if (trailing) normalized += "/";
+  return absolute ? `/${normalized}` : normalized;
 }
 
-/**
- * `path` starts with a slash.
- *
- * @param path The path.
- */
+/** Whether `path` starts with `/`. */
 export function isAbsolute(path: string): boolean {
   validateString(path, "path");
   return path.length > 0 && path.charCodeAt(0) === SLASH;
 }
 
-/**
- * The normalized path of the segments joined with slashes.
- *
- * @param paths The segments.
- */
+/** Join and normalize POSIX path segments. */
 export function join(...paths: string[]): string {
   if (paths.length === 0) return ".";
   const segments: string[] = [];
@@ -117,16 +81,10 @@ export function join(...paths: string[]): string {
     validateString(segment, "path");
     if (segment.length > 0) segments.push(segment);
   }
-  if (segments.length === 0) return ".";
-  return normalize(segments.join("/"));
+  return segments.length === 0 ? "." : normalize(segments.join("/"));
 }
 
-/**
- * The relative path from `from` to `to`, both resolved first.
- *
- * @param from The start.
- * @param to The target.
- */
+/** Compute the relative POSIX path from `from` to `to`. */
 export function relative(from: string, to: string): string {
   validateString(from, "from");
   validateString(to, "to");
@@ -137,20 +95,12 @@ export function relative(from: string, to: string): string {
   return [...source.slice(common).map(() => ".."), ...target.slice(common)].join("/");
 }
 
-/**
- * `path`, as POSIX needs no namespace.
- *
- * @param path The path.
- */
+/** Return `path` unchanged on POSIX. */
 export function toNamespacedPath(path: string): string {
   return path;
 }
 
-/**
- * The folder of `path`: all but its last segment.
- *
- * @param path The path.
- */
+/** Return the directory name of a POSIX path. */
 export function dirname(path: string): string {
   validateString(path, "path");
   if (path.length === 0) return ".";
@@ -172,71 +122,12 @@ export function dirname(path: string): string {
   return path.slice(0, end);
 }
 
-/**
- * The last segment of `path`, without `suffix` at its end.
- *
- * @param path The path.
- * @param suffix The text to cut from the end.
- */
+/** Return the last segment of `path`, stripping `suffix` if matched. */
 export function basename(path: string, suffix?: string): string {
-  if (suffix !== undefined) validateString(suffix, "suffix");
-  validateString(path, "path");
-
-  let start = 0;
-  let end = -1;
-  let matchedSlash = true;
-
-  if (suffix !== undefined && suffix.length > 0 && suffix.length <= path.length) {
-    if (suffix === path) return "";
-    let extIndex = suffix.length - 1;
-    let firstNonSlashEnd = -1;
-    for (let index = path.length - 1; index >= 0; --index) {
-      const code = path.charCodeAt(index);
-      if (code === SLASH) {
-        if (!matchedSlash) {
-          start = index + 1;
-          break;
-        }
-      } else {
-        if (firstNonSlashEnd === -1) {
-          matchedSlash = false;
-          firstNonSlashEnd = index + 1;
-        }
-        if (extIndex >= 0) {
-          if (code === suffix.charCodeAt(extIndex)) {
-            if (--extIndex === -1) end = index;
-          } else {
-            extIndex = -1;
-            end = firstNonSlashEnd;
-          }
-        }
-      }
-    }
-    if (start === end) end = firstNonSlashEnd;
-    else if (end === -1) end = path.length;
-    return path.slice(start, end);
-  }
-  for (let index = path.length - 1; index >= 0; --index) {
-    if (path.charCodeAt(index) === SLASH) {
-      if (!matchedSlash) {
-        start = index + 1;
-        break;
-      }
-    } else if (end === -1) {
-      matchedSlash = false;
-      end = index + 1;
-    }
-  }
-  if (end === -1) return "";
-  return path.slice(start, end);
+  return windows.basenameCore(path, suffix, 0, isSlash);
 }
 
-/**
- * The extension of the last segment of `path`, with its dot. A name that starts with a dot and has no other dot has no
- * extension.
- *
- * @param path The path.
- */
+/** Return the extension of the last segment of `path`, including its dot. */
 export function extname(path: string): string {
   validateString(path, "path");
   const base = path.replace(/\/+$/, "").split("/").pop() as string;
@@ -244,80 +135,31 @@ export function extname(path: string): string {
   return dot <= 0 || base === ".." ? "" : base.slice(dot);
 }
 
-/**
- * The path of the parts of `pathObject`: `dir` or `root`, then `base` or `name` and `ext`.
- *
- * @param pathObject The parts.
- */
+/** Format a path object into a POSIX path string. */
 export function format(pathObject: FormatInputPathObject): string {
-  validateObject(pathObject, "pathObject");
-  const dir = pathObject.dir || pathObject.root;
-  const ext = pathObject.ext;
-  const extension = ext ? `${ext[0] === "." ? "" : "."}${ext}` : "";
-  const base = pathObject.base || `${pathObject.name || ""}${extension}`;
-  if (!dir) return base;
-  return dir === pathObject.root ? `${dir}${base}` : `${dir}/${base}`;
+  return windows.formatCore(pathObject, "/");
 }
 
-/**
- * The parts of `path`: its root, folder, base name, extension, and name.
- *
- * @param path The path.
- */
+/** Parse a POSIX path into `{ root, dir, base, ext, name }`. */
 export function parse(path: string): ParsedPath {
   validateString(path, "path");
   const parsed = { root: "", dir: "", base: "", ext: "", name: "" };
   if (path.length === 0) return parsed;
-  const isAbsolute = path.charCodeAt(0) === SLASH;
-  let start: number;
-  if (isAbsolute) {
-    parsed.root = "/";
-    start = 1;
-  } else {
-    start = 0;
-  }
-  let startDot = -1;
-  let startPart = 0;
-  let end = -1;
-  let matchedSlash = true;
-  let index = path.length - 1;
-  let preDotState = 0;
-  for (; index >= start; --index) {
-    const char = path[index];
-    if (char === "/") {
-      if (!matchedSlash) {
-        startPart = index + 1;
-        break;
-      }
-      continue;
-    }
-    if (end === -1) {
-      matchedSlash = false;
-      end = index + 1;
-    }
-    if (char === ".") {
-      if (startDot === -1) startDot = index;
-      else if (preDotState !== 1) preDotState = 1;
-    } else if (startDot !== -1) {
-      preDotState = -1;
-    }
-  }
+  const absolute = path.charCodeAt(0) === SLASH;
+  const start = absolute ? 1 : 0;
+  if (absolute) parsed.root = "/";
+  const { startPart, end, startDot } = windows.lastPart(path, start, isSlash, 0);
   if (end !== -1) {
-    const first = startPart === 0 && isAbsolute ? 1 : startPart;
-    if (
-      startDot === -1 ||
-      preDotState === 0 ||
-      (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1)
-    ) {
-      parsed.base = parsed.name = path.slice(first, end);
-    } else {
+    const first = startPart === 0 && absolute ? 1 : startPart;
+    if (startDot === -1) parsed.base = parsed.name = path.slice(first, end);
+    else {
       parsed.name = path.slice(first, startDot);
       parsed.base = path.slice(first, end);
       parsed.ext = path.slice(startDot, end);
     }
   }
   if (startPart > 0) parsed.dir = path.slice(0, startPart - 1);
-  else if (isAbsolute) parsed.dir = "/";
+  else if (absolute) parsed.dir = "/";
   return parsed;
 }
 
@@ -340,7 +182,6 @@ export const posix: PlatformPath = {
   delimiter,
 } as PlatformPath;
 
-/** The Windows paths, linked with these: `posix.win32 === win32` and `win32.posix === posix`. */
 export const win32 = {
   resolve: windows.resolve,
   normalize: windows.normalize,

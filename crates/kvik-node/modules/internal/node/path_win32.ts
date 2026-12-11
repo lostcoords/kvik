@@ -1,6 +1,5 @@
 /**
- * The Windows paths of `path.win32`, a port of `lib/path.js` of Node 26: drive letters, UNC roots, device names, and
- * both slashes as separators. `node:path/posix` links it with the POSIX paths, and `node:path/win32` gives it.
+ * Windows path operations (`path.win32`) plus shared path helpers used by `node:path/posix`.
  */
 
 import { cwd } from "kvik:internal/node/native";
@@ -25,22 +24,92 @@ const isDeviceRoot = (code: number) => (code >= 0x41 && code <= 0x5a) || (code >
 const isReserved = (path: string, colon: number) => RESERVED.has(path.slice(0, colon).toUpperCase());
 const hasDrive = (path: string) => isDeviceRoot(path.charCodeAt(0)) && path.charCodeAt(1) === COLON;
 
-/** `path` with each `.` and `..` segment resolved and each run of separators made one `\`. */
-function normalizeString(path: string, allowAboveRoot: boolean): string {
+/** Resolve `.` and `..` segments and collapse separators into `sep`. */
+export function normalizeString(path: string, allowAboveRoot: boolean, split: string | RegExp, sep: string): string {
   const stack: string[] = [];
-  for (const segment of path.split(/[\\/]/)) {
+  for (const segment of path.split(split)) {
     if (segment === "" || segment === ".") continue;
     if (segment !== "..") stack.push(segment);
     else if (stack.length > 0 && stack[stack.length - 1] !== "..") stack.pop();
     else if (allowAboveRoot) stack.push("..");
   }
-  return stack.join("\\");
+  return stack.join(sep);
 }
 
-/**
- * The parts of a UNC root `\\server\share` at the start of `path`, which starts with two separators: the server, the
- * index after the share, and the index where the share starts. `undefined` when the root is not whole.
- */
+/** Shared `basename` core for POSIX and Windows paths. */
+export function basenameCore(
+  path: string,
+  suffix: string | undefined,
+  start: number,
+  isSep: (code: number) => boolean,
+): string {
+  if (suffix !== undefined) validateString(suffix, "suffix");
+  validateString(path, "path");
+  let end = path.length;
+  while (end > start && isSep(path.charCodeAt(end - 1))) end--;
+  if (end === start) {
+    if (suffix !== undefined && suffix.length > 0 && suffix.length <= path.length) {
+      return suffix === path ? "" : path.slice(start);
+    }
+    return "";
+  }
+  let head = end;
+  while (head > start && !isSep(path.charCodeAt(head - 1))) head--;
+  const base = path.slice(head, end);
+  if (suffix !== undefined && suffix.length > 0) {
+    if (suffix === path) return "";
+    if (base.endsWith(suffix) && base.length > suffix.length) return base.slice(0, -suffix.length);
+  }
+  return base;
+}
+
+/** Shared last-segment scanner for `parse` and `extname`. */
+export function lastPart(
+  path: string,
+  rootEnd: number,
+  isSep: (code: number) => boolean,
+  initialStartPart = rootEnd,
+): { startPart: number; end: number; startDot: number } {
+  let startDot = -1;
+  let startPart = initialStartPart;
+  let end = -1;
+  let matchedSlash = true;
+  let preDotState = 0;
+  for (let i = path.length - 1; i >= rootEnd; --i) {
+    const code = path.charCodeAt(i);
+    if (isSep(code)) {
+      if (!matchedSlash) {
+        startPart = i + 1;
+        break;
+      }
+      continue;
+    }
+    if (end === -1) {
+      matchedSlash = false;
+      end = i + 1;
+    }
+    if (code === DOT) {
+      if (startDot === -1) startDot = i;
+      else if (preDotState !== 1) preDotState = 1;
+    } else if (startDot !== -1) {
+      preDotState = -1;
+    }
+  }
+  const noExtension =
+    startDot === -1 || preDotState === 0 || (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1);
+  return { startPart, end, startDot: noExtension ? -1 : startDot };
+}
+
+/** Shared `format` implementation for POSIX and Windows paths. */
+export function formatCore(pathObject: FormatInputPathObject, sep: string): string {
+  validateObject(pathObject, "pathObject");
+  const dir = pathObject.dir || pathObject.root;
+  const ext = pathObject.ext ? `${pathObject.ext[0] === "." ? "" : "."}${pathObject.ext}` : "";
+  const base = pathObject.base || `${pathObject.name || ""}${ext}`;
+  if (!dir) return base;
+  return dir === pathObject.root ? `${dir}${base}` : `${dir}${sep}${base}`;
+}
+
 function uncRoot(path: string): { server: string; end: number; share: number } | undefined {
   let j = 2;
   let last = j;
@@ -126,7 +195,7 @@ export function resolve(...paths: string[]): string {
       if (isAbsolute && resolvedDevice.length > 0) break;
     }
   }
-  resolvedTail = normalizeString(resolvedTail, !resolvedAbsolute);
+  resolvedTail = normalizeString(resolvedTail, !resolvedAbsolute, /[\\/]/, "\\");
   return resolvedAbsolute ? `${resolvedDevice}\\${resolvedTail}` : `${resolvedDevice}${resolvedTail}` || ".";
 }
 
@@ -178,7 +247,7 @@ export function normalize(path: string): string {
       }
     }
   }
-  let tail = rootEnd < len ? normalizeString(path.slice(rootEnd), !isAbsolute) : "";
+  let tail = rootEnd < len ? normalizeString(path.slice(rootEnd), !isAbsolute, /[\\/]/, "\\") : "";
   if (tail.length === 0 && !isAbsolute) tail = ".";
   if (tail.length > 0 && isSeparator(path.charCodeAt(len - 1))) tail += "\\";
   if (!isAbsolute && device === undefined && path.includes(":")) {
@@ -235,74 +304,28 @@ export function join(...paths: string[]): string {
   return reserved ? joined.replaceAll("/", "\\") : normalize(joined);
 }
 
-/** The relative path when either path has characters whose lower case has another length, compared segment by segment. */
-function relativeBySegments(fromOrig: string, toOrig: string): string {
-  const fromSplit = fromOrig.split("\\");
-  const toSplit = toOrig.split("\\");
-  if (fromSplit[fromSplit.length - 1] === "") fromSplit.pop();
-  if (toSplit[toSplit.length - 1] === "") toSplit.pop();
-  const length = Math.min(fromSplit.length, toSplit.length);
-  let i = 0;
-  while (i < length && (fromSplit[i] as string).toLowerCase() === (toSplit[i] as string).toLowerCase()) i++;
-  if (i === 0) return toOrig;
-  if (i === length) {
-    if (toSplit.length > length) return toSplit.slice(i).join("\\");
-    if (fromSplit.length > length) return `${"..\\".repeat(fromSplit.length - 1 - i)}..`;
-    return "";
-  }
-  return "..\\".repeat(fromSplit.length - i) + toSplit.slice(i).join("\\");
-}
-
 export function relative(from: string, to: string): string {
   validateString(from, "from");
   validateString(to, "to");
   if (from === to) return "";
   const fromOrig = resolve(from);
   const toOrig = resolve(to);
-  if (fromOrig === toOrig) return "";
-  from = fromOrig.toLowerCase();
-  to = toOrig.toLowerCase();
-  if (from === to) return "";
-  if (fromOrig.length !== from.length || toOrig.length !== to.length) return relativeBySegments(fromOrig, toOrig);
-  let fromStart = 0;
-  while (fromStart < from.length && from.charCodeAt(fromStart) === BACKSLASH) fromStart++;
-  let fromEnd = from.length;
-  while (fromEnd - 1 > fromStart && from.charCodeAt(fromEnd - 1) === BACKSLASH) fromEnd--;
-  const fromLen = fromEnd - fromStart;
-  let toStart = 0;
-  while (toStart < to.length && to.charCodeAt(toStart) === BACKSLASH) toStart++;
-  let toEnd = to.length;
-  while (toEnd - 1 > toStart && to.charCodeAt(toEnd - 1) === BACKSLASH) toEnd--;
-  const toLen = toEnd - toStart;
-  const length = Math.min(fromLen, toLen);
-  let lastCommonSep = -1;
+  if (fromOrig === toOrig || fromOrig.toLowerCase() === toOrig.toLowerCase()) return "";
+  const fromSplit = fromOrig.split("\\");
+  const toSplit = toOrig.split("\\");
+  if (fromSplit[fromSplit.length - 1] === "") fromSplit.pop();
+  if (toSplit[toSplit.length - 1] === "") toSplit.pop();
+  const minCommon = fromOrig.startsWith("\\\\") || toOrig.startsWith("\\\\") ? 3 : 1;
+  const length = Math.min(fromSplit.length, toSplit.length);
   let i = 0;
-  for (; i < length; i++) {
-    const fromCode = from.charCodeAt(fromStart + i);
-    if (fromCode !== to.charCodeAt(toStart + i)) break;
-    if (fromCode === BACKSLASH) lastCommonSep = i;
+  while (i < length && (fromSplit[i] as string).toLowerCase() === (toSplit[i] as string).toLowerCase()) i++;
+  if (i < minCommon) return toOrig;
+  if (i === length) {
+    if (toSplit.length > length) return toSplit.slice(i).join("\\");
+    if (fromSplit.length > length) return `${"..\\".repeat(fromSplit.length - 1 - i)}..`;
+    return "";
   }
-  if (i !== length) {
-    if (lastCommonSep === -1) return toOrig;
-  } else {
-    if (toLen > length) {
-      if (to.charCodeAt(toStart + i) === BACKSLASH) return toOrig.slice(toStart + i + 1);
-      if (i === 2) return toOrig.slice(toStart + i);
-    }
-    if (fromLen > length) {
-      if (from.charCodeAt(fromStart + i) === BACKSLASH) lastCommonSep = i;
-      else if (i === 2) lastCommonSep = 3;
-    }
-    if (lastCommonSep === -1) lastCommonSep = 0;
-  }
-  let out = "";
-  for (i = fromStart + lastCommonSep + 1; i <= fromEnd; ++i) {
-    if (i === fromEnd || from.charCodeAt(i) === BACKSLASH) out += out.length === 0 ? ".." : "\\..";
-  }
-  toStart += lastCommonSep;
-  if (out.length > 0) return `${out}${toOrig.slice(toStart, toEnd)}`;
-  if (toOrig.charCodeAt(toStart) === BACKSLASH) ++toStart;
-  return toOrig.slice(toStart, toEnd);
+  return "..\\".repeat(fromSplit.length - i) + toSplit.slice(i).join("\\");
 }
 
 export function toNamespacedPath(path: string): string {
@@ -320,7 +343,6 @@ export function toNamespacedPath(path: string): string {
   return resolved;
 }
 
-/** The end of the root of `path` and where its segments start: `C:\`, `\\server\share\`, or `\`. */
 function rootOf(path: string): { rootEnd: number; offset: number; whole: boolean } {
   const code = path.charCodeAt(0);
   if (isSeparator(code)) {
@@ -359,108 +381,27 @@ export function dirname(path: string): string {
       matchedSlash = false;
     }
   }
-  if (end === -1) {
-    if (rootEnd === -1) return ".";
-    end = rootEnd;
-  }
+  if (end === -1) return rootEnd === -1 ? "." : path.slice(0, rootEnd);
   return path.slice(0, end);
 }
 
 export function basename(path: string, suffix?: string): string {
-  if (suffix !== undefined) validateString(suffix, "suffix");
-  validateString(path, "path");
-  let start = path.length >= 2 && hasDrive(path) ? 2 : 0;
-  let end = -1;
-  let matchedSlash = true;
-  if (suffix !== undefined && suffix.length > 0 && suffix.length <= path.length) {
-    if (suffix === path) return "";
-    let extIdx = suffix.length - 1;
-    let firstNonSlashEnd = -1;
-    for (let i = path.length - 1; i >= start; --i) {
-      const code = path.charCodeAt(i);
-      if (isSeparator(code)) {
-        if (!matchedSlash) {
-          start = i + 1;
-          break;
-        }
-      } else {
-        if (firstNonSlashEnd === -1) {
-          matchedSlash = false;
-          firstNonSlashEnd = i + 1;
-        }
-        if (extIdx >= 0) {
-          if (code === suffix.charCodeAt(extIdx)) {
-            if (--extIdx === -1) end = i;
-          } else {
-            extIdx = -1;
-            end = firstNonSlashEnd;
-          }
-        }
-      }
-    }
-    if (start === end) end = firstNonSlashEnd;
-    else if (end === -1) end = path.length;
-    return path.slice(start, end);
-  }
-  for (let i = path.length - 1; i >= start; --i) {
-    if (isSeparator(path.charCodeAt(i))) {
-      if (!matchedSlash) {
-        start = i + 1;
-        break;
-      }
-    } else if (end === -1) {
-      matchedSlash = false;
-      end = i + 1;
-    }
-  }
-  return end === -1 ? "" : path.slice(start, end);
-}
-
-/** The last segment of `path` from `rootEnd` on: its start, its end, and the index of the dot of its extension. */
-function lastPart(path: string, rootEnd: number): { startPart: number; end: number; startDot: number } {
-  let startDot = -1;
-  let startPart = rootEnd;
-  let end = -1;
-  let matchedSlash = true;
-  let preDotState = 0;
-  for (let i = path.length - 1; i >= rootEnd; --i) {
-    const code = path.charCodeAt(i);
-    if (isSeparator(code)) {
-      if (!matchedSlash) {
-        startPart = i + 1;
-        break;
-      }
-      continue;
-    }
-    if (end === -1) {
-      matchedSlash = false;
-      end = i + 1;
-    }
-    if (code === DOT) {
-      if (startDot === -1) startDot = i;
-      else if (preDotState !== 1) preDotState = 1;
-    } else if (startDot !== -1) {
-      preDotState = -1;
-    }
-  }
-  const noExtension =
-    startDot === -1 || preDotState === 0 || (preDotState === 1 && startDot === end - 1 && startDot === startPart + 1);
-  return { startPart, end, startDot: noExtension ? -1 : startDot };
+  return basenameCore(
+    path,
+    suffix,
+    typeof path === "string" && path.length >= 2 && hasDrive(path) ? 2 : 0,
+    isSeparator,
+  );
 }
 
 export function extname(path: string): string {
   validateString(path, "path");
-  const { end, startDot } = lastPart(path, path.length >= 2 && hasDrive(path) ? 2 : 0);
+  const { end, startDot } = lastPart(path, path.length >= 2 && hasDrive(path) ? 2 : 0, isSeparator);
   return startDot === -1 || end === -1 ? "" : path.slice(startDot, end);
 }
 
 export function format(pathObject: FormatInputPathObject): string {
-  validateObject(pathObject, "pathObject");
-  const dir = pathObject.dir || pathObject.root;
-  const ext = pathObject.ext ? `${pathObject.ext[0] === "." ? "" : "."}${pathObject.ext}` : "";
-  const base = pathObject.base || `${pathObject.name || ""}${ext}`;
-  if (!dir) return base;
-  return dir === pathObject.root ? `${dir}${base}` : `${dir}\\${base}`;
+  return formatCore(pathObject, "\\");
 }
 
 export function parse(path: string): ParsedPath {
@@ -484,11 +425,10 @@ export function parse(path: string): ParsedPath {
     rootEnd = isSeparator(path.charCodeAt(2)) ? 3 : 2;
   }
   if (rootEnd > 0) parsed.root = path.slice(0, rootEnd);
-  const { startPart, end, startDot } = lastPart(path, rootEnd);
+  const { startPart, end, startDot } = lastPart(path, rootEnd, isSeparator);
   if (end !== -1) {
-    if (startDot === -1) {
-      parsed.base = parsed.name = path.slice(startPart, end);
-    } else {
+    if (startDot === -1) parsed.base = parsed.name = path.slice(startPart, end);
+    else {
       parsed.name = path.slice(startPart, startDot);
       parsed.base = path.slice(startPart, end);
       parsed.ext = path.slice(startDot, end);

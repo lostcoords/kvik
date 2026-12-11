@@ -3,9 +3,6 @@ import { invalidArgType, outOfRange } from "kvik:internal/node/errors";
 
 /**
  * Check that `value` is a string.
- *
- * @param value The argument.
- * @param name Its name in the message.
  */
 export function validateString(value: unknown, name: string): asserts value is string {
   if (typeof value !== "string") throw invalidArgType(name, "of type string", value);
@@ -13,9 +10,6 @@ export function validateString(value: unknown, name: string): asserts value is s
 
 /**
  * Check that `value` is a function.
- *
- * @param value The argument.
- * @param name Its name in the message.
  */
 export function validateFunction(value: unknown, name: string): asserts value is (...args: unknown[]) => unknown {
   if (typeof value !== "function") throw invalidArgType(name, "of type function", value);
@@ -23,11 +17,6 @@ export function validateFunction(value: unknown, name: string): asserts value is
 
 /**
  * Check that `value` is a number in the range, when the range is given.
- *
- * @param value The argument.
- * @param name Its name in the message.
- * @param min The least value.
- * @param max The greatest value.
  */
 export function validateNumber(value: unknown, name: string, min?: number, max?: number): asserts value is number {
   if (typeof value !== "number") throw invalidArgType(name, "of type number", value);
@@ -44,11 +33,6 @@ export function validateNumber(value: unknown, name: string, min?: number, max?:
 
 /**
  * Check that `value` is an integer in the range.
- *
- * @param value The argument.
- * @param name Its name in the message.
- * @param min The least value.
- * @param max The greatest value.
  */
 export function validateInteger(
   value: unknown,
@@ -63,9 +47,6 @@ export function validateInteger(
 
 /**
  * Check that `value` is an object that is not an array.
- *
- * @param value The argument.
- * @param name Its name in the message.
  */
 export function validateObject(value: unknown, name: string): asserts value is object {
   if (value === null || Array.isArray(value) || typeof value !== "object") {

@@ -9,10 +9,6 @@ const INTERNAL_FRAME = /^\s+at .*kvik:internal\//;
  * An error of `Class` with the `code` of Node, for the errors that one module raises. The stack drops the leading
  * frames of the built-in helpers that built the error, so its first frame is the public function, as with
  * `hideStackFrames` of Node.
- *
- * @param Class The class of the error.
- * @param code The code, such as `ERR_OUT_OF_RANGE`.
- * @param message The message.
  */
 export function coded<T extends Error>(
   Class: new (message: string) => T,
@@ -39,8 +35,6 @@ function withoutInternalFrames<T extends Error>(error: T): T {
 
 /**
  * The text of `value` as Node names it in a message: the type and the value of a primitive, or the class of an object.
- *
- * @param value The received value.
  */
 export function describe(value: unknown): string {
   if (value === null || value === undefined) return String(value);
@@ -68,10 +62,6 @@ export function describe(value: unknown): string {
 
 /**
  * `ERR_INVALID_ARG_TYPE`: the argument has not the type that the function wants.
- *
- * @param name The name of the argument, such as `path`.
- * @param expected The wanted types in words, such as `of type string` or `an instance of Buffer`.
- * @param value The received value.
  */
 export function invalidArgType(name: string, expected: string, value: unknown): TypeError {
   const subject = name.endsWith(" argument") ? name : `"${name}" ${name.includes(".") ? "property" : "argument"}`;
@@ -80,10 +70,6 @@ export function invalidArgType(name: string, expected: string, value: unknown): 
 
 /**
  * `ERR_INVALID_ARG_VALUE`: the argument has the right type and an invalid value.
- *
- * @param name The name of the argument.
- * @param value The received value.
- * @param reason What is wrong, such as `is invalid`.
  */
 export function invalidArgValue(name: string, value: unknown, reason = "is invalid"): TypeError {
   const shown = inspect(value);
@@ -94,10 +80,6 @@ export function invalidArgValue(name: string, value: unknown, reason = "is inval
 
 /**
  * `ERR_OUT_OF_RANGE`: a number or a bigint is out of its range.
- *
- * @param name The name of the argument.
- * @param range The range in words, such as `>= 0 and <= 3`.
- * @param value The received value.
  */
 export function outOfRange(name: string, range: string, value: unknown): RangeError {
   let received: string;
@@ -117,8 +99,6 @@ export function outOfRange(name: string, range: string, value: unknown): RangeEr
 
 /**
  * The digits of `digits` in groups of three with `_`, as Node writes a large number.
- *
- * @param digits The decimal text of an integer.
  */
 function separate(digits: string): string {
   const start = digits.startsWith("-") ? 1 : 0;
@@ -130,8 +110,6 @@ function separate(digits: string): string {
 
 /**
  * `ERR_BUFFER_OUT_OF_BOUNDS`: an access leaves the memory of a buffer.
- *
- * @param name The name of the argument that is outside, when there is one.
  */
 export function bufferOutOfBounds(name?: string): RangeError {
   return coded(
@@ -143,8 +121,6 @@ export function bufferOutOfBounds(name?: string): RangeError {
 
 /**
  * `ERR_UNKNOWN_ENCODING`: the name is not an encoding of a buffer.
- *
- * @param encoding The name.
  */
 export function unknownEncoding(encoding: unknown): TypeError {
   return coded(TypeError, "ERR_UNKNOWN_ENCODING", `Unknown encoding: ${String(encoding)}`);
@@ -152,8 +128,6 @@ export function unknownEncoding(encoding: unknown): TypeError {
 
 /**
  * `ERR_INVALID_BUFFER_SIZE`: the size of a buffer is not a multiple of `unit`.
- *
- * @param unit The unit, such as `16-bits`.
  */
 export function invalidBufferSize(unit: string): RangeError {
   return coded(RangeError, "ERR_INVALID_BUFFER_SIZE", `Buffer size must be a multiple of ${unit}`);
@@ -171,9 +145,6 @@ class AbortError extends Error {
 
 /**
  * The `AbortError` of an operation that `signal` aborted.
- *
- * @param signal The signal, whose reason becomes the `cause`.
- * @param message The message, when it is not that of Node for an aborted operation.
  */
 export function abortError(signal?: AbortSignal, message?: string): Error {
   return withoutInternalFrames(new AbortError(signal, message));

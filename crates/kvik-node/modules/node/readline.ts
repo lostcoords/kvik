@@ -39,8 +39,6 @@ class CallbackInterface extends BaseInterface {
     } else {
       super(input, output, callbackCompleter(completer) as Completer, terminal);
     }
-    const process = (globalThis as unknown as { process: { env: Record<string, string | undefined> } }).process;
-    if (this.terminal && process.env.TERM === "dumb") this._ttyWrite = ttyWriteDumb;
   }
 
   /** Write `query`, and give the next line to `callback`, unless `options.signal` aborts first. */
@@ -100,40 +98,6 @@ Object.defineProperty(CallbackInterface.prototype.question, Symbol.for("nodejs.u
     });
   },
 });
-
-/** The editor of a `dumb` terminal: no cursor moves, only the line and its end. */
-function ttyWriteDumb(this: CallbackInterface, s: string | undefined, key?: Partial<Key>): void {
-  const pressed = key || {};
-  if (pressed.name === "escape") return;
-  if (this._sawReturnAt && pressed.name !== "enter") this._sawReturnAt = 0;
-  if (pressed.ctrl) {
-    if (pressed.name === "c") {
-      if (this.listenerCount("SIGINT") > 0) this.emit("SIGINT");
-      else this.close();
-      return;
-    }
-    if (pressed.name === "d") {
-      this.close();
-      return;
-    }
-  }
-  switch (pressed.name) {
-    case "return":
-      this._sawReturnAt = Date.now();
-      this._line();
-      break;
-    case "enter":
-      if (this._sawReturnAt === 0 || Date.now() - this._sawReturnAt > this.crlfDelay) this._line();
-      this._sawReturnAt = 0;
-      break;
-    default:
-      if (typeof s === "string" && s) {
-        this.line += s;
-        this.cursor += s.length;
-        this._writeToOutput(s);
-      }
-  }
-}
 
 export type Interface = CallbackInterface;
 

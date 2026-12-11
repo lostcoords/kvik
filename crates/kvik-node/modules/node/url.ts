@@ -13,8 +13,6 @@ const PATH_ESCAPES = /[^A-Za-z0-9\-._!$&'()*+,/:;=@\u0080-\uffff]/g;
 
 /**
  * `value` is a URL: it has a `href` and a `protocol`, and it is no legacy `Url` object.
- *
- * @param value The value to test.
  */
 function isUrl(value: unknown): value is URL {
   const candidate = value as { href?: unknown; protocol?: unknown; auth?: unknown; path?: unknown } | null | undefined;
@@ -23,8 +21,6 @@ function isUrl(value: unknown): value is URL {
 
 /**
  * The path of a `file:` URL.
- *
- * @param path A URL or its text.
  */
 export function fileURLToPath(path: string | URL): string {
   let url: unknown = path;
@@ -59,8 +55,6 @@ export function fileURLToPath(path: string | URL): string {
 
 /**
  * The `file:` URL of a path. A relative path starts in the working folder, and a trailing slash stays.
- *
- * @param path The path.
  */
 export function pathToFileURL(path: string): URL {
   validateString(path, "path");

@@ -1,6 +1,5 @@
 /**
  * The code of `node:async_hooks`: `AsyncLocalStorage` and `AsyncResource`, on the async context that the engine keeps.
- *
  */
 
 import { currentFrame, enterFrame, type Frame, runInFrame } from "kvik:internal/node/context";
@@ -8,11 +7,6 @@ import { invalidArgType } from "kvik:internal/node/errors";
 
 /**
  * `fn`, which runs in `frame` with `thisArg`, or with its own `this` without one. It keeps the `length` of `fn`.
- *
- * @param frame The context of each call.
- * @param fn The function.
- * @param thisArg The `this` of each call.
- * @returns The bound function.
  */
 function boundIn<F extends (...args: never[]) => unknown>(frame: Frame, fn: F, thisArg?: unknown): F {
   if (typeof fn !== "function") throw invalidArgType("fn", "of type function", fn);
