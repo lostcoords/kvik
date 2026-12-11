@@ -12,6 +12,7 @@ import { validateFunction, validateInteger } from "kvik:internal/node/validators
 import { AbortSignal as Signal } from "kvik:internal/web/events";
 import { Buffer } from "node:buffer";
 import { EventEmitter } from "node:events";
+import { StringDecoder } from "node:string_decoder";
 
 type Callback = (error?: Error | null) => void;
 // biome-ignore lint/suspicious/noExplicitAny: object-mode stream chunks have no fixed type.
@@ -22,49 +23,6 @@ interface Pending {
   chunk: Chunk;
   encoding: string;
   callback: Callback;
-}
-
-/** The text of the chunks of a `Readable` with an encoding: a decoder that keeps the bytes of a split character. */
-class Decoder {
-  readonly encoding: string;
-  readonly #text: TextDecoder | undefined;
-  /** The bytes of one group: 3 for base64, 2 for UTF-16, and 1 for the encodings of one byte. UTF-16 also keeps a
-   * high surrogate for the next chunk. */
-  readonly #group: number;
-  /** The bytes that wait for a full group. */
-  #rest: Uint8Array | undefined;
-
-  constructor(name: unknown) {
-    const encoding = encodingOf(name ?? "utf8");
-    if (encoding === undefined) throw unknownEncoding(name);
-    this.encoding = encoding;
-    if (encoding === "utf8") this.#text = new TextDecoder("utf-8", { ignoreBOM: true });
-    this.#group = encoding === "base64" || encoding === "base64url" ? 3 : encoding === "utf16le" ? 2 : 1;
-  }
-
-  /** The text of `bytes`, without the bytes of a character that the next chunk ends. */
-  write(bytes: Uint8Array): string {
-    if (!ArrayBuffer.isView(bytes)) {
-      throw invalidArgType("buf", "an instance of Buffer, TypedArray, or DataView", bytes);
-    }
-    if (this.#text !== undefined) return this.#text.decode(bytes, { stream: true });
-    if (this.#group === 1) return toBuffer(bytes).toString(this.encoding as never);
-    const all = this.#rest === undefined ? bytes : Buffer.concat([this.#rest, bytes]);
-    let whole = all.length - (all.length % this.#group);
-    if (this.#group === 2 && whole > 0 && (all[whole - 1] as number) >= 0xd8 && (all[whole - 1] as number) <= 0xdb) {
-      whole -= 2;
-    }
-    this.#rest = whole < all.length ? all.subarray(whole) : undefined;
-    return toBuffer(all.subarray(0, whole)).toString(this.encoding as never);
-  }
-
-  /** The text of the kept bytes. */
-  end(): string {
-    if (this.#text !== undefined) return this.#text.decode();
-    const rest = this.#rest;
-    this.#rest = undefined;
-    return rest === undefined ? "" : toBuffer(rest).toString(this.encoding as never);
-  }
 }
 
 /** The state of the readable side of a stream, with the fields of Node. */
@@ -101,7 +59,7 @@ class ReadableState {
   readingMore = false;
   dataEmitted = false;
   eofReadablePending = false;
-  decoder: Decoder | null = null;
+  decoder: StringDecoder | null = null;
   encoding: string | null = null;
   /** `false` when a duplex has no readable side. */
   readable = true;
@@ -113,7 +71,7 @@ class ReadableState {
     this.autoDestroy = options?.autoDestroy !== false;
     this.defaultEncoding = options?.defaultEncoding ?? "utf8";
     if (options?.encoding) {
-      this.decoder = new Decoder(options.encoding);
+      this.decoder = new StringDecoder(options.encoding);
       this.encoding = this.decoder.encoding;
     }
   }
@@ -908,7 +866,7 @@ function flow(stream: Reading): void {
 
 readableProto.setEncoding = function setEncoding(this: Reading, encoding: string) {
   const state = this._readableState;
-  const decoder = new Decoder(encoding);
+  const decoder = new StringDecoder(encoding as string);
   state.decoder = decoder;
   state.encoding = decoder.encoding;
   let text = "";
@@ -1053,171 +1011,47 @@ readableProto.iterator = function iterator(this: Reading, options?: { destroyOnR
   return iterate(this, options);
 };
 
-/** The prototype of the async iterators of the language, which gives `Symbol.asyncIterator`. */
-const AsyncIteratorPrototype = Object.getPrototypeOf(Object.getPrototypeOf(async function* () {}).prototype);
-
-/** A call of `next`, `return`, or `throw` that waits for the call before it. */
-interface Request {
-  type: "next" | "return" | "throw";
-  value: unknown;
-  resolve: (result: IteratorResult<Chunk>) => void;
-  reject: (error: unknown) => void;
-}
-
-/**
- * The async iterator of `stream`, as Node gives it: `next` reads on each `readable` and settles at once when a chunk is
- * buffered. A `return` destroys the stream, unless `destroyOnReturn` is false. Calls that come while one waits run in
- * order after it.
- */
+/** Async iterator for `stream`, destroying on return unless `destroyOnReturn` is false. */
 function iterate(stream: Reading, options?: { destroyOnReturn?: boolean }): AsyncIterator<Chunk> & { stream: Reading } {
-  let wake = nop;
-  /** `undefined` while active, `null` after a clean end, or the error. */
-  let error: Error | null | undefined;
-  let started = false;
-  let completed = false;
-  let inFlight = false;
-  let draining = false;
-  const queue: Request[] = [];
-  let cleanup = nop;
-
-  const onReadable = () => {
-    const resolve = wake;
-    wake = nop;
-    resolve();
-  };
-  const wait = () =>
-    new Promise<void>((resolve) => {
-      wake = resolve;
-    });
-
-  const start = () => {
-    started = true;
+  const generator = (async function* () {
+    let wake = nop;
+    let error: Error | null | undefined;
+    const onReadable = () => {
+      const resolve = wake;
+      wake = nop;
+      resolve();
+    };
     stream.on("readable", onReadable);
-    cleanup = finished(stream as never, { writable: false }, (failure?: Error | null) => {
+    const cleanup = finished(stream as never, { writable: false }, (failure?: Error | null) => {
       error = failure ? (error ?? failure) : null;
       onReadable();
     });
-  };
-
-  const finalize = () => {
-    completed = true;
-    if ((error || options?.destroyOnReturn !== false) && (error === undefined || stream._readableState.autoDestroy)) {
-      destroyer(stream as unknown as Loose, null);
-    } else {
-      stream.off("readable", onReadable);
-      cleanup();
-    }
-  };
-
-  const fail = (failure: unknown, reject: (error: unknown) => void) => {
-    error = error ?? (failure as Error);
-    finalize();
-    reject(error);
-  };
-
-  /** Settle a request after the one in flight. A request that settles at once calls back here: one loop runs. */
-  const drain = () => {
-    if (draining) return;
-    draining = true;
-    while (!inFlight && queue.length > 0) {
-      const request = queue.shift() as Request;
-      if (request.type === "next") {
-        if (completed) request.resolve({ value: undefined, done: true });
-        else {
-          if (!started) start();
-          inFlight = true;
-          pump(request.resolve, request.reject);
+    try {
+      for (;;) {
+        const chunk = stream.destroyed ? null : stream.read();
+        if (chunk !== null) {
+          yield chunk;
+          continue;
         }
-      } else if (request.type === "return") finish(request.value, request.resolve);
-      else abort(request.value, request.reject);
-    }
-    draining = false;
-  };
-
-  /** Settle a `next` that is in flight with the next chunk. */
-  const pump = (resolve: Request["resolve"], reject: Request["reject"]): void => {
-    deliver(stream.destroyed ? null : stream.read(), resolve, reject);
-  };
-
-  /** Settle a `next` that is in flight: with `chunk`, the end, the error, or after the next `readable`. */
-  const deliver = (chunk: Chunk, resolve: Request["resolve"], reject: Request["reject"]): void => {
-    if (chunk === null && error === undefined) {
-      void wait().then(() => pump(resolve, reject));
-      return;
-    }
-    const then = (chunk as PromiseLike<unknown> | null | undefined)?.then;
-    if (chunk !== null && typeof then === "function") {
-      then.call(
-        chunk,
-        (value: unknown) => {
-          inFlight = false;
-          resolve({ value, done: false });
-          drain();
-        },
-        (failure: unknown) => {
-          inFlight = false;
-          fail(failure, reject);
-          drain();
-        },
-      );
-      return;
-    }
-    inFlight = false;
-    if (chunk !== null) resolve({ value: chunk, done: false });
-    else if (error) fail(error, reject);
-    else {
-      finalize();
-      resolve({ value: undefined, done: true });
-    }
-    drain();
-  };
-
-  const finish = (value: unknown, resolve: Request["resolve"]) => {
-    if (!completed) {
-      if (started) finalize();
-      else completed = true;
-    }
-    resolve({ value, done: true });
-  };
-
-  const abort = (failure: unknown, reject: Request["reject"]) => {
-    if (completed || !started) {
-      completed = true;
-      reject(failure);
-    } else {
-      fail(failure, reject);
-    }
-  };
-
-  /** A promise of `run`, or of a request that waits for the one in flight. */
-  const later = (type: Request["type"], value: unknown, run: (request: Request) => void) =>
-    new Promise<IteratorResult<Chunk>>((resolve, reject) => {
-      const request = { type, value, resolve, reject };
-      if (inFlight) queue.push(request);
-      else run(request);
-    });
-
-  return Object.assign(Object.create(AsyncIteratorPrototype), {
-    stream,
-    next(): Promise<IteratorResult<Chunk>> {
-      if (inFlight || completed) {
-        return later("next", undefined, (request) => request.resolve({ value: undefined, done: true }));
+        if (error) throw error;
+        if (error === null) return;
+        await new Promise<void>((resolve) => {
+          wake = resolve;
+        });
       }
-      if (!started) start();
-      const chunk = stream.destroyed ? null : stream.read();
-      if (chunk !== null && typeof (chunk as PromiseLike<unknown> | undefined)?.then !== "function") {
-        return Promise.resolve({ value: chunk, done: false });
+    } catch (failure) {
+      error = error ?? (failure as Error);
+      throw error;
+    } finally {
+      if ((error || options?.destroyOnReturn !== false) && (error === undefined || stream._readableState.autoDestroy)) {
+        destroyer(stream as unknown as Loose, null);
+      } else {
+        stream.off("readable", onReadable);
+        cleanup();
       }
-      inFlight = true;
-      return new Promise((resolve, reject) => deliver(chunk, resolve, reject));
-    },
-    return(value?: unknown): Promise<IteratorResult<Chunk>> {
-      return later("return", value, (request) => finish(value, request.resolve));
-    },
-    throw(failure?: unknown): Promise<IteratorResult<Chunk>> {
-      return later("throw", failure, (request) => abort(failure, request.reject));
-    },
-  });
+    }
+  })();
+  return Object.assign(generator, { stream });
 }
 
 Object.defineProperties(Readable.prototype, {
