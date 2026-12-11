@@ -74,6 +74,13 @@ run = [
   "KVIK=${KVIK:-$PWD/target/release/kvik} mise exec node@26.10.0 -- node benchmarks/engine/run.mjs",
 ]
 
+[tasks.bench-tui]
+description = "Run the animated examples of the npm package tui on kvik and Node: frames and CPU seconds of each; KVIK_BEFORE adds a kvik to compare with"
+run = [
+  "cargo build --release -p kvik-cli",
+  "KVIK=${KVIK:-$PWD/target/release/kvik} mise exec node@26.10.0 -- python3 -I benchmarks/tui/run.py",
+]
+
 [tasks.compat]
 description = "Run the Node compat suite: each case on Node and on kvik, compared. Arguments: --filter text, --expect, --update-baseline, --check-node"
 run = [

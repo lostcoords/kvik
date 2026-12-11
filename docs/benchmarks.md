@@ -419,6 +419,41 @@ A program pays for the modules it uses, about as before. A second run at load av
 (hello 4.78 → 3.05 ms). What stays at the start: the engine (about 110 µs), `console` with its formatter, the timers,
 and the four imports of the globals of the extensions.
 
+## The examples of tui
+
+`benchmarks/tui/run.py` runs the animated examples of the npm package tui (`tui@0.4.1`, installed into
+`target/bench-tui`) in a terminal of 200×60 cells for 3 s after their first frame, on kvik, `KVIK_BEFORE`, and Node. It
+prints the median frames and the median CPU seconds (user and system) of each, and the runs alternate between the
+binaries.
+
+```sh
+KVIK_BEFORE=/path/to/kvik-of-main mise run bench-tui
+mise exec node@26.10.0 -- python3 -I benchmarks/tui/run.py --runs 5 fireworks radar
+```
+
+An example draws at most 60 frames a second, 181 in a run. At the cap, the CPU seconds tell two runtimes apart, not the
+frames. An earlier harness grew its buffer of the output by a copy at each read, so a runtime that wrote much waited on
+the harness: frame counts of the tui examples before 2026-12-11 measure the harness, not kvik.
+
+### Baseline of 2026-12-11 (373bddc5)
+
+Apple arm64, release profile, 3 runs, Node 26.10.0. Median frames, and median CPU seconds (range of the runs).
+
+| Example | kvik frames | kvik CPU s | Node frames | Node CPU s |
+| --- | --- | --- | --- | --- |
+| fluid | 181 | 2.14 (2.13–2.20) | 180 | 1.67 (1.63–1.67) |
+| ink | 173 | 1.52 (1.50–1.53) | 177 | 0.87 (0.86–0.91) |
+| earth | 180 | 2.74 (2.62–2.85) | 180 | 1.13 (1.11–1.16) |
+| shader | 179 | 2.73 (2.71–2.77) | 108 | 2.92 (2.74–3.19) |
+| koi | 181 | 1.49 (1.44–1.51) | 181 | 1.08 (1.08–1.18) |
+| maze | 181 | 1.52 (1.45–1.55) | 181 | 1.27 (1.24–1.37) |
+| radar | 118 | 1.68 (1.21–1.83) | 170 | 1.59 (1.31–1.71) |
+| desktop | 181 | 0.67 (0.64–0.67) | 180 | 0.53 (0.51–0.66) |
+| fireworks | 181 | 1.59 (1.58–1.74) | 181 | 0.89 (0.83–0.99) |
+
+radar is below the cap on kvik: its `noise` makes a closure, which keeps it in the interpreter (KVIK-98). shader is
+below the cap on Node.
+
 ## kvik, Node, and Bun
 
 `mise run bench-runtimes` compares the three runtimes on the work of a CLI. It builds a release kvik, pins Node and Bun

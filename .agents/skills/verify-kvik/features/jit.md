@@ -42,12 +42,22 @@ the rest.
 ## Before calling a JIT change done
 
 - A test in `crates/kvik-cli/tests/jit.rs` with a script of `tests/jit/` whose `.expected` comes from Node 26, run on
-  and off. Break the change on purpose once: the test must fail.
+  and off. Its log checks (`compiled`, `left`) prove that the code under test compiled and took its exits.
+- Break each new guard and each new path on purpose, one at a time (a script that replaces one line of a copy of
+  `compile.c`, builds, runs `cargo test --release -p kvik-cli --test tests jit::`, and restores it): a test must fail
+  for each break. A break that no output can show (a refusal that only moves where the code leaves) needs no test.
 - The differential fuzzer: `mise run fuzz-jit` (random seeds; CI runs it on Linux x86-64 and arm64). New features
-  get new shapes in `tests/jit/fuzz.mjs`, and at least 70% of its functions must compile.
-- The tui demos, with the JIT of `main` and of the change, alternating, best of 3 (frames in 3 s).
+  get new shapes in `tests/jit/fuzz.mjs`, and at least 70% of its functions must compile; check that the functions
+  with the new shapes compile too, not only the total.
+- A review-only subagent with a clean release binary, the diff, and what was verified (vostro rule m40).
+- The speed: `KVIK_BEFORE=<kvik of main> mise run bench-tui` runs the tui examples on both and Node (see
+  docs/benchmarks.md). Most examples reach the cap of 60 frames a second, so compare their CPU seconds at equal
+  frames. `kvik --jit-report` says where the work of an example runs, and `sample $(pgrep -n -x kvik) 3` (macOS) says
+  where its time goes: an example blocked in `write` waits on its terminal, not on the JIT.
 
 ## Gotchas
 
 - `--jit-report` counts work (calls and loop iterations), not time.
-- A function compiles at its second call: a script whose hot loop runs once at its top level shows no compiled code.
+- A function compiles at its second call. A hot loop of code that the interpreter runs (a top level, a function
+  outside the subset) compiles by itself after 56 jumps back (OSR), except a for-of loop whose iterator is on the stack
+  at its jump back: at the top level, or inside another for-of loop (KVIK-99).
