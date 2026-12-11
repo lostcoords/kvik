@@ -177,7 +177,8 @@ fn run_before_a_pager(name: &str, source: &str) -> bool {
             0
         );
     }
-    File::from(master).write_all(b"x").unwrap();
+    let mut master = File::from(master);
+    master.write_all(b"x").unwrap();
     assert_eq!(program.wait().unwrap().code(), Some(0));
     is_normal(&terminal)
 }
