@@ -493,6 +493,31 @@ CPU time, and the peak memory. The fetch cases call a local Node server, so the 
 `target/bench-runtimes`: in the temporary folder of macOS (10,000 entries) Bun reads the folders above it, and its start
 doubles.
 
+### File streams (KVIK-26, 2026-12-12)
+
+kvik 0.1.0-dev at 2deaf457 with `fs.createReadStream` and `fs.createWriteStream`, node v26.10.0, bun 1.4.4, macOS
+arm64, 8 cores, load average 5 to 9 (another build ran). Wall ms / CPU ms / peak MB.
+
+| Case | kvik | Bun | Node |
+| --- | --- | --- | --- |
+| hello (JS) | 3.3 / 2.8 / 4.5 | 6.3 / 5.3 / 9.3 | 32.0 / 31.1 / 50.2 |
+| hello (TS) | 3.4 / 2.9 / 4.5 | 6.5 / 5.5 / 9.4 | 66.0 / 70.4 / 75.0 |
+| read a 1 MB file x50 | 16.5 / 15.7 / 9.5 | 21.0 / 22.3 / 38.0 | 45.7 / 50.8 / 68.7 |
+| streams: copy 32 MB, write 100k lines, read both | 215.6 / 217.3 / 74.9 | 1228.3 / 1590.5 / 100.7 | 112.7 / 156.2 / 145.7 |
+| spawn a process x20 | 29.3 / 28.7 / 7.0 | 38.8 / 42.2 / 22.3 | 61.2 / 63.7 / 55.6 |
+| fetch x100 (local HTTP) | 14.9 / 12.1 / 6.2 | 14.3 / 10.7 / 14.1 | 84.1 / 120.5 / 89.4 |
+| JSON 10k objects x20 | 429.8 / 426.7 / 15.7 | 53.3 / 59.7 / 34.0 | 149.4 / 144.9 / 78.0 |
+| CPU mix (fib, strings, Map, sort) | 163.6 / 161.8 / 42.2 | 71.6 / 91.1 / 74.5 | 124.9 / 127.8 / 104.9 |
+
+- The streams case copies a 32 MB file with `pipeline`, writes 100,000 short lines with `drain`, and reads both files
+  back. The large reads and the copy run as fast as Node (12 to 24 ms each); kvik spends its time on the short lines.
+- `WriteStream` writes the chunks that wait behind a write as one (`_writev`, as Node): without it the 100,000 lines
+  took 2.6 to 3.1 s, one native write each; with it, 155 to 168 ms.
+- What is left is the cost of `node:stream` and `Buffer` in the interpreter: 100,000 writes to a `Writable` that does
+  no I/O take 130 ms against 23 ms on Node. Half of it is `Buffer.from(string)`: `TextEncoder.encode` is as fast as
+  Node, but a subclass of `Uint8Array` costs 3 times a `Uint8Array` to construct (27 ms against 10 ms for 100,000).
+- The other cases match the entry of 2026-12-08 within the noise of the load.
+
 ### After the move to `node:*` (KVIK-22, 2026-12-08)
 
 kvik 0.1.0-dev at 1f04fda0 (release, `strip = "symbols"`), node v26.10.0, bun 1.4.4, macOS arm64, 8 cores,

@@ -35,12 +35,13 @@ import {
 } from "kvik:internal/fs/core";
 import { cpSync } from "kvik:internal/fs/cp";
 import * as native from "kvik:internal/fs/native";
+import { createReadStream, createWriteStream, ReadStream, WriteStream } from "kvik:internal/fs/streams";
 import { currentFrame, runInFrame } from "kvik:internal/node/context";
 import { invalidArgType } from "kvik:internal/node/errors";
 import type { Buffer, BufferEncoding } from "node:buffer";
 import promises from "node:fs/promises";
 
-export { constants, cpSync, Dirent, promises, Stats };
+export { constants, cpSync, createReadStream, createWriteStream, Dirent, promises, ReadStream, Stats, WriteStream };
 
 export const {
   accessSync,
@@ -317,6 +318,10 @@ export default {
   rmSync,
   cpSync,
   exists,
+  createReadStream,
+  createWriteStream,
+  ReadStream,
+  WriteStream,
   ...operations.sync,
   ...callbacks,
 };

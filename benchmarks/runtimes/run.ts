@@ -67,6 +67,7 @@ const cases: Record<string, Case> = {
   "hello (JS)": script("hello.mjs"),
   "hello (TS)": script("hello.ts"),
   "read a 1 MB file x50": script("fs.mjs"),
+  "streams: copy 32 MB, write 100k lines, read both": script("streams.mjs"),
   "spawn a process x20": script("spawn.mjs"),
   "fetch x100 (local HTTP)": script("fetch.mjs"),
   "JSON 10k objects x20": script("json.mjs"),

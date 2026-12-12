@@ -1,5 +1,5 @@
 # The result of each case when it was recorded. `mise run compat -- --update-baseline` rewrites it.
-# builtins: 102/117
+# builtins: 106/120
 # node: 5/5
 # packages: 41/58
 pass builtins/abort-controller
@@ -44,7 +44,9 @@ pass builtins/fs-promises
 pass builtins/fs-readdir
 pass builtins/fs-rename-copy
 pass builtins/fs-stat
-fail builtins/fs-streams
+pass builtins/fs-streams
+pass builtins/fs-streams-errors
+pass builtins/fs-streams-options
 pass builtins/fs-symlink-realpath
 pass builtins/fs-write-read
 fail builtins/globals
@@ -91,6 +93,7 @@ pass builtins/readline-interface
 pass builtins/regexp-and-strings
 pass builtins/set-immediate-order
 pass builtins/stream-basics
+pass builtins/stream-construct
 pass builtins/stream-errors
 pass builtins/stream-events
 pass builtins/stream-transform
