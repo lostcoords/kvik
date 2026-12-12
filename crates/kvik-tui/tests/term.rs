@@ -2,7 +2,7 @@
 #![expect(clippy::unwrap_used, clippy::expect_used, reason = "a test fails by panicking")]
 
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -30,21 +30,9 @@ const TRUECOLOR: Capabilities = Capabilities {
     kitty_images: false,
 };
 
+use kvik_core::testing::folder;
 use kvik_core::{Options, Runtime, ScriptError};
 use kvik_tui::{Display, DisplayInput, DisplayRequest, Tui};
-
-/// A new empty folder for the test `name`, below the temporary folder.
-fn folder(name: &str) -> PathBuf {
-    let folder = std::env::temp_dir()
-        .join(format!("kvik-tui-tests-{}", std::process::id()))
-        .join(name);
-    match std::fs::remove_dir_all(&folder) {
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-        result => result.unwrap(),
-    }
-    std::fs::create_dir_all(&folder).unwrap();
-    folder
-}
 
 /// A runtime with the web globals and its cache in `folder`, which sends its faults to `faults`.
 async fn runtime(folder: &Path, faults: mpsc::UnboundedSender<ScriptError>) -> Runtime {

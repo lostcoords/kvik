@@ -4,19 +4,23 @@
 #![expect(clippy::panic, clippy::unwrap_used, reason = "a test helper fails by panicking")]
 
 use std::path::PathBuf;
+use std::sync::Once;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::{Options, Runtime};
 
 /// A new empty folder for the test `name`, below the temporary folder. Each call gives its own folder, also for a
-/// name that another call used, so tests that run at the same time never share one.
+/// name that another call used, so tests that run at the same time never share one. The first call of a process also
+/// calls [`remove_folders_of_ended_processes`].
 ///
 /// # Panics
 ///
 /// Panics when the folder cannot be removed, made, or canonicalized.
 pub fn folder(name: &str) -> PathBuf {
     static CALLS: AtomicU64 = AtomicU64::new(0);
+    static SWEEP: Once = Once::new();
     let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    SWEEP.call_once(remove_folders_of_ended_processes);
     let folder = std::env::temp_dir()
         .join(format!("kvik-tests-{}", std::process::id()))
         .join(format!("{name}-{call}"));
@@ -30,6 +34,29 @@ pub fn folder(name: &str) -> PathBuf {
     folder
         .canonicalize()
         .unwrap_or_else(|error| panic!("cannot canonicalize test folder {}: {error}", folder.display()))
+}
+
+/// Remove each `kvik-tests-<pid>` folder of the temporary folder whose process has ended, and skip a folder that
+/// cannot be removed.
+pub fn remove_folders_of_ended_processes() {
+    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|name| name.strip_prefix("kvik-tests-"))
+            .and_then(|pid| pid.parse::<i32>().ok())
+            .filter(|pid| *pid > 0)
+            .and_then(rustix::process::Pid::from_raw)
+        else {
+            continue;
+        };
+        if rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH) {
+            _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 /// The data of a stand-in binary that [`crate::Program::write_executable`] takes: no machine code, and the engine

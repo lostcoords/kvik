@@ -159,9 +159,8 @@ async fn measure(settings: &Settings) -> Result<Report, String> {
         _ = frame_sender.send(timing);
     });
 
-    let cache = std::env::temp_dir().join(format!("kvik-frames-{}", std::process::id()));
     let runtime = Runtime::new(Options {
-        cache: Some(cache),
+        cache: Some(kvik_core::testing::folder("frames")),
         ..Options::default()
     })
     .map_err(|error| error.to_string())?;

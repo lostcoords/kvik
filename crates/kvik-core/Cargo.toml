@@ -11,7 +11,7 @@ autotests = false
 
 [dependencies]
 kvik-build.workspace = true
-rustix.workspace = true
+rustix = { workspace = true, features = ["process"] }
 kvik-engine.workspace = true
 sha2 = { version = "0.11.0", default-features = false }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
