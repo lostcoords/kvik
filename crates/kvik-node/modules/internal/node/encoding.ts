@@ -1,5 +1,7 @@
 /** The text encodings of a `Buffer`: the bytes of a string and the string of bytes, as Node does them. */
 
+import { utf8Length } from "kvik:internal/node/native";
+
 /** The name of an encoding after `normalizeEncoding`. */
 export type Encoding = "utf8" | "utf16le" | "latin1" | "ascii" | "base64" | "base64url" | "hex";
 
@@ -151,7 +153,7 @@ function fromHex(text: string): Uint8Array {
 export function byteLength(text: string, encoding: Encoding): number {
   switch (encoding) {
     case "utf8":
-      return encoder.encode(text).length;
+      return utf8Length(text);
     case "utf16le":
       return text.length * 2;
     case "latin1":

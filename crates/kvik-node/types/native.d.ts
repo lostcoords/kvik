@@ -10,6 +10,9 @@ declare module "kvik:internal/node/native" {
   /** Whether `value` is a JavaScript `Proxy`. */
   export function isProxy(value: unknown): boolean;
 
+  /** The byte count of `text` in UTF-8, with 3 bytes for a lone surrogate, as `Buffer.byteLength`. */
+  export function utf8Length(text: string): number;
+
   /** The `uname` of the machine: the system name, its release, its version, the machine, and the host name. */
   export function osUname(): [string, string, string, string, string];
 

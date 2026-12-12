@@ -3,7 +3,7 @@
 
 use std::ffi::CStr;
 
-use kvik_core::engine::{Ctx, Function, IntoJs, Object, Thrown, Value};
+use kvik_core::engine::{Ctx, Function, IntoJs, Object, Str, Thrown, Value};
 
 /// A C string of the system as a `String`.
 fn text(value: &CStr) -> String {
@@ -261,6 +261,12 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
         Function::new(ctx, "isProxy", 1, |ctx, args| {
             let value = args.get::<Value<'_>>(0)?;
             value.is_proxy().into_js(ctx)
+        })?,
+    )?;
+    object.set(
+        "utf8Length",
+        Function::new(ctx, "utf8Length", 1, |ctx, args| {
+            Str::of(&args.get::<Value<'_>>(0)?)?.byte_length().into_js(ctx)
         })?,
     )?;
     add_os(ctx, object)

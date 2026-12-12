@@ -34,6 +34,11 @@ impl<'js> Str<'js> {
         Ok(Self { ctx, text, length })
     }
 
+    /// The byte count of the text in UTF-8, which counts 3 bytes for a lone surrogate, as U+FFFD takes.
+    pub fn byte_length(&self) -> usize {
+        self.length
+    }
+
     /// The text, with each lone surrogate as U+FFFD. It borrows the text when no surrogate is lone.
     ///
     /// QuickJS writes a lone surrogate as three bytes of WTF-8 that start with `ED`. UTF-8 rejects them one byte at a
