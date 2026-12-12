@@ -71,3 +71,11 @@ globalThis.storm = (i) => { let s = 0; for (let k = 0; k < 400; k++) s += f("s",
 console.log(f(arr, 0), f(arr, 1), f(arr, 2))
 console.log(f(arr, 9))
 console.log(f(arr, 9))
+
+// Code whose loop leaves at its first iteration at each call is a miss, and is dropped.
+function first(a) { let s = 0; for (let i = 0; i < a.length; i++) s += a[i]; return s }
+first([1, 2]); first([1, 2])
+const words = ['a', 'b', 'c']
+let w
+for (let k = 0; k < 600; k++) w = first(words)
+console.log(w)

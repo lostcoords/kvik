@@ -26,3 +26,14 @@ const seenh = []
 for (let k = 0; k < 300; k++) { const r = h(0.5); if (k < 2) seenh.push(r) }
 console.log(seenh.join(" "))
 Object.defineProperty(Math, "tan", { value: tan, writable: true, configurable: true })
+
+// A condition on the global Math, which no guard checks until a property of it is read, stays a test: it sees Math set
+// to 0.
+function truth(n) { let s = 0; for (let i = 0; i < n; i++) { if (Math) s += 1; else s += 2; s += !Math ? 10 : 0 } return s }
+const truths = []
+for (let k = 0; k < 200; k++) truths.push(truth(100))
+const realMath = Math
+globalThis.Math = 0
+truths.push(truth(100))
+globalThis.Math = realMath
+console.log(truths[0], truths[200])

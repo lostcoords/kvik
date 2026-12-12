@@ -151,7 +151,7 @@ fn a_captured_typed_array_of_another_class_fails_the_guard() {
 }
 
 /// Compiled code calls the C function that Math held when it compiled, so a replaced `Math.sin`, and a replaced `Math`,
-/// fail a guard.
+/// fail a guard. A condition on Math itself, which no guard checks, is a test in the code: it sees Math set to 0.
 #[test]
 fn a_replaced_math_function_fails_the_guard() {
     guarded("math", &["f", "g", "h"]);
@@ -173,13 +173,31 @@ fn two_variables_that_held_one_array_when_the_function_compiled_are_two_arrays_l
     assert!(!logged(&on, "dropped", "copy"), "{}", on.stderr);
 }
 
-/// Compiled code is dropped when its guards failed more than 256 times and more often than they held: 300 failures after
-/// 1000 hits keep it.
+/// Compiled code is dropped when its guards failed more than 256 times in a row, or more than 256 times and more often
+/// than they held: 325 failures, one call in four, between 975 hits keep it.
 #[test]
 fn compiled_code_whose_guards_mostly_hold_is_kept() {
     let on = on_and_off("kept", &[]);
     assert!(logged(&on, "compiled", "f"), "{}", on.stderr);
     assert!(!logged(&on, "dropped", "f"), "{}", on.stderr);
+}
+
+/// A function whose calls change kind for good, after 1999 hits (it compiles at its second call), is dropped after 256
+/// misses in a row, not after its misses outnumber its hits, and compiles again for the new kind. A phase of runs that
+/// leave early, after a phase of hits, does not keep a function in the interpreter for good: it compiles again.
+#[test]
+fn compiled_code_whose_calls_changed_kind_is_dropped_and_compiles_again() {
+    let on = on_and_off("phase", &[]);
+    for function in ["mix", "walk"] {
+        assert_eq!(lines(&on, "compiled", function, false), 2, "{function}:\n{}", on.stderr);
+    }
+    assert!(
+        on.stderr.lines().any(|line| line.starts_with("kvik jit: dropped mix (")
+            && line.contains("missed 257 times")
+            && line.contains("held 1999 times")),
+        "{}",
+        on.stderr
+    );
 }
 
 /// A function that builds a string is outside the subset: it stays in the interpreter and follows the object it reads.
@@ -618,7 +636,8 @@ fn left_at(run: &Run, function: &str, zero: bool) -> bool {
 /// an inlined function, four levels of inlining, a captured function on the stack, a parameter that aliases a local of
 /// the caller, a comparison as an argument, fewer and more arguments than parameters, an error in the outer frame after
 /// the inner one returned, and a function whose code is dropped in its own resumed call. An exit at the end of a long
-/// loop keeps the code; one before any loop iteration is a miss, and such code is dropped.
+/// loop keeps the code; one before any loop iteration, or in the first iteration of a loop, is a miss, and such code is
+/// dropped.
 #[test]
 fn exits_rebuild_every_frame_and_only_an_early_one_is_a_miss() {
     let on = on_and_off("frames", &[("KVIK_JIT_MIN_OPS", "0")]);
@@ -628,7 +647,9 @@ fn exits_rebuild_every_frame_and_only_an_early_one_is_a_miss() {
         assert!(left_at(&on, function, false), "{function}:\n{}", on.stderr);
     }
     assert!(!logged(&on, "dropped", "sum"), "{}", on.stderr);
-    assert!(logged(&on, "dropped", "early"), "{}", on.stderr);
+    for function in ["early", "first"] {
+        assert!(logged(&on, "dropped", function), "{function}:\n{}", on.stderr);
+    }
 }
 
 /// The report of `--jit-report` names the functions that ran most in the interpreter, a method by the name that its
@@ -955,7 +976,7 @@ fn a_for_of_loop_over_entries_compiles_and_reads_the_fields_of_records() {
 /// A local that holds undefined at the head of a loop and a number at its jump back compiles as a number or undefined: a
 /// test for undefined or null (`=== undefined`, `== null`, `??`) reads its flag, and another read leaves for the
 /// interpreter while it holds undefined. An exit gives the interpreter undefined or the number, and a function that has
-/// one inlines it.
+/// one inlines it. Its read that meets another value at a join (`(c ? 5 : m) ?? 7`) would lose its flag: refused.
 #[test]
 fn a_local_that_holds_a_number_or_undefined_compiles() {
     let on = on_and_off("maybe", &[]);
@@ -973,4 +994,9 @@ fn a_local_that_holds_a_number_or_undefined_compiles() {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }
     assert!(logged(&on, "left", "first"), "{}", on.stderr);
+    assert!(
+        refused(&on, "joined", "a number or undefined that meets another value"),
+        "{}",
+        on.stderr
+    );
 }

@@ -95,3 +95,11 @@ function mixed(n) {
   return x === undefined ? -1 : x === true ? 99 : x
 }
 for (let k = 0; k < 3; k++) console.log('more', total(10), mixed(5), mixed(2), mixed(0))
+
+// Its read that meets another value at a join keeps the test for undefined: the join refuses it.
+function joined(a, c) {
+  let m
+  for (let i = 0; i < a.length; i++) if (a[i] > 2) m = a[i]
+  return [(c ? 5 : m) === undefined ? 1 : 2, (c ? 5 : m) ?? 7, (c ? 5 : m) == null]
+}
+for (let k = 0; k < 4; k++) console.log('joined', joined([3], false), joined([1], false), joined([1], true))

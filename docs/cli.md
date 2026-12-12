@@ -45,10 +45,12 @@ stderr. A program that imports no `kvik:tui` does not touch the terminal.
 Hot functions of a numeric subset run as machine code, from their second call. The subset, and the rules of when
 and how much it compiles, are in the comment at the top of `crates/kvik-engine-sys/jit/compile.c`. In short:
 
-- A function compiles at its second call, unless it is small and has no loop. A loop in a function that runs once,
-  such as the top level of a module, stays in the interpreter.
-- Compiled code checks the kinds of its values at each call. Code whose checks keep failing is dropped, and the
-  function tries again at its 64th and 1024th call.
+- A function compiles at its second call, unless it has no loop and fewer than 4 operations. A hot loop of code that
+  runs in the interpreter, such as the top level of a module, compiles by itself.
+- Compiled code checks the kinds of its values at each call. Code whose checks keep failing, or that keeps leaving
+  for the interpreter before its loops did much work, is dropped. After a phase in which it mostly held, the function
+  compiles again for its new calls; else it tries again at its 64th and 1024th call, and code that mostly left stays
+  in the interpreter.
 - Inlining, the size of one function, and the size of all compiled code have limits; past them, code stays in the
   interpreter.
 

@@ -25,8 +25,11 @@
      early, because a refusal costs microseconds and a wrong guess only fails a guard. (LuaJIT, a tracing JIT, waits for
      56 loop iterations; V8 waits for about 400 calls, until its type feedback settles.)
    - A function under kj_min_ops IR ops with no loop stays in the interpreter: the entry of compiled code costs more.
-   - Compiled code whose guards fail more than KJ_DROP_MISSES times, and more often than they hold, is dropped. A
-     refusal or drop for a kind retries at the 64th and 1024th call (kinds of early calls differ, as a null before the
+   - A run misses when a guard fails, or when the code leaves before it polled at loop heads KJ_LOOP_RUN times. Code
+     that missed more than KJ_DROP_MISSES times in a row, or more than that and more often than it held, is dropped.
+     After a phase in which it held more often than it missed (the kinds of its calls changed), it compiles again for
+     the new kinds. Code whose runs mostly left stays in the interpreter: a new compile would take the same path out.
+     A refusal or another drop retries at the 64th and 1024th call (kinds of early calls differ, as a null before the
      first frame), then the function stays in the interpreter for good.
    - Inlining: KJ_MAX_DEPTH levels, and KJ_SMALL_BYTECODE-sized callees two more. A call past it is an exit on a path
      that may not run, else the function is refused.
@@ -86,6 +89,10 @@ enum { KS_READY = 1, KS_NEVER = 2 };
 enum { KR_NUM, KR_BOOL, KR_UNDEF, KR_NONE, KR_LIT };
 /* The arr_cls of a string slot: no class has these ids. */
 enum { KJ_CLS_STR8 = 0xfffe, KJ_CLS_STR16 = 0xffff };
+/* What kj_left decided about code that missed: none, a drop that uses one of the tries (the code missed more often
+   than it held), a drop for good (its runs mostly left: a new compile would take the same path out), or a drop after
+   a phase in which the code held more often than it missed, whose next compile uses no try. */
+enum { KD_KEEP, KD_RETRY, KD_NEVER, KD_AGAIN };
 /* A function compiles at its second call, with the kinds of the values of that call. When its code is dropped, or a
    kind stopped it (early calls may see another kind, as a null before the first frame), it tries again at its 64th
    call, then at its 1024th, then stays in the interpreter. The tries count in the top byte of kvik_jit_calls. */
@@ -97,11 +104,12 @@ static const uint32_t kj_waits[] = {2, 64, 1024};
    it would give each call to the same loop), and gives the count to the loop of that jump; then at each one. */
 static const uint32_t kj_loop_waits[] = {56, 56 << 5, 56 << 10};
 #define KJ_LOOP_SAMPLE 8
-/* An entry of the code of a loop that goes around fewer times than this is a miss: an entry checks the guards of the
-   variables, and an exit boxes them again. */
+/* A run that leaves before it polled at loop heads this many times is a miss: an entry checks the guards, and an exit
+   boxes the values of its frames again. */
 #define KJ_LOOP_RUN 8
 _Static_assert(sizeof kj_loop_waits == sizeof kj_waits, "a loop tries as often as a function");
-/* Compiled code is dropped when its guards failed more than this many times, and more often than they held. */
+/* Compiled code is dropped when it missed more than this many times in a row (the kinds of its calls changed for
+   good), or more than this many times and more often than it held. */
 #define KJ_DROP_MISSES 256
 /* Compiled code whose guards failed at each of its first calls is "missed" in the log and the report. */
 #define KJ_MISSED 8
@@ -200,13 +208,11 @@ typedef struct {
     uint16_t r;      /* V_NUM: register; V_ARR, V_STR: array slot; V_OBJ: object */
 } kfield;
 
-/* A property that a guard reads: object, shape, and slot, re-found when the shape changes. */
+/* A property that a guard looks up at each entry: obj[atom] is a data property that holds `expect`, or with expect
+   NULL, obj has no own property atom. */
 typedef struct {
     JSObject *obj;
     JSAtom atom;
-    JSShape *shape;
-    int count; /* the property count of the shape: an unshared shape changes in place when a property comes */
-    uint32_t idx;
     JSObject *expect;
 } kprop;
 
@@ -229,6 +235,7 @@ typedef struct kjfunc {
     JSFunctionBytecode *b; /* the function, for the report */
     int ret; /* what the code returns: KR_NUM, KR_BOOL, KR_UNDEF, or KR_NONE */
     uint64_t hits, misses, bails; /* bails: the misses whose code ran and left for the interpreter */
+    uint64_t streak;              /* the misses since the last hit */
     int head;  /* the code of a loop: the offset of its head in the bytecode; -1 for the code of a function */
     int nargs; /* a loop: the arguments of its frame */
     int nins;
@@ -385,8 +392,10 @@ typedef struct F {
 static pthread_once_t kj_once = PTHREAD_ONCE_INIT;
 static int kj_enabled = 1;
 static int kj_log;
-/* A function with no loop pays the entry of compiled code at each call: below this many ops, the interpreter wins. */
-static int kj_min_ops = 24;
+/* A function with no loop pays the entry of compiled code at each call: below this many ops, the interpreter wins.
+   Measured on Apple arm64 (2026-12-12), calls from the interpreter, compiled time over interpreted: 2 to 3 ops 1.04 to
+   1.06, 4 ops 0.98, 5 ops 0.93, 14 ops 0.76, 50 ops 0.48. */
+static int kj_min_ops = 4;
 /* Set when SLJIT got no executable memory (a W^X policy): no function compiles after that. */
 static atomic_int kj_no_memory;
 /* The machine code that all functions hold, and the most they may hold. */
@@ -781,15 +790,15 @@ static JSShapeProperty *kj_own(T *t, JSObject *obj, JSAtom atom, JSProperty **pr
     return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL ? prs : NULL;
 }
 
-/* A guard on obj[atom]: it holds `expect` at slot idx, or with expect NULL, obj has no such own property. */
-static int kj_guard(T *t, JSObject *obj, JSAtom atom, uint32_t idx, JSObject *expect)
+/* A guard on obj[atom]: it holds `expect`, or with expect NULL, obj has no such own property. */
+static int kj_guard(T *t, JSObject *obj, JSAtom atom, JSObject *expect)
 {
     for (int i = 0; i < t->nprops; i++)
         if (t->props[i].obj == obj && t->props[i].atom == atom)
             return 0;
     if (t->nprops == KJ_MAX_PROPS)
         return kj_fail(t, "too many guarded properties (Math functions, charCodeAt)");
-    t->props[t->nprops++] = (kprop){obj, atom, obj->shape, obj->shape->prop_count, idx, expect};
+    t->props[t->nprops++] = (kprop){obj, atom, expect};
     return 0;
 }
 
@@ -798,7 +807,7 @@ static int kj_absent(T *t, JSObject *obj, JSAtom atom)
 {
     if (find_own_property1(obj, atom))
         return kj_fail(t, "a global let or const that hides Math");
-    return kj_guard(t, obj, atom, 0, NULL);
+    return kj_guard(t, obj, atom, NULL);
 }
 
 /* A guard on obj[atom] holding the object that it holds now. */
@@ -808,7 +817,7 @@ static int kj_prop(T *t, JSObject *obj, JSAtom atom, JSObject **out)
     if (!kj_own(t, obj, atom, &pr) || JS_VALUE_GET_TAG(pr->u.value) != JS_TAG_OBJECT)
         return kj_fail(t, "a guarded property (Math, a Math function, charCodeAt) that is not a plain one holding an object");
     *out = JS_VALUE_GET_OBJ(pr->u.value);
-    return kj_guard(t, obj, atom, (uint32_t)(pr - obj->prop), *out);
+    return kj_guard(t, obj, atom, *out);
 }
 
 /* The property atom of a, from its own properties up its prototype chain, with no lookup that could run JS: NULL when
@@ -947,6 +956,22 @@ static sv kj_value(T *t, sv v)
     kj_bool(t, v, b.r);
     b.isbool = 1;
     return b;
+}
+
+/* Whether v is true as a condition: 1 or 0 when the translation knows it, -1 when the code must test it (a number
+   that it does not know, a comparison, a string), or when v is no value of the language (an iterator step). An
+   object, an array, and a function that a guard checks are true; undefined and null are false. The global Math has no
+   guard until a property of it is read: a program may set it to 0. */
+static int kj_truthy(sv v)
+{
+    switch (v.k) {
+    case V_NUM: return v.known ? v.kval : -1;
+    case V_UNDEF: case V_NULL: return 0;
+    case V_OBJ: case V_ARR: case V_REC: case V_LIT: case V_FUNC: case V_MATHFN: case V_FILL: case V_CHARAT:
+    case V_ENTRIES:
+        return 1;
+    default: return -1;
+    }
 }
 
 /* Whether variable i of f holds a number or undefined (kwide): a local of a function, not of the frame of a loop. */
@@ -1119,7 +1144,8 @@ static void kj_meet(sv *s, const sv *v)
     if (s->k == V_NUM && v->k == V_NUM && s->r == v->r && s->isbool == v->isbool && s->orundef == v->orundef &&
         s->ur == v->ur)
         s->known = s->known && v->known && s->kval == v->kval;
-    else if (s->k != v->k || s->r != v->r || s->obj != v->obj || s->none != v->none || s->k == V_NUM)
+    else if (s->k != v->k || s->r != v->r || s->obj != v->obj || s->none != v->none || s->k == V_NUM ||
+             (s->k == V_CMP && (s->ca != v->ca || s->cb != v->cb || s->cond != v->cond || s->neg != v->neg)))
         *s = (sv){.k = V_NONE, .none = s->k == V_NONE && v->k == V_NONE && s->none == v->none ? s->none : NONE_UNKNOWN};
 }
 
@@ -1181,6 +1207,9 @@ static int kj_flow(T *t, F *f, int pos, sv *st, int n)
     }
     for (int i = 0; i < n; i++) {
         sv v = st[i], *want = &s->v[i];
+        /* its flag would not go with it: a test for undefined after the join would find a number */
+        if (v.k == V_NUM && v.orundef)
+            return kj_fail(t, "a number or undefined that meets another value at %d", pos);
         if (v.k == V_NUM || v.k == V_CMP) {
             /* A comparison that meets another value becomes a boolean in a register. */
             int isbool = v.k == V_CMP || v.isbool;
@@ -1437,7 +1466,7 @@ static int kj_var(F *f, int op, const uint8_t *arg)
 }
 
 /* The variable of a frame with nargs parameters (the parameters, then the locals) that the op at pos touches, in *v:
-   KA_READ, KA_WRITE, or both, as inc_loc and put_loc_check read before they write; 0 for an op that touches none.
+   KA_READ, KA_WRITE, or both, as inc_loc and the put_loc_checks read before they write; 0 for an op that touches none.
    get_loc0_loc1 reads locals 0 and 1, and *v is local 0. */
 static int kj_access(const uint8_t *code, int pos, int nargs, int *v)
 {
@@ -1451,11 +1480,11 @@ static int kj_access(const uint8_t *code, int pos, int nargs, int *v)
         return 0;
     *v = nargs + kj_loc(op, arg);
     switch (op) {
-    case OP_put_loc_check: case OP_inc_loc: case OP_dec_loc: case OP_add_loc:
+    case OP_put_loc_check: case OP_put_loc_check_init: case OP_inc_loc: case OP_dec_loc: case OP_add_loc:
         return KA_READ | KA_WRITE;
     case OP_put_loc: case OP_put_loc8: case OP_put_loc0: case OP_put_loc1: case OP_put_loc2: case OP_put_loc3:
     case OP_set_loc: case OP_set_loc8: case OP_set_loc0: case OP_set_loc1: case OP_set_loc2: case OP_set_loc3:
-    case OP_put_loc_check_init: case OP_set_loc_uninitialized:
+    case OP_set_loc_uninitialized:
         return KA_WRITE;
     default:
         /* the gets, and close_loc and using_dispose, which read the variable */
@@ -2097,11 +2126,12 @@ static int kj_body(T *t, F *f)
         }
         case OP_lnot: {
             sv v = POP();
-            if (v.k == V_CMP) {
+            int known = kj_truthy(v);
+            if (known >= 0) {
+                PUSH(kj_known(t, !known));
+            } else if (v.k == V_CMP) {
                 v.neg ^= 1;
                 PUSH(v);
-            } else if (v.k == V_NUM && v.known) {
-                PUSH(kj_known(t, !v.kval));
             } else if (v.k == V_NUM) {
                 /* !x is true for 0, -0, and NaN: d = 1, then 0 unless x is false */
                 sv d = kj_num(kj_reg(t));
@@ -2117,8 +2147,7 @@ static int kj_body(T *t, F *f)
                 v.neg = 1;
                 PUSH(v);
             } else {
-                /* undefined and null are false, and an array or a function is true */
-                PUSH(kj_known(t, v.k == V_UNDEF || v.k == V_NULL));
+                REFUSE(kj_fail(t, "! of a value outside the subset, at %d", pos));
             }
             break;
         }
@@ -2182,7 +2211,7 @@ static int kj_body(T *t, F *f)
                 REFUSE(kj_fail(t, "a write before the initialization, at %d", pos));
             if (kj_wide(t, f, i) && (v.k == V_UNDEF || (v.k == V_NUM && !v.isbool))) {
                 /* a number or undefined: its value in its home, and 1 in its flag when undefined */
-                uint16_t u = v.k == V_UNDEF ? kj_const(t, 1) : v.orundef ? v.ur : kj_const(t, 0);
+                uint16_t u = kj_const(t, v.k == V_UNDEF);
                 sv w = kj_assign(t, st, sp, f->home[i], v.k == V_UNDEF ? kj_num(kj_const(t, NAN)) : v);
                 kj_unalias(t, st, sp, f->uhome[i]);
                 if (u != f->uhome[i])
@@ -2517,10 +2546,9 @@ static int kj_body(T *t, F *f)
             sv c = POP();
             if (c.k == V_STR)
                 c = kj_nonempty(t, c.r);
-            if ((c.k == V_NUM && c.known) || c.k == V_UNDEF || c.k == V_NULL || c.k == V_OBJ || c.k == V_ARR ||
-                c.k == V_REC) {
-                /* a condition that the translation knows: only the path that runs (an object is true) */
-                int truthy = (c.k == V_NUM && c.kval) || c.k == V_OBJ || c.k == V_ARR || c.k == V_REC;
+            int truthy = kj_truthy(c);
+            if (truthy >= 0) {
+                /* a condition that the translation knows: only the path that runs */
                 if (truthy == (op == OP_if_true || op == OP_if_true8)) {
                     if (kj_goto(t, f, pos, kj_target(code, pos), st, sp, &next))
                         goto refused;
@@ -2565,21 +2593,20 @@ static int kj_body(T *t, F *f)
             /* a[true] reads the property "true", not a[1] */
             if (a.k != V_ARR || i.k != V_NUM || i.isbool)
                 REFUSE(kj_fail(t, "an element read outside the subset, at %d", pos));
-            int plain = t->arr_type[a.r] == IRA_JSV;
-            /* `a[i] ?? <constant>`: dup, is_undefined_or_null, if_false L, drop, push, L: */
+            /* `ta[i] ?? <constant>` on a typed array, which gives undefined past its end: dup, is_undefined_or_null,
+               if_false L, drop, push, L:. Without a default, the read leaves there. A plain array leaves on undefined
+               and null, so the test after its read folds. */
             int p = next, l = -1;
             sv dflt;
-            if (code[p] == OP_dup && code[p + 1] == OP_is_undefined_or_null &&
+            if (t->arr_type[a.r] != IRA_JSV && code[p] == OP_dup && code[p + 1] == OP_is_undefined_or_null &&
                 (code[p + 2] == OP_if_false || code[p + 2] == OP_if_false8)) {
                 l = kj_target(code, p + 2);
                 p += 2 + short_opcode_info(code[p + 2]).size;
             }
             int with_default = l >= 0 && code[p] == OP_drop && kj_push_num(t, b, code + p + 1, &dflt) &&
                                p + 1 + short_opcode_info(code[p + 1]).size == l;
-            /* Past its end a typed array gives undefined: the ?? default, or else a bail. A plain array bails on
-               undefined and null, so its ?? default never applies in compiled code. */
             sv v;
-            if (plain || !with_default) {
+            if (!with_default) {
                 if (kj_element(t, f, pre, presp, pos, a.r, i.r, &v))
                     goto refused;
             } else {
@@ -3158,6 +3185,7 @@ static kjfunc *kj_compile_once(JSContext *ctx, JSObject *p, int argc, JSValueCon
     if (atomic_fetch_add(&kj_code_bytes, size) + size > KJ_CODE_BUDGET) {
         atomic_fetch_sub(&kj_code_bytes, size);
         kj_free_code(fn);
+        kj_free_unused();
         kj_fail(&t, "the machine code of all functions reached its budget");
         goto out;
     }
@@ -3285,34 +3313,15 @@ static kjfunc *kj_compile(JSContext *ctx, JSObject *p, int argc, JSValueConst *a
     return k;
 }
 
-/* A property guard: the slot still holds the object, re-found when the shape changed. */
-static int kj_prop_ok(kprop *g)
+/* A property guard, looked up at each entry: an address of a shape could be the one of a shape freed since. */
+static int kj_prop_ok(const kprop *g)
 {
-    JSShape *sh = g->obj->shape;
-    if (!g->expect) {
-        /* an absent property: the same shape with the same count still lacks it */
-        if (sh != g->shape || sh->prop_count != g->count) {
-            if (find_own_property1(g->obj, g->atom))
-                return 0;
-            g->shape = sh;
-            g->count = sh->prop_count;
-        }
-        return 1;
-    }
-    if (sh != g->shape || sh->prop_count != g->count) {
-        JSProperty *pr;
-        JSShapeProperty *prs = find_own_property(&pr, g->obj, g->atom);
-        if (!prs || (prs->flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
-            return 0;
-        g->shape = sh;
-        g->count = sh->prop_count;
-        g->idx = (uint32_t)(pr - g->obj->prop);
-    }
-    /* defineProperty can make the slot an accessor in place */
-    if ((get_shape_prop(sh)[g->idx].flags & JS_PROP_TMASK) != JS_PROP_NORMAL)
-        return 0;
-    JSValue v = g->obj->prop[g->idx].u.value;
-    return JS_VALUE_GET_TAG(v) == JS_TAG_OBJECT && JS_VALUE_GET_OBJ(v) == g->expect;
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, g->obj, g->atom);
+    if (!g->expect)
+        return !prs;
+    return prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL && JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_OBJECT &&
+           JS_VALUE_GET_OBJ(pr->u.value) == g->expect;
 }
 
 /* Array slot s takes v when v is a typed array of the class that the code was compiled for. */
@@ -3811,6 +3820,7 @@ static JSValue kj_returned(kjfunc *k, int status)
 {
     kj_put_arrays(k);
     k->hits++;
+    k->streak = 0;
     k->frame = NULL;
     return status == IR_STOP    ? JS_EXCEPTION
            : k->ret == KR_UNDEF ? JS_UNDEFINED
@@ -3818,16 +3828,16 @@ static JSValue kj_returned(kjfunc *k, int status)
 }
 
 /* After a run of k, the code of the function fo or of its loop at head, that failed a guard (status -1) or left
-   (IR_BAIL): the frames of its exit, n in *nlev, or NULL for none. A run that left after it did enough work (kept) is
-   a hit, else a miss. Compiled code whose guards keep failing, or whose runs keep leaving early, costs each entry a
-   check and each exit the work of its frames: it is freed, and *drop is 1, or 2 when its runs mostly left (a new
-   compile would take the same path out). */
-static kjframe *kj_left(kjfunc *k, JSObject *fo, int head, int status, int kept, int *nlev, int *drop)
+   (IR_BAIL), with the interrupt counter at `counter` when its code began: the frames of its exit, n in *nlev, or NULL
+   for none. An exit kept the work of the code, a hit, when the code polled at loop heads KJ_LOOP_RUN times or more
+   (once at each arrival at a loop head and at each jump back; a poll that ran out set the counter back up, which makes
+   the count negative); else the entry and the exit cost more than the interpreter would, a miss. Compiled code that keeps missing is freed, and *drop says what comes next (KD_). */
+static kjframe *kj_left(kjfunc *k, JSObject *fo, int head, int status, int counter, int *nlev, int *drop)
 {
     JSContext *ctx = k->ctx;
     kexit *e = status == IR_BAIL ? &k->exits[k->env.exit] : NULL;
     *nlev = e ? e->nlev : 0;
-    *drop = 0;
+    *drop = KD_KEEP;
     kjframe *fr = *nlev ? kj_frames(k, e) : NULL;
     k->frame = NULL;
     /* exit 0 runs the call again: the variables keep their arrays */
@@ -3838,8 +3848,10 @@ static kjframe *kj_left(kjfunc *k, JSObject *fo, int head, int status, int kept,
                e->why ? e->why : "");
     if (e)
         e->taken = 1;
-    if (fr && kept) {
+    int runs = counter - ctx->interrupt_counter;
+    if (fr && (runs < 0 || runs >= KJ_LOOP_RUN)) {
         k->hits++;
+        k->streak = 0;
         return fr;
     }
     k->bails += status == IR_BAIL;
@@ -3847,8 +3859,9 @@ static kjframe *kj_left(kjfunc *k, JSObject *fo, int head, int status, int kept,
     if (status < 0 && !k->hits && !k->bails && k->misses == KJ_MISSED - 1 && (kj_log || kj_report))
         kj_say(ctx, fo, head, "missed", "a guard failed at each of its first %d %s", KJ_MISSED,
                head < 0 ? "calls" : "entries");
-    if (++k->misses > KJ_DROP_MISSES && k->misses > k->hits) {
-        *drop = k->bails * 2 > k->misses ? 2 : 1;
+    k->streak++;
+    if (++k->misses > KJ_DROP_MISSES && (k->misses > k->hits || k->streak > KJ_DROP_MISSES)) {
+        *drop = k->hits > k->misses ? KD_AGAIN : k->bails * 2 > k->misses ? KD_NEVER : KD_RETRY;
         kj_dropped += kj_report != 0;
         if (kj_log || kj_report)
             kj_say(ctx, fo, head, "dropped", "it missed %llu times (%llu left for the interpreter), held %llu times",
@@ -3926,15 +3939,17 @@ static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode 
         *ret = kj_returned(k, status);
         return 1;
     }
-    /* an exit after a loop iteration (the loop heads count the interrupt counter down) kept the work of the code */
     int nlev, drop;
-    kjframe *fr = kj_left(k, p, -1, status, ctx->interrupt_counter != counter, &nlev, &drop);
-    if (drop) {
+    kjframe *fr = kj_left(k, p, -1, status, counter, &nlev, &drop);
+    if (drop != KD_KEEP)
         b->kvik_jit = NULL;
-        if (drop == 2)
-            b->kvik_jit_state = KS_NEVER;
-        else
-            kj_retry(b);
+    if (drop == KD_NEVER) {
+        b->kvik_jit_state = KS_NEVER;
+    } else if (drop == KD_RETRY) {
+        kj_retry(b);
+    } else if (drop == KD_AGAIN) {
+        b->kvik_jit_state = 0;
+        b->kvik_jit_calls &= 0xff000000u;
     }
     if (!fr)
         return 0;
@@ -3972,17 +3987,13 @@ static int kj_run_loop(kjloop *l, JSFunctionBytecode *b, JSStackFrame *sf, JSVal
         *ret = kj_returned(k, status);
         return status == IR_STOP ? 2 : 1;
     }
-    /* An exit kept the work of the code when it went around its loops KJ_LOOP_RUN times or more (each loop head polls
-       once, the head of the entry too; a poll that ran out set the counter back up), else the entry and the exit cost
-       more than the interpreter would. */
-    int runs = counter - ctx->interrupt_counter - 1;
     int nlev, drop;
-    kjframe *fr =
-        kj_left(k, JS_VALUE_GET_OBJ(sf->cur_func), l->head, status, runs < 0 || runs >= KJ_LOOP_RUN, &nlev, &drop);
-    if (drop) {
+    /* the code of a loop starts at the poll of its head */
+    kjframe *fr = kj_left(k, JS_VALUE_GET_OBJ(sf->cur_func), l->head, status, counter - 1, &nlev, &drop);
+    if (drop != KD_KEEP) {
         l->k = NULL;
         l->backs = 0;
-        l->never = drop == 2 || ++l->tries == KJ_TRIES;
+        l->never = drop == KD_NEVER || (drop == KD_RETRY && ++l->tries == KJ_TRIES);
     }
     if (!fr)
         return 0;

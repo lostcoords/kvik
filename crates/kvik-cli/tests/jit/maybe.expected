@@ -14,3 +14,7 @@ first 2 -1 0
 more 90 99 1 -1
 more 90 99 1 -1
 more 90 99 1 -1
+joined [ 2, 3, false ] [ 1, 7, true ] [ 2, 5, false ]
+joined [ 2, 3, false ] [ 1, 7, true ] [ 2, 5, false ]
+joined [ 2, 3, false ] [ 1, 7, true ] [ 2, 5, false ]
+joined [ 2, 3, false ] [ 1, 7, true ] [ 2, 5, false ]

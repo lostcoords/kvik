@@ -67,18 +67,15 @@ static int *loop_weights(const irop *ops, size_t n)
 static int uses(const irop *o, uint16_t *out)
 {
     switch (o->kind) {
-    case IR_MOV: case IR_NEG: case IR_ABS: case IR_CALL1:
+    case IR_MOV: case IR_NEG: case IR_ABS: case IR_CALL1: case IR_LOADJ: case IR_LOADA:
         out[0] = o->d; out[1] = o->a; return 2;
     case IR_ADD: case IR_SUB: case IR_MUL: case IR_DIV: case IR_CALL2:
     case IR_MIN: case IR_MAX: case IR_AND: case IR_OR: case IR_SHL:
-    case IR_XOR: case IR_SAR: case IR_SHR: case IR_IMUL:
+    case IR_XOR: case IR_SAR: case IR_SHR: case IR_IMUL: case IR_LOADI: case IR_CHAR:
         out[0] = o->d; out[1] = o->a; out[2] = o->b; return 3;
-    case IR_LOADI: case IR_CHAR: out[0] = o->d; out[1] = o->a; out[2] = o->b; return 3;
-    case IR_LOADJ: out[0] = o->d; out[1] = o->a; return 2;
     case IR_LEN: out[0] = o->d; return 1;
     case IR_STOREI: case IR_STOREJ: out[0] = o->a; out[1] = o->b; return 2;
     case IR_FILL: out[0] = o->a; return 1;
-    case IR_LOADA: out[0] = o->d; out[1] = o->a; return 2;
     case IR_JNOT: out[0] = o->a; out[1] = o->b; return 2;
     case IR_JFALSE: case IR_RET: out[0] = o->a; return 1;
     default: return 0;
@@ -95,10 +92,16 @@ static int by_start(const void *a, const void *b)
     return ((const range *)a)->start - ((const range *)b)->start;
 }
 
+/* Whether an op of this kind may leave for the interpreter: at exit t of the op, or by a bail (exit 0). */
+static int may_exit(uint32_t kind)
+{
+    return kind == IR_LEAVE || kind == IR_LOADJ || kind == IR_STOREJ;
+}
+
 /* The exit of op o, or NULL: an exit reads its registers there. */
 static const irexit *exit_of(const irop *o, const irexit *exits)
 {
-    return (o->kind == IR_LEAVE || o->kind == IR_LOADJ || o->kind == IR_STOREJ) && o->t ? &exits[o->t] : NULL;
+    return may_exit(o->kind) && o->t ? &exits[o->t] : NULL;
 }
 
 /* Linear scan: assign CPU float registers to VM registers. */
@@ -108,7 +111,7 @@ static void allocate(const irop *ops, size_t n, const int *lw, int nregs, const 
     int *first = ir_must(malloc(nregs * sizeof(int) + 1)), *last = ir_must(malloc(nregs * sizeof(int) + 1));
     int *weight = ir_must(calloc(nregs + 1, sizeof(int)));
     range *rs = ir_must(malloc(nregs * sizeof(range) + 1));
-    range **holder = ir_must(calloc(SLJIT_NUMBER_OF_FLOAT_REGISTERS + 2, sizeof(range *)));
+    range **holder = ir_must(calloc(SLJIT_NUMBER_OF_FLOAT_REGISTERS, sizeof(range *)));
     for (int v = 0; v < nregs; v++) {
         first[v] = livein[v] ? 0 : INT32_MAX;
         last[v] = -1;
@@ -169,7 +172,7 @@ static void allocate(const irop *ops, size_t n, const int *lw, int nregs, const 
     for (int i = 0; i < nr; i++) {
         range *r = &rs[i];
         /* Free the registers whose range ended. */
-        for (int s = 0; s < SLJIT_NUMBER_OF_FLOAT_REGISTERS + 2; s++)
+        for (int s = 0; s < SLJIT_NUMBER_OF_FLOAT_REGISTERS; s++)
             if (holder[s] && holder[s]->end < r->start)
                 holder[s] = NULL;
         /* A range with no call prefers a scratch register, and keeps the saved ones for those that need them. */
@@ -244,9 +247,8 @@ static void to_int32_slow(ctx *x)
     sljit_emit_op2(c, SLJIT_SHL, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R2, 0);
     struct sljit_jump *positive = sljit_emit_cmp(c, SLJIT_SIG_GREATER_EQUAL, SLJIT_R1, 0, SLJIT_IMM, 0);
     sljit_emit_op2(c, SLJIT_SUB, SLJIT_R0, 0, SLJIT_IMM, 0, SLJIT_R0, 0);
-    sljit_set_label(positive, sljit_emit_label(c));
-    sljit_emit_op1(c, SLJIT_MOV_S32, SLJIT_R0, 0, SLJIT_R0, 0);
     struct sljit_label *done = sljit_emit_label(c);
+    sljit_set_label(positive, done);
     sljit_set_label(zero, done);
     sljit_emit_op_src(c, SLJIT_FAST_RETURN, SLJIT_MEM1(SLJIT_S0), offsetof(irenv, link));
 }
@@ -371,7 +373,9 @@ static void take_exit(ctx *x, const irop *o, const irexit *exits)
     sljit_set_label(sljit_emit_jump(c, SLJIT_JUMP), x->bail);
 }
 
-/* The interrupt poll at a loop head: decrement the counter, and when it reaches 0, fast-call the shared poll. */
+/* The interrupt poll at a loop head: decrement the counter, and when it reaches 0, fast-call the shared poll, and
+   leave with IR_STOP when it says so. The branch to the stop is here, after the return of the call: a jump out of the
+   subroutine would leave its return address on a shadow stack (CET, GCS). */
 static void poll(ctx *x)
 {
     struct sljit_compiler *c = x->c;
@@ -381,10 +385,12 @@ static void poll(ctx *x)
     sljit_emit_op1(c, SLJIT_MOV32, SLJIT_MEM1(SLJIT_R0), 0, SLJIT_R1, 0);
     struct sljit_jump *go = sljit_emit_cmp(c, SLJIT_SIG_GREATER | SLJIT_32, SLJIT_R1, 0, SLJIT_IMM, 0);
     sljit_set_label(sljit_emit_jump(c, SLJIT_FAST_CALL), x->poll);
+    sljit_set_label(sljit_emit_cmp(c, SLJIT_NOT_EQUAL | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, 0), x->stop);
     sljit_set_label(go, sljit_emit_label(c));
 }
 
-/* The shared poll: the scratch float registers wait in the save area after the VM registers. */
+/* The shared poll: the scratch float registers wait in the save area after the VM registers. Returns the result of the
+   poll in R0: non-zero to stop. */
 static void poll_shared(ctx *x, int nregs, int fscratch)
 {
     struct sljit_compiler *c = x->c;
@@ -395,7 +401,6 @@ static void poll_shared(ctx *x, int nregs, int fscratch)
     sljit_emit_op1(c, SLJIT_MOV_P, SLJIT_R0, 0, SLJIT_S0, 0);
     sljit_emit_op1(c, SLJIT_MOV_P, SLJIT_R1, 0, SLJIT_MEM1(SLJIT_S0), offsetof(irenv, poll));
     sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS1(W, P), SLJIT_R1, 0);
-    sljit_set_label(sljit_emit_cmp(c, SLJIT_NOT_EQUAL | SLJIT_32, SLJIT_R0, 0, SLJIT_IMM, 0), x->stop);
     for (int r = 2; r < fscratch; r++)
         sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR(r), 0, SLJIT_MEM1(SLJIT_S1), (sljit_sw)(nregs + r) * 8);
     sljit_emit_op_src(c, SLJIT_FAST_RETURN, SLJIT_MEM1(SLJIT_S0), offsetof(irenv, link));
@@ -428,7 +433,7 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
     for (size_t k = 0; k < n; k++) {
         uint32_t kd = ops[k].kind;
         loops |= (target[k] & 2) != 0;
-        bails |= kd == IR_LOADJ || kd == IR_LEAVE || kd == IR_STOREJ;
+        bails |= may_exit(kd);
         ints |= (kd >= IR_AND && kd <= IR_IMUL) ||
                 (kd == IR_STOREI && arr_type[ops[k].c] != IRA_F32 && arr_type[ops[k].c] != IRA_F64 && arr_type[ops[k].c] != IRA_U8C);
     }
@@ -615,8 +620,9 @@ int kj_codegen(const irop *ops, size_t n, int nregs, const uint8_t *livein, cons
             sljit_set_label(out, leave);
             sljit_set_label(other, leave);
             take_exit(&x, o, exits);
-            sljit_set_label(stored, sljit_emit_label(c));
-            sljit_set_label(done, sljit_emit_label(c));
+            struct sljit_label *end = sljit_emit_label(c);
+            sljit_set_label(stored, end);
+            sljit_set_label(done, end);
             break;
         }
         case IR_STOREI: {

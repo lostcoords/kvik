@@ -15,6 +15,11 @@ static inline void *ir_must(void *p)
     return p;
 }
 
+/* The ops. Registers hold doubles. The register allocation of codegen.c holds two rules of the code that compile.c
+   writes: each register is written before it is read, in the order of the ops, unless it is read at entry (livein);
+   and each loop head is first reached from above, by the op before it or a jump forward. IR_LOADI, IR_STOREI, and
+   IR_FILL take a typed-array slot, IR_CHAR a string slot, and IR_LOADJ, IR_STOREJ, and IR_LOADA a plain-array or
+   record slot. */
 enum {
     IR_MOV, IR_ADD, IR_SUB, IR_MUL, IR_DIV, IR_NEG, IR_ABS,
     IR_CALL1, IR_CALL2, IR_LOADI, IR_STOREI, IR_FILL,
@@ -32,7 +37,6 @@ enum {
                  or a plain object (its property values) of the kind of slot c (fn checks it, as an entry does), else
                  d = 0 */
 };
-
 
 /* The conditions of IR_JNOT, in the c field. */
 enum { IRC_LT, IRC_LE, IRC_GT, IRC_GE, IRC_EQ, IRC_NE };
