@@ -55,11 +55,12 @@ and how much it compiles, are in the comment at the top of `crates/kvik-engine-s
 - `--jitless` runs every function in the interpreter, as `node --jitless` does.
 - `--jit-report` prints a report to stderr at exit: the share of samples in compiled code, in the interpreter, and in
   native code, then the 20 functions with the most samples in the interpreter, each with the last decision of the JIT
-  about it, such as `not compiled: a generator or an async function`. A sample is taken about every 10000 calls and loop
-  iterations, so the report counts work, not time (a C function such as a regular expression is not in it), and is the
-  same at each run of a program. The entry of a function that native code calls, such as a callback of `map`, counts
-  as native code. A second line counts the compiles: tried, compiled, dropped, their time, and the most machine code
-  held at once.
+  about it, such as `not compiled: a generator or an async function`. A function with no name in the source, such as a
+  method or an arrow function in a field, shows the name that its field gives it. A sample is taken about every 10000
+  calls and loop iterations, so the report counts work, not time (a C function such as a regular expression is not in
+  it), and is the same at each run of a program. The entry of a function that native code calls, such as a callback of
+  `map`, counts as native code. A second line counts the compiles: tried, compiled, dropped, their time, and the most
+  machine code held at once.
 
 ### Exit codes
 

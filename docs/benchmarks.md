@@ -454,6 +454,36 @@ Apple arm64, release profile, 3 runs, Node 26.10.0. Median frames, and median CP
 radar is below the cap on kvik: its `noise` makes a closure, which keeps it in the interpreter (KVIK-98). shader is
 below the cap on Node.
 
+### Where the time goes (9a6f0b38, 2026-12-12)
+
+Apple arm64, release profile, 2 runs, Node 26.10.0. Median frames, median CPU seconds, and the share of the work in
+compiled code (`--jit-report`, 4 s).
+
+| Example | kvik frames | kvik CPU s | Node frames | Node CPU s | compiled |
+| --- | --- | --- | --- | --- | --- |
+| fluid | 180 | 1.77 | 181 | 1.55 | 100% |
+| ink | 175 | 1.46 | 177 | 1.46 | 99% |
+| earth | 180 | 2.26 | 180 | 1.53 | 96% |
+| shader | 181 | 2.30 | 142 | 3.15 | 100% |
+| koi | 181 | 1.40 | 181 | 1.55 | 98% |
+| maze | 181 | 1.37 | 181 | 1.50 | 98% |
+| radar | 169 | 1.67 | 180 | 1.55 | 91% |
+| desktop | 181 | 1.35 | 181 | 1.39 | 98% |
+| fireworks | 180 | 1.49 | 181 | 1.33 | 90% |
+
+Each example runs 90% or more of its work in compiled code, so the gap to Node is no longer what the JIT leaves out.
+`sample` of a build with symbols (busy samples of earth, fluid, radar, fireworks) shows where the time goes:
+
+- libm, 14 to 40%: `%` calls `fmod` and `**` calls `pow` in compiled code. `i % 7` takes 103 ms for 5 million
+  iterations, against 94 ms in the interpreter, which has a path for two ints, and 5 ms on Node; `x ** 2` takes 43 ms
+  against 5 ms. V8 lowers `%` of two int32 values to an integer remainder (`VisitSpeculativeNumberModulus` in
+  `src/compiler/simplified-lowering.cc`), and makes `x ** 2` a multiplication only because its runtime `pow` does the
+  same (v8 commit cc4e1a66, chromium:382310350): on macOS `pow(x, 2)` differs from `x * x` for 0.135% of random
+  doubles.
+- The entries from the interpreter, 15 to 21% (`JS_CallInternal` and the guards of `kj_enter`): radar's `noise` makes
+  a closure, so the loops around it enter compiled code and leave it again at each call.
+- `write`: the terminal. kvik writes the bytes that Node writes (fireworks: 53.2 MB against 52.7 MB in 4 s).
+
 ## kvik, Node, and Bun
 
 `mise run bench-runtimes` compares the three runtimes on the work of a CLI. It builds a release kvik, pins Node and Bun

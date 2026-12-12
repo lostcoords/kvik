@@ -46,6 +46,13 @@ the rest.
 - Break each new guard and each new path on purpose, one at a time (a script that replaces one line of a copy of
   `compile.c`, builds, runs `cargo test --release -p kvik-cli --test tests jit::`, and restores it): a test must fail
   for each break. A break that no output can show (a refusal that only moves where the code leaves) needs no test.
+  Rebuild after the last break: the binary in `target/release` is still the broken one.
+- A change that must keep what the JIT decides (a refactor, a cleanup): the log of every decision, with the ops,
+  registers, and bytes of each compiled function, stays the same. Run `$V jit-log <folder>` with
+  `KVIK_BIN=<release kvik of main>`, then with the new release kvik into another folder, and `diff -r` the two: it
+  covers each script of `tests/jit` (with the default `KVIK_JIT_MIN_OPS` and with 0) and 30 fuzz programs. Each line
+  that differs must be one that the change means to make. A failed build leaves the old binary in place: check that
+  `cargo build` passed before you compare.
 - The differential fuzzer: `mise run fuzz-jit` (random seeds; CI runs it on Linux x86-64 and arm64). New features
   get new shapes in `tests/jit/fuzz.mjs`, and at least 70% of its functions must compile; check that the functions
   with the new shapes compile too, not only the total.
@@ -58,6 +65,9 @@ the rest.
 ## Gotchas
 
 - `--jit-report` counts work (calls and loop iterations), not time.
+- The log and the report name a function with no name in the source by the name that its field or method gives it
+  (`Function.prototype.name`), else `<anonymous>`. Closures of one function that get different names (made by a
+  factory) are rows of their own.
 - A function compiles at its second call. A hot loop of code that the interpreter runs (a top level, a function
   outside the subset) compiles by itself after 56 jumps back (OSR), except a for-of loop whose iterator is on the stack
   at its jump back: at the top level, or inside another for-of loop (KVIK-99).

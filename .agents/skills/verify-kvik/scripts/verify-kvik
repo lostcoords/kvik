@@ -20,6 +20,8 @@ Usage: verify-kvik <command>
   serve [port]                          Serve "hello from verify-kvik" on 127.0.0.1 (default 8766), in the
                                         foreground: run it as a background job.
   cleanup [run]                         Remove the scratch folders of the run. The evidence stays.
+  jit-log <folder>                      Write the JIT log and output of each script of tests/jit and of 30 fuzz
+                                        programs into <folder>: run it with two binaries and diff the folders.
 Environment: KVIK_BIN chooses the binary (default target/debug/kvik).
 EOF
 }
@@ -103,6 +105,25 @@ case "$command" in
     run=${1:-$(cat "$root/latest")}
     rm -rf "$run"/site "$run"/*/work "$run"/*/cache
     echo "cleaned $run: scratch folders removed, evidence kept"
+    ;;
+
+  jit-log)
+    out=${1:?jit-log needs a folder}
+    jit="$repo/crates/kvik-cli/tests/jit"
+    mkdir -p "$out/programs"
+    for script in "$jit"/*.mjs; do
+      name=$(basename "$script")
+      [[ $name == fuzz.mjs ]] && continue
+      (cd "$jit" && KVIK_JIT_LOG=1 "$binary" "$name" >"$out/$name.default" 2>&1) || echo "exit $?" >>"$out/$name.default"
+      (cd "$jit" && KVIK_JIT_LOG=1 KVIK_JIT_MIN_OPS=0 "$binary" "$name" >"$out/$name.min0" 2>&1) ||
+        echo "exit $?" >>"$out/$name.min0"
+    done
+    for seed in $(seq 1 30); do
+      program="$out/programs/$seed.mjs"
+      "$binary" "$jit/fuzz.mjs" generate "$seed" 200 >"$program"
+      KVIK_JIT_LOG=1 KVIK_JIT_MIN_OPS=0 "$binary" "$program" >"$out/fuzz$seed" 2>&1 || echo "exit $?" >>"$out/fuzz$seed"
+    done
+    echo "wrote $out"
     ;;
 
   *)
