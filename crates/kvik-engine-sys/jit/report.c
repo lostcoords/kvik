@@ -41,21 +41,48 @@ static void kj_report_code(ptrdiff_t delta)
         kj_code_peak = kj_code_now;
 }
 
-/* The function whose compiled code polls, on this thread. */
-static _Thread_local JSFunctionBytecode *kj_running;
+/* The function whose compiled code runs, on this thread. */
+static _Thread_local JSObject *kj_running;
 /* The state of the sequence that spreads the samples (xorshift32, with the same start at each run). */
 static _Thread_local uint32_t kj_spread = 2463534242u;
 
-/* `<name> (<file>:<line>:<column>)` of `b`, with `<top level>` for the top level of a module. */
-static void kj_where(JSContext *ctx, JSFunctionBytecode *b, char *out, size_t size)
+/* The name of the function fo: `<top level>` for the top level of a module, its name in the source, else the own name
+   property that a method or a function in a field gets where it is defined (Function.prototype.name), else
+   `<anonymous>`. Runs no JS and allocates nothing: it runs in the interrupt poll too. */
+static void kj_name(JSContext *ctx, JSObject *fo, char *out, size_t size)
 {
-    char name[64] = "", file[192] = "?";
-    if (b->func_name != JS_ATOM_NULL)
-        JS_AtomGetStr(ctx, name, sizeof name, b->func_name);
+    JSFunctionBytecode *b = fo->u.func.function_bytecode;
+    if (b->func_name == JS_ATOM__eval_) {
+        snprintf(out, size, "<top level>");
+        return;
+    }
+    if (b->func_name != JS_ATOM_NULL) {
+        JS_AtomGetStr(ctx, out, (int)size, b->func_name);
+        return;
+    }
+    JSProperty *pr;
+    JSShapeProperty *prs = find_own_property(&pr, fo, JS_ATOM_name);
+    JSString *p = prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
+                          JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_STRING
+                      ? JS_VALUE_GET_STRING(pr->u.value)
+                      : NULL;
+    size_t n = 0;
+    for (uint32_t i = 0; p && i < p->len && n + UTF8_CHAR_LEN_MAX < size; i++)
+        n += utf8_encode((uint8_t *)out + n, p->is_wide_char ? str16(p)[i] : str8(p)[i]);
+    out[n] = 0;
+    if (!n)
+        snprintf(out, size, "<anonymous>");
+}
+
+/* `<name> (<file>:<line>:<column>)` of the function fo. */
+static void kj_where(JSContext *ctx, JSObject *fo, char *out, size_t size)
+{
+    JSFunctionBytecode *b = fo->u.func.function_bytecode;
+    char name[64], file[192] = "?";
+    kj_name(ctx, fo, name, sizeof name);
     if (b->filename != JS_ATOM_NULL)
         JS_AtomGetStr(ctx, file, sizeof file, b->filename);
-    const char *shown = b->func_name == JS_ATOM__eval_ ? "<top level>" : name[0] ? name : "<anonymous>";
-    snprintf(out, size, "%s (%s:%d:%d)", shown, file, b->line_num, b->col_num);
+    snprintf(out, size, "%s (%s:%d:%d)", name, file, b->line_num, b->col_num);
 }
 
 /* Why the code of `b` never compiles as a whole, whatever its calls, or NULL: only its loops do. */
@@ -132,17 +159,18 @@ static void kvik_jit_sample(JSContext *ctx)
     kj_spread ^= kj_spread >> 17;
     kj_spread ^= kj_spread << 5;
     ctx->interrupt_counter = JS_INTERRUPT_COUNTER_INIT - 500 + (int)(kj_spread % 1001);
-    JSFunctionBytecode *b = kj_running;
-    int compiled = b != NULL;
-    if (!b) {
+    JSObject *fo = kj_running;
+    int compiled = fo != NULL;
+    if (!fo) {
         JSStackFrame *sf = ctx->rt->current_stack_frame;
         JSObject *o = sf && JS_VALUE_GET_TAG(sf->cur_func) == JS_TAG_OBJECT ? JS_VALUE_GET_OBJ(sf->cur_func) : NULL;
         if (o && js_class_has_bytecode(o->class_id))
-            b = o->u.func.function_bytecode;
+            fo = o;
     }
+    JSFunctionBytecode *b = fo ? fo->u.func.function_bytecode : NULL;
     char where[320];
-    if (b)
-        kj_where(ctx, b, where, sizeof where);
+    if (fo)
+        kj_where(ctx, fo, where, sizeof where);
     pthread_mutex_lock(&kj_report_lock);
     kjrow *row = b ? kj_row(where) : NULL;
     if (!row) {

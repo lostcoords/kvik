@@ -326,6 +326,31 @@ fn a_function_past_a_limit_is_refused_for_its_own_reason() {
     }
 }
 
+/// A function with no name in the source takes the one that its field or method gives it, as `Function.prototype.name`
+/// does: the log names a shorthand method, a function and an arrow function in a field, a method of a class, and a
+/// method whose name is not ASCII, and a refusal in an inlined method names that method.
+#[test]
+fn the_log_names_a_method_by_its_field() {
+    let on = on_and_off("names", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in ["area", "scale", "shift", "cells", "größe"] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    assert!(
+        on.stderr
+            .lines()
+            .any(|line| line.starts_with("kvik jit: not compiled framed (") && line.contains(", in label (line 14)")),
+        "{}",
+        on.stderr
+    );
+    assert!(
+        !on.stderr
+            .lines()
+            .any(|line| line.contains("<anonymous>") && line.contains("/names.mjs:")),
+        "{}",
+        on.stderr
+    );
+}
+
 /// A default parameter or a missing argument is undefined until its default: compiled code takes the branch that runs.
 /// Calls with and without the argument of a number default share one code, which is never dropped: `mixed` compiles on a
 /// call without the argument, `wide` (a default past the fourth parameter) on one with it. Null, NaN, and a
@@ -565,8 +590,8 @@ fn booleans_are_returned_and_passed_as_booleans() {
 /// Compiled code leaves for the interpreter in the middle of a call, and the interpreter goes on with the frames that
 /// the code had, one for each inlined function: their variables, written parameters, fields and captured variables
 /// written before the exit, a let in its dead zone, comparisons, strings, and Math functions on the stack, a tail call,
-/// and an error that names the inlined callers. A var that a loop wrote, which compiled code never read, makes the
-/// call start again instead.
+/// and an error that names the inlined callers. A var that a loop wrote, which compiled code never read, and a var of
+/// another kind on each path, which `x++` reads after the exit, make the call start again instead.
 #[test]
 fn an_exit_gives_the_interpreter_the_frames_of_the_inlined_functions() {
     let on = on_and_off("exits", &[("KVIK_JIT_MIN_OPS", "0")]);
@@ -575,7 +600,9 @@ fn an_exit_gives_the_interpreter_the_frames_of_the_inlined_functions() {
     ] {
         assert!(left_at(&on, function, false), "{function}:\n{}", on.stderr);
     }
-    assert!(left_at(&on, "carry", true), "{}", on.stderr);
+    for function in ["carry", "bump"] {
+        assert!(left_at(&on, function, true), "{function}:\n{}", on.stderr);
+    }
 }
 
 /// Whether the log says that `function` left its compiled code at exit 0 (the call starts again) or at another exit
@@ -604,9 +631,9 @@ fn exits_rebuild_every_frame_and_only_an_early_one_is_a_miss() {
     assert!(logged(&on, "dropped", "early"), "{}", on.stderr);
 }
 
-/// The report of `--jit-report` names the functions that ran most in the interpreter, each with the reason that it did
-/// not compile and the decision about each of its loops, and leaves out a hot function that compiled. With `--jitless`,
-/// that function is in it too.
+/// The report of `--jit-report` names the functions that ran most in the interpreter, a method by the name that its
+/// object gives it, each with the reason that it did not compile and the decision about each of its loops, and leaves
+/// out a hot function that compiled. With `--jitless`, that function is in it too.
 #[test]
 fn the_report_names_the_hot_functions_of_the_interpreter_and_why() {
     let report = |flags: &[&str]| {
@@ -635,6 +662,16 @@ fn the_report_names_the_hot_functions_of_the_interpreter_and_why() {
     let (stdout, on) = report(&["--jit-report"]);
     assert!(stdout.ends_with("[ '--jit-report' ]\n"), "{stdout}");
     assert!(on.starts_with("kvik jit report: "), "{on}");
+    let compiled_share: u32 = on[..on.find("% in compiled code").unwrap()]
+        .rsplit(' ')
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        compiled_share > 0,
+        "the samples of compiled code count as compiled: {on}"
+    );
     let compiles = on
         .lines()
         .find(|line| line.starts_with("kvik jit compiles: "))
@@ -664,6 +701,10 @@ fn the_report_names_the_hot_functions_of_the_interpreter_and_why() {
     );
     assert_eq!(line(&on, "add"), None, "{on}");
     assert_eq!(on.matches("%  <anonymous> (").count(), 2, "{on}");
+    assert!(
+        line(&on, "corners").is_some_and(|verdict| verdict.starts_with("not compiled: a generator")),
+        "{on}"
+    );
 
     let (_, off) = report(&["--jitless", "--jit-report"]);
     assert_eq!(

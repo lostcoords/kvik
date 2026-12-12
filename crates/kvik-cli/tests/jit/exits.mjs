@@ -52,3 +52,7 @@ for (let k = 0; k < 3; k++) console.log(again(f64, 1, 3), again(f64, 9, 3))
 // A parameter that the code wrote goes to the interpreter with its new value.
 function doubled(a, i) { i = i * 2; const x = a[i]; return x === undefined ? i : x }
 for (let k = 0; k < 3; k++) console.log(doubled(f64, 1), doubled(f64, 4))
+
+// A var of another kind on each path, which x++ reads after the exit: the call starts again, so x keeps its value.
+function bump(a, i, flag) { var x; if (flag) x = 1; else x = "5"; if (a[i] > 0) { Array.of(1); x++; return x } return 0 }
+for (let k = 0; k < 3; k++) console.log(bump(f64, 1, true), bump(f64, 0, true), bump(f64, 2, false))
