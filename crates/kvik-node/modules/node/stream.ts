@@ -152,6 +152,7 @@ interface Options {
   write?: (this: Writable, chunk: Chunk, encoding: string, callback: Callback) => void;
   writev?: (this: Writable, chunks: Pending[], callback: Callback) => void;
   final?: (this: Writable, callback: Callback) => void;
+  construct?: (this: Streaming, callback: Callback) => void;
   destroy?: (this: Streaming, error: Error | null, callback: Callback) => void;
   transform?: (this: Transforming, chunk: Chunk, encoding: string, callback: TransformCallback) => void;
   flush?: (this: Transforming, callback: TransformCallback) => void;
@@ -167,6 +168,8 @@ interface Streaming extends EventEmitter {
   destroy: (error?: Error | null, callback?: Callback) => this;
   // biome-ignore lint/style/useConsistentMethodSignatures: subclasses override this prototype method.
   _destroy(error: Error | null, callback: Callback): void;
+  // biome-ignore lint/style/useConsistentMethodSignatures: subclasses override this prototype method.
+  _construct?(callback: Callback): void;
 }
 
 /** A readable stream. */
@@ -257,7 +260,11 @@ const multipleCallback = (): Error => coded(Error, "ERR_MULTIPLE_CALLBACK", "Cal
 const invalidChunk = (chunk: unknown): Error =>
   invalidArgType("chunk", "of type string or an instance of Buffer, TypedArray, or DataView", chunk);
 
-/** Destroy `this`: set the error, call `_destroy`, and emit `error` and `close` in a later tick. */
+/** The event that a stream emits when its `_construct` ends after a `destroy`. */
+const constructedAfterDestroy = Symbol("constructedAfterDestroy");
+
+/** Destroy `this`: set the error, call `_destroy` once the stream is constructed, and emit `error` and `close` in a
+ * later tick. */
 function destroy(this: Streaming, error?: Error | null, callback?: Callback): Streaming {
   const r = this._readableState;
   const w = this._writableState;
@@ -268,6 +275,18 @@ function destroy(this: Streaming, error?: Error | null, callback?: Callback): St
   setErrored(error, w, r);
   if (w) w.destroyed = true;
   if (r) r.destroyed = true;
+  if ((w ?? r)?.constructed === false) {
+    this.once(constructedAfterDestroy, (failure?: Error | null) => callDestroy(this, error ?? failure, callback));
+  } else {
+    callDestroy(this, error, callback);
+  }
+  return this;
+}
+
+/** Call `_destroy` of `stream`, then emit `error` and `close` in a later tick. */
+function callDestroy(stream: Streaming, error: Error | null | undefined, callback?: Callback): void {
+  const r = stream._readableState;
+  const w = stream._writableState;
   let called = false;
   const done: Callback = (failure) => {
     if (called) return;
@@ -276,15 +295,53 @@ function destroy(this: Streaming, error?: Error | null, callback?: Callback): St
     if (w) w.closed = true;
     if (r) r.closed = true;
     if (typeof callback === "function") callback(failure);
-    if (failure) nextTick(emitErrorClose, this, failure);
-    else nextTick(emitClose, this);
+    if (failure) nextTick(emitErrorClose, stream, failure);
+    else nextTick(emitClose, stream);
   };
   try {
-    this._destroy(error ?? null, done);
+    stream._destroy(error ?? null, done);
   } catch (failure) {
     done(failure as Error);
   }
-  return this;
+}
+
+/** Run `_construct` of `stream` in a later tick, and hold its reads and writes until it calls back. */
+function construct(stream: Streaming): void {
+  if (typeof stream._construct !== "function") return;
+  const r = stream._readableState;
+  const w = stream._writableState;
+  if (r) r.constructed = false;
+  if (w) w.constructed = false;
+  nextTick(callConstruct, stream);
+}
+
+function callConstruct(stream: Streaming): void {
+  let called = false;
+  const onConstruct = (error?: Error | null): void => {
+    if (called) {
+      errorOrDestroy(stream, error ?? multipleCallback());
+      return;
+    }
+    called = true;
+    const r = stream._readableState;
+    const w = stream._writableState;
+    if (r) r.constructed = true;
+    if (w) w.constructed = true;
+    if ((w ?? r)?.destroyed) stream.emit(constructedAfterDestroy, error);
+    else if (error) errorOrDestroy(stream, error, true);
+    else {
+      if (r?.needReadable) maybeReadMore(stream as Reading, r);
+      if (w) {
+        if (!w.writing) clearBuffer(stream as Writing, w);
+        finishMaybe(stream as Writing, w);
+      }
+    }
+  };
+  try {
+    stream._construct?.((error) => nextTick(onConstruct, error));
+  } catch (error) {
+    nextTick(onConstruct, error as Error);
+  }
 }
 
 /** Keep `error` as the error of each side that has none. */
@@ -443,9 +500,11 @@ function Readable(this: Reading, options?: Options): Reading | undefined {
   if (options) {
     if (typeof options.read === "function") this._read = options.read;
     if (typeof options.destroy === "function") this._destroy = options.destroy;
+    if (typeof options.construct === "function") this._construct = options.construct;
     if (options.signal && !isDuplex) bindSignal(this, options.signal);
   }
   Stream.call(this, options);
+  construct(this);
   return undefined;
 }
 Object.setPrototypeOf(Readable.prototype, Stream.prototype);
@@ -1370,9 +1429,11 @@ function Writable(this: Writing, options?: Options): Writing | undefined {
     if (typeof options.writev === "function") this._writev = options.writev;
     if (typeof options.destroy === "function") this._destroy = options.destroy;
     if (typeof options.final === "function") this._final = options.final;
+    if (typeof options.construct === "function") this._construct = options.construct;
     if (options.signal) bindSignal(this, options.signal);
   }
   Stream.call(this, options);
+  construct(this);
   return undefined;
 }
 Object.setPrototypeOf(Writable.prototype, Stream.prototype);
@@ -1857,11 +1918,13 @@ function Duplex(this: Reading & Writing, options?: Options): (Reading & Writing)
     if (typeof options.writev === "function") this._writev = options.writev;
     if (typeof options.destroy === "function") this._destroy = options.destroy;
     if (typeof options.final === "function") this._final = options.final;
+    if (typeof options.construct === "function") this._construct = options.construct;
     if (options.signal) bindSignal(this, options.signal);
   } else {
     this.allowHalfOpen = true;
   }
   Stream.call(this, options);
+  construct(this);
   return undefined;
 }
 Object.setPrototypeOf(Duplex.prototype, Readable.prototype);
