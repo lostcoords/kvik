@@ -36,8 +36,7 @@ pub fn folder(name: &str) -> PathBuf {
         .unwrap_or_else(|error| panic!("cannot canonicalize test folder {}: {error}", folder.display()))
 }
 
-/// Remove each `kvik-tests-<pid>` folder of the temporary folder whose process has ended, and skip a folder that
-/// cannot be removed.
+/// Remove each `kvik-tests-<pid>` folder of the temporary folder whose process has ended.
 pub fn remove_folders_of_ended_processes() {
     let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
         return;

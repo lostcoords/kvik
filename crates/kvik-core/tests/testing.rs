@@ -2,17 +2,22 @@
 #![cfg(feature = "testing")]
 
 #[test]
-fn the_sweep_removes_the_folders_of_ended_processes_and_keeps_its_own() {
-    let mut child = std::process::Command::new("true").spawn().unwrap();
-    let ended = std::env::temp_dir().join(format!("kvik-tests-{}", child.id()));
-    child.wait().unwrap();
-    std::fs::create_dir_all(ended.join("left")).unwrap();
+fn the_sweep_removes_the_folders_of_ended_processes_and_keeps_those_of_running_ones() {
+    let mut ended = std::process::Command::new("true").spawn().unwrap();
+    let ended_folder = std::env::temp_dir().join(format!("kvik-tests-{}", ended.id()));
+    ended.wait().unwrap();
+    std::fs::create_dir_all(ended_folder.join("left")).unwrap();
+    let mut running = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+    let running_folder = std::env::temp_dir().join(format!("kvik-tests-{}", running.id()));
+    std::fs::create_dir_all(&running_folder).unwrap();
 
-    let own = kvik_core::testing::folder("sweep");
     kvik_core::testing::remove_folders_of_ended_processes();
 
-    assert!(!ended.exists());
-    assert!(own.exists());
+    assert!(!ended_folder.exists());
+    assert!(running_folder.exists());
+    running.kill().unwrap();
+    running.wait().unwrap();
+    std::fs::remove_dir_all(running_folder).unwrap();
 }
 
 #[test]
