@@ -484,6 +484,13 @@ Each example runs 90% or more of its work in compiled code, so the gap to Node i
   a closure, so the loops around it enter compiled code and leave it again at each call.
 - `write`: the terminal. kvik writes the bytes that Node writes (fireworks: 53.2 MB against 52.7 MB in 4 s).
 
+### Closures that the JIT inlines (KVIK-98, 2026-12-12)
+
+radar's `noise` makes a closure and calls it six times; it runs at the start and at each resize (the rag texture and
+the survey of the ground). The same work alone, for 200x120 pixels (`noise` with its closure): kvik 219-238 ms before,
+39 ms after on an idle machine (the same code with the closure written as a top-level function: 60 ms before; Node:
+24 ms). radar runs 94% of its work in compiled code, from 91%.
+
 ## kvik, Node, and Bun
 
 `mise run bench-runtimes` compares the three runtimes on the work of a CLI. It builds a release kvik, pins Node and Bun

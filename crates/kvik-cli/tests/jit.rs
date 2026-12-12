@@ -344,6 +344,30 @@ fn a_function_past_a_limit_is_refused_for_its_own_reason() {
     }
 }
 
+/// A closure that a function makes and only calls is inlined (KVIK-98): it reads and writes the variables of its maker,
+/// a value read before its write keeps the old value, also when the write is on one path of the closure only, and in a
+/// parameter of an inlined function that holds the variable,
+/// a parameter that only a closure writes does not write the variable that the caller gave, and nested closures read the variables of the outer function. At an exit, the frame of the maker makes the closure
+/// again, with its name and the variables that the code wrote, one object for the variables that held it. A closure
+/// that escapes (returned, in a field, given to native code) keeps its maker in the interpreter.
+#[test]
+fn a_closure_that_the_code_makes_and_calls_is_inlined() {
+    let on = on_and_off("closures", &[("KVIK_JIT_MIN_OPS", "0")]);
+    for function in [
+        "noise", "count", "order", "branch", "assigned", "passed", "caller", "nested", "deep", "exits",
+    ] {
+        assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
+    }
+    assert!(left_at(&on, "exits", false), "{}", on.stderr);
+    for (function, reason) in [
+        ("escapes", "a return of a value that is not a number"),
+        ("field", "a field of an object literal outside the subset"),
+        ("native", "a property read outside the subset"),
+    ] {
+        assert!(refused(&on, function, reason), "{function}: {}", on.stderr);
+    }
+}
+
 /// A function with no name in the source takes the one that its field or method gives it, as `Function.prototype.name`
 /// does: the log names a shorthand method, a function and an arrow function in a field, a method of a class, and a
 /// method whose name is not ASCII, and a refusal in an inlined method names that method.

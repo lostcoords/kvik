@@ -46,12 +46,11 @@ static _Thread_local JSObject *kj_running;
 /* The state of the sequence that spreads the samples (xorshift32, with the same start at each run). */
 static _Thread_local uint32_t kj_spread = 2463534242u;
 
-/* The name of the function fo: `<top level>` for the top level of a module, its name in the source, else the own name
-   property that a method or a function in a field gets where it is defined (Function.prototype.name), else
-   `<anonymous>`. Runs no JS and allocates nothing: it runs in the interrupt poll too. */
-static void kj_name(JSContext *ctx, JSObject *fo, char *out, size_t size)
+/* The name of the function of bytecode b, whose object is fo or NULL: `<top level>` for the top level of a module, its
+   name in the source, else the own name property that a method or a function in a field gets where it is defined
+   (Function.prototype.name), else `<anonymous>`. Runs no JS and allocates nothing: it runs in the interrupt poll too. */
+static void kj_name(JSContext *ctx, JSFunctionBytecode *b, JSObject *fo, char *out, size_t size)
 {
-    JSFunctionBytecode *b = fo->u.func.function_bytecode;
     if (b->func_name == JS_ATOM__eval_) {
         snprintf(out, size, "<top level>");
         return;
@@ -61,7 +60,7 @@ static void kj_name(JSContext *ctx, JSObject *fo, char *out, size_t size)
         return;
     }
     JSProperty *pr;
-    JSShapeProperty *prs = find_own_property(&pr, fo, JS_ATOM_name);
+    JSShapeProperty *prs = fo ? find_own_property(&pr, fo, JS_ATOM_name) : NULL;
     JSString *p = prs && (prs->flags & JS_PROP_TMASK) == JS_PROP_NORMAL &&
                           JS_VALUE_GET_TAG(pr->u.value) == JS_TAG_STRING
                       ? JS_VALUE_GET_STRING(pr->u.value)
@@ -79,7 +78,7 @@ static void kj_where(JSContext *ctx, JSObject *fo, char *out, size_t size)
 {
     JSFunctionBytecode *b = fo->u.func.function_bytecode;
     char name[64], file[192] = "?";
-    kj_name(ctx, fo, name, sizeof name);
+    kj_name(ctx, b, fo, name, sizeof name);
     if (b->filename != JS_ATOM_NULL)
         JS_AtomGetStr(ctx, file, sizeof file, b->filename);
     snprintf(out, size, "%s (%s:%d:%d)", name, file, b->line_num, b->col_num);

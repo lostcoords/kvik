@@ -10,9 +10,11 @@
    fixed shape, and as the elements of a plain array, plain objects of one shape (records, whose fields are read where
    the shape puts them), object and array literals that stay in the code (values, read by destructuring), Math
    functions, loops (for-of loops over plain arrays, their entries(), and literals of numbers too),
-   calls to other functions of the subset (inlined), `this` in a method call on an object that the code inlined, and
-   captured variables. A local may hold a number or undefined: tests for undefined or null read its flag; other reads
-   leave when it holds undefined. No closures or exceptions.
+   calls to other functions of the subset (inlined), `this` in a method call on an object that the code inlined,
+   captured variables, and closures that the code makes and only calls (inlined: they read and write the variables of
+   their maker, and an exit makes them again in the frame of their maker). A local may hold a number or undefined:
+   tests for undefined or null read its flag; other reads leave when it holds undefined. No closure that escapes (in a
+   field, returned, given to native code), and no exceptions.
 
    Code meets an operation outside the subset, or a read past the end of an array, at an exit: the interpreter goes on
    from there in the frame of the call, with one frame for each inlined function, as compiled code left them.
@@ -78,6 +80,7 @@ static const char *const kj_opnames[OP_COUNT] = {
 #define KJ_MAX_OBJS 16
 #define KJ_MAX_FIELDS 64
 #define KJ_MAX_WIDE 8
+#define KJ_MAX_CLOS 16
 /* Register numbers are 16 bits; the caps keep a huge function (or N^depth inlining) out, and its compile short. */
 #define KJ_MAX_REGS 32768
 #define KJ_MAX_OPS 16384
@@ -121,7 +124,8 @@ typedef enum {
     V_NEXT, V_CATCH, /* the next method of an array iterator, and the catch offset, under it on the stack */
     V_KEEP, /* a variable of the frame of a loop that the code leaves alone: its value at entry, input r */
     V_ENTRIES, /* a.entries of the plain array of slot r, before its call */
-    V_REC /* a plain object of the shape of record slot r, whose fields are the elements of the slot */
+    V_REC, /* a plain object of the shape of record slot r, whose fields are the elements of the slot */
+    V_CLOS /* closure r, which the code made (kclos), and only calls */
 } vkind;
 
 /* A value on the stack of the translation. */
@@ -216,6 +220,15 @@ typedef struct {
     JSObject *expect;
 } kprop;
 
+/* A closure that the code makes (fclosure) and calls, inlined: its bytecode, a constant of the function that made it,
+   and the frame of that function, whose variables it reads. It never leaves the code but at an exit, where the frame of
+   its maker makes it again (kvik_jit_resume). */
+typedef struct {
+    JSFunctionBytecode *b;
+    JSAtom name; /* the name that set_name gives it, an atom of its maker's bytecode, or JS_ATOM_NULL */
+    struct F *maker;
+} kclos;
+
 /* What an entry takes from input i: argument i of a call, or variable i of the frame of a loop (its arguments, then its
    locals). */
 typedef struct {
@@ -271,6 +284,8 @@ typedef struct kjfunc {
     kexit *exits;
     int nexits;
     klit *lits; /* the literals that an exit makes */
+    JSFunctionBytecode *clos[KJ_MAX_CLOS]; /* the closures that an exit makes */
+    JSAtom clos_names[KJ_MAX_CLOS];
     /* What this entry took, which an exit gives the interpreter: the objects, the variables of the captures, and the
        strings of the array slots. */
     JSObject *objs[KJ_MAX_OBJS];
@@ -325,7 +340,11 @@ typedef struct {
     int norder;
     JSString *texts[KJ_MAX_ARRAYS]; /* the array slots of string constants, or NULL */
     JSString *strings[KJ_MAX_ARRAYS]; /* the string of each string slot at compile time */
-    JSObject *in; /* the inlined function that the translation is in, or NULL in the compiled one */
+    JSObject *in; /* the inlined function that the translation is in, or NULL in the compiled one or in a closure */
+    JSFunctionBytecode *inb; /* the bytecode of the inlined function or closure that the translation is in, or NULL */
+    JSAtom inname;           /* the name that set_name gave that closure, or JS_ATOM_NULL */
+    kclos clos[KJ_MAX_CLOS];
+    int nclos;
     klit lits[KJ_MAX_LITS]; /* the object literals that the code makes and never lets go: values, not objects */
     int nlits;
     kprop props[KJ_MAX_PROPS];
@@ -374,6 +393,7 @@ typedef struct F {
                         before the step that it enters at */
     int depth;
     int inl;
+    int clos; /* the closure that this code is, or -1 */
     sv recv; /* `this`: the object that a method call gives, or V_NONE */
     int retlit; /* the object literal that each return of an inlined function gives, or -1 */
     int8_t opaque; /* -1 not known yet; 1: the bytecode has an op through which any variable may be read (kj_dead) */
@@ -466,12 +486,14 @@ __attribute__((format(printf, 2, 3))) static int kj_fail(T *t, const char *fmt, 
         va_start(ap, fmt);
         vsnprintf(t->err, sizeof t->err, fmt, ap);
         va_end(ap);
-        if (t->in) {
+        if (t->inb) {
             char name[64];
-            kj_name(t->ctx, t->in, name, sizeof name);
+            if (t->inname != JS_ATOM_NULL)
+                JS_AtomGetStr(t->ctx, name, sizeof name, t->inname);
+            else
+                kj_name(t->ctx, t->inb, t->in, name, sizeof name);
             size_t n = strlen(t->err);
-            snprintf(t->err + n, sizeof t->err - n, ", in %s (line %d)", name,
-                     t->in->u.func.function_bytecode->line_num);
+            snprintf(t->err + n, sizeof t->err - n, ", in %s (line %d)", name, t->inb->line_num);
         }
     }
     return -1;
@@ -968,7 +990,7 @@ static int kj_truthy(sv v)
     case V_NUM: return v.known ? v.kval : -1;
     case V_UNDEF: case V_NULL: return 0;
     case V_OBJ: case V_ARR: case V_REC: case V_LIT: case V_FUNC: case V_MATHFN: case V_FILL: case V_CHARAT:
-    case V_ENTRIES:
+    case V_ENTRIES: case V_CLOS:
         return 1;
     default: return -1;
     }
@@ -1033,7 +1055,7 @@ static sv kj_assign(T *t, sv *st, int n, uint16_t r, sv v)
 static int kj_held(sv v)
 {
     return v.k != V_NONE && v.k != V_FILL && v.k != V_MATH && v.k != V_MATHFN && v.k != V_CHARAT && v.k != V_ITER &&
-           v.k != V_NEXT && v.k != V_CATCH && v.k != V_CMP && v.k != V_ENTRIES;
+           v.k != V_NEXT && v.k != V_CATCH && v.k != V_CMP && v.k != V_ENTRIES && v.k != V_CLOS;
 }
 
 /* v as a literal holds it: a number in a register of its own, so a later write to the variable that gave it leaves the
@@ -1546,7 +1568,7 @@ static int kj_default(JSFunctionBytecode *b, int i, double *c)
     return set && kj_arg(code[p], code + p + 1) == i && p + short_opcode_info(code[p]).size == end;
 }
 
-static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, const sv *recv, int depth,
+static int kj_translate(T *t, JSObject *fn, int clos, int src, F *up, sv *args, int argc, const sv *recv, int depth,
                         uint16_t *ret, int *ret_kind);
 
 /* Whether op writes a variable and keeps the value on the stack: set_loc, set_arg, set_var_ref. */
@@ -1683,8 +1705,12 @@ static int kj_exit(T *t, F *f, const sv *st, int sp, int pos, const char *why)
         for (int i = 0; i < e->nvars; i++)
             if (e->v[i].k == V_NONE && e->v[i].none == NONE_UNKNOWN && kj_dead(g, e->pc, i))
                 e->v[i] = (sv){.k = V_UNDEF};
-        for (int i = 0; i < e->nvars + e->sp; i++)
+        for (int i = 0; i < e->nvars + e->sp; i++) {
+            /* a closure is made again in the frame of its maker only, whose variables it refers to */
+            if (e->v[i].k == V_CLOS && t->clos[e->v[i].r].maker != g)
+                ok = 0;
             ok &= kj_exit_value(t, e->v[i], NULL, &nregs);
+        }
     }
     if (!ok) {
         for (int i = 0; i < nlev; i++)
@@ -1820,7 +1846,8 @@ static int kj_inline(T *t, F *f, sv *st, int sp, int pos, sv fnv, sv *a, int n, 
     f->cst = st;
     f->csp = sp;
     f->cpc = pos;
-    if (kj_translate(t, fnv.obj, fnv.r, f, a, n, recv, f->depth + 1, &r, &rk))
+    if (kj_translate(t, fnv.k == V_CLOS ? NULL : fnv.obj, fnv.r, fnv.k == V_CLOS ? -1 : fnv.r, f, a, n, recv,
+                     f->depth + 1, &r, &rk))
         return -1;
     if (rk == KR_NONE)
         return 1;
@@ -1828,6 +1855,38 @@ static int kj_inline(T *t, F *f, sv *st, int sp, int pos, sv fnv, sv *a, int n, 
     *res = rk == KR_UNDEF ? (sv){.k = V_UNDEF} : rk == KR_LIT ? (sv){.k = V_LIT, .r = r} : kj_num(r);
     res->isbool = rk == KR_BOOL;
     return 0;
+}
+
+/* Captured variable idx of f, followed through the closures that the code made: a variable of the frame of a maker,
+   whose index it returns with *owner that frame; or -1, with *owner a function of real var_refs and *ref the index
+   there. */
+static int kj_closure_var(T *t, F *f, int idx, F **owner, int *ref)
+{
+    while (f->clos >= 0) {
+        JSClosureVar *cv = &f->b->closure_var[idx];
+        F *maker = t->clos[f->clos].maker;
+        if (cv->closure_type == JS_CLOSURE_ARG)
+            return *owner = maker, cv->var_idx;
+        if (cv->closure_type == JS_CLOSURE_LOCAL)
+            return *owner = maker, maker->nargs + cv->var_idx;
+        idx = cv->var_idx;
+        f = maker;
+    }
+    *owner = f;
+    *ref = idx;
+    return -1;
+}
+
+/* A number of a variable that a closure captures, as a stack value or an argument: a copy of its register, which a
+   write of the closure, on a path that this frame does not see, leaves alone. */
+static sv kj_copy_captured(T *t, F *g, int i, sv v)
+{
+    if (v.k != V_NUM || v.orundef || !kj_captured(g->b, g->nargs, i))
+        return v;
+    sv c = v;
+    c.r = kj_reg(t);
+    kj_emit(t, kj_op(IR_MOV, c.r, v.r, 0));
+    return c;
 }
 
 static int kj_body(T *t, F *f)
@@ -1840,6 +1899,8 @@ static int kj_body(T *t, F *f)
     int dead = 0;
     int cap; /* the capture of a read or write of a captured variable */
     sv cv;   /* the value of a write to it */
+    F *g;    /* a read of variable vi of frame g: this one, or the maker of the closure that this code is */
+    int vi;
 #define REFUSE(x) do { (void)(x); goto refused; } while (0)
 /* an operation outside the subset, which a path that may not run can leave for the interpreter */
 #define LEAVE(x) do { (void)(x); t->leave = 1; goto refused; } while (0)
@@ -1930,7 +1991,24 @@ static int kj_body(T *t, F *f)
             break;
         }
         case OP_push_true: case OP_push_false: PUSH(kj_known(t, op == OP_push_true)); break;
+        case OP_fclosure8: case OP_fclosure: {
+            /* a closure: its bytecode is a constant, inlined at each call; any other use of it stays outside */
+            JSFunctionBytecode *cb = JS_VALUE_GET_PTR(b->cpool[op == OP_fclosure8 ? arg[0] : get_u32(arg)]);
+            if (cb->func_kind != JS_FUNC_NORMAL)
+                LEAVE(kj_fail(t, "a generator or async closure, at %d", pos));
+            if (t->nclos == KJ_MAX_CLOS)
+                REFUSE(kj_fail(t, "too many closures"));
+            t->clos[t->nclos] = (kclos){cb, JS_ATOM_NULL, f};
+            PUSH(((sv){.k = V_CLOS, .r = (uint16_t)t->nclos++}));
+            break;
+        }
         case OP_undefined: PUSH(((sv){.k = V_UNDEF})); break;
+        case OP_set_name:
+            /* the name of a closure, which an exit gives the closure that it makes */
+            if (!sp || st[sp - 1].k != V_CLOS)
+                LEAVE(kj_fail(t, "a name given to a value other than a closure, at %d", pos));
+            t->clos[st[sp - 1].r].name = get_u32(arg);
+            break;
         case OP_object: {
             int l = kj_lit(t, (klit){0});
             if (l < 0)
@@ -2162,19 +2240,21 @@ static int kj_body(T *t, F *f)
         case OP_get_loc: case OP_get_loc_check: case OP_get_loc8:
         case OP_get_loc0: case OP_get_loc1: case OP_get_loc2: case OP_get_loc3:
         case OP_get_arg: case OP_get_arg0: case OP_get_arg1: case OP_get_arg2: case OP_get_arg3: {
-            int i = kj_var(f, op, arg);
-            if (i >= 0 && f->region && t->vcap[i]) {
-                cap = kj_capture(t, KC_IN, i, kj_frame_cell(t->sf, i));
+            g = f;
+            vi = kj_var(f, op, arg);
+        get_local:
+            if (vi >= 0 && g->region && t->vcap[vi]) {
+                cap = kj_capture(t, KC_IN, vi, kj_frame_cell(t->sf, vi));
                 goto get_capture;
             }
-            if (i >= 0 && f->var[i].k == V_KEEP)
+            if (vi >= 0 && g->var[vi].k == V_KEEP)
                 LEAVE(kj_fail(t, "a variable of the frame whose value is outside the subset, at %d", pos));
             /* undefined before an assignment, or a ReferenceError before the initialization */
-            if (i >= 0 && f->var[i].k == V_NONE && f->var[i].none == NONE_UNKNOWN)
-                kj_widen(t, f, i);
-            if (i < 0 || f->var[i].k == V_NONE)
+            if (vi >= 0 && g->var[vi].k == V_NONE && g->var[vi].none == NONE_UNKNOWN)
+                kj_widen(t, g, vi);
+            if (vi < 0 || g->var[vi].k == V_NONE)
                 REFUSE(kj_fail(t, "a variable with no value, or another value on another path, at %d", pos));
-            sv v = f->var[i];
+            sv v = g->var[vi];
             if (v.orundef) {
                 /* a number or undefined: a test for undefined or null reads its flag; any other use takes a number,
                    and leaves for the interpreter on undefined */
@@ -2192,7 +2272,7 @@ static int kj_body(T *t, F *f)
                     v = kj_num(v.r);
                 }
             }
-            PUSH(v);
+            PUSH(kj_copy_captured(t, g, vi, v));
             break;
         }
         case OP_put_loc: case OP_put_loc_check: case OP_put_loc8: case OP_set_loc: case OP_set_loc8:
@@ -2224,18 +2304,21 @@ static int kj_body(T *t, F *f)
             if (v.k == V_NUM)
                 v = kj_assign(t, st, sp, f->home[i], v);
             else if (v.k != V_ARR && v.k != V_STR && v.k != V_OBJ && v.k != V_REC && v.k != V_LIT && v.k != V_UNDEF &&
-                     v.k != V_NULL && v.k != V_FUNC)
+                     v.k != V_NULL && v.k != V_FUNC && v.k != V_CLOS)
                 REFUSE(kj_fail(t, "a variable that takes a value outside the subset, at %d", pos));
             f->var[i] = v;
             if (kj_is_set(op))
-                PUSH(v);
+                PUSH(kj_copy_captured(t, f, i, v));
             break;
         }
 
         case OP_get_var_ref: case OP_get_var_ref_check:
         case OP_get_var_ref0: case OP_get_var_ref1: case OP_get_var_ref2: case OP_get_var_ref3: {
-            int idx = (op >= OP_get_var_ref0 && op <= OP_get_var_ref3) ? op - OP_get_var_ref0 : get_u16(arg);
-            cap = kj_capture(t, f->src, idx, f->var_refs[idx]->pvalue);
+            int idx = (op >= OP_get_var_ref0 && op <= OP_get_var_ref3) ? op - OP_get_var_ref0 : get_u16(arg), ref;
+            vi = kj_closure_var(t, f, idx, &g, &ref);
+            if (vi >= 0)
+                goto get_local;
+            cap = kj_capture(t, g->src, ref, g->var_refs[ref]->pvalue);
         get_capture:
             if (cap < 0)
                 goto refused;
@@ -2259,7 +2342,33 @@ static int kj_body(T *t, F *f)
                       : op >= OP_set_var_ref0 && op <= OP_set_var_ref3 ? op - OP_set_var_ref0
                                                                        : get_u16(arg);
             cv = kj_value(t, POP());
-            cap = kj_capture(t, f->src, idx, f->var_refs[idx]->pvalue);
+            F *owner;
+            int ref, i = kj_closure_var(t, f, idx, &owner, &ref);
+            if (i >= 0 && owner->region && t->vcap[i]) {
+                cap = kj_capture(t, KC_IN, i, kj_frame_cell(t->sf, i));
+                goto put_capture;
+            }
+            if (i >= 0) {
+                /* a variable of the frame that made the closure that this code is: its register, as a write there */
+                sv v = cv;
+                if (kj_wide(t, owner, i) || owner->var[i].k == V_KEEP ||
+                    (owner->var[i].k == V_NONE && owner->var[i].none == NONE_UNINIT))
+                    LEAVE(kj_fail(t, "a write of a closure to a variable of its maker outside the subset, at %d", pos));
+                if (v.k == V_NUM) {
+                    /* no value on a stack, and no argument, holds its register: each read takes a copy */
+                    if (v.r != owner->home[i])
+                        kj_emit(t, kj_op(IR_MOV, owner->home[i], v.r, 0));
+                    v.r = owner->home[i];
+                } else if (v.k != V_ARR && v.k != V_STR && v.k != V_OBJ && v.k != V_REC && v.k != V_LIT &&
+                           v.k != V_UNDEF && v.k != V_NULL && v.k != V_FUNC && v.k != V_CLOS) {
+                    REFUSE(kj_fail(t, "a variable that takes a value outside the subset, at %d", pos));
+                }
+                owner->var[i] = v;
+                if (kj_is_set(op))
+                    PUSH(kj_copy_captured(t, owner, i, v));
+                break;
+            }
+            cap = kj_capture(t, owner->src, ref, owner->var_refs[ref]->pvalue);
         put_capture:
             if (cap < 0)
                 goto refused;
@@ -2717,8 +2826,8 @@ static int kj_body(T *t, F *f)
             if (sp < n + 1)
                 REFUSE(kj_fail(t, "a call with a short stack, at %d", pos));
             sv fnv = st[sp - n - 1];
-            if (fnv.k != V_FUNC)
-                LEAVE(kj_fail(t, "a call of a value that is not a captured JS function, at %d", pos));
+            if (fnv.k != V_FUNC && fnv.k != V_CLOS)
+                LEAVE(kj_fail(t, "a call of a value that is not a captured JS function or a closure, at %d", pos));
             sv res;
             /* a callee that never returns here makes the rest of this path dead */
             if ((dead = kj_inline(t, f, st, sp, pos, fnv, &st[sp - n], n, NULL, &res)) < 0)
@@ -2793,14 +2902,18 @@ static int kj_body(T *t, F *f)
     return 0;
 }
 
-/* Translate fn into t, inlined into up when up is set. An inlined function (ret set) leaves its result in *ret;
-   *ret_kind says what it returns. */
-static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, const sv *recv, int depth,
+/* Translate fn, or closure clos when fn is NULL, into t, inlined into up when up is set. An inlined function (ret set)
+   leaves its result in *ret; *ret_kind says what it returns. */
+static int kj_translate(T *t, JSObject *fn, int clos, int src, F *up, sv *args, int argc, const sv *recv, int depth,
                         uint16_t *ret, int *ret_kind)
 {
-    JSFunctionBytecode *b = fn->u.func.function_bytecode;
+    JSFunctionBytecode *b = fn ? fn->u.func.function_bytecode : t->clos[clos].b;
     JSObject *in = t->in;
+    JSFunctionBytecode *inb = t->inb;
+    JSAtom inname = t->inname;
     t->in = depth ? fn : NULL;
+    t->inb = depth ? b : NULL;
+    t->inname = fn ? JS_ATOM_NULL : t->clos[clos].name;
     /* the code of a loop of a frame: args holds each variable of the frame, and argc counts its arguments */
     int region = !depth && t->sf;
     /* a small function, such as a bounds check, goes two levels deeper (as V8 inlines small functions past its
@@ -2816,6 +2929,8 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
     }
     if (early) {
         t->in = in;
+        t->inb = inb;
+        t->inname = inname;
         return early;
     }
     int len = b->byte_code_len;
@@ -2825,7 +2940,8 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
     f.retlit = -1;
     f.opaque = -1;
     f.b = b;
-    f.var_refs = fn->u.func.var_refs;
+    f.clos = fn ? -1 : clos;
+    f.var_refs = fn ? fn->u.func.var_refs : NULL;
     f.src = src;
     f.up = up;
     f.depth = depth;
@@ -2847,13 +2963,16 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
             f.var[i] = (sv){.k = V_NUM, .r = f.home[i], .orundef = 1, .ur = f.uhome[i]};
         }
     }
-    /* A written parameter gets a register of its own: the caller may pass the register of one of its locals. */
+    /* A written parameter gets a register of its own: the caller may pass the register of one of its locals. So does a
+       parameter that a closure captures, which the closure may write. */
     uint8_t written[KJ_MAX_PARAMS] = {0};
     for (int pos = 0; pos < len; pos += short_opcode_info(b->byte_code_buf[pos]).size) {
         int i;
         if ((kj_access(b->byte_code_buf, pos, f.nargs, &i) & KA_WRITE) && i < f.nargs)
             written[i] = 1;
     }
+    for (int i = 0; i < f.nargs; i++)
+        written[i] |= kj_captured(b, f.nargs, i);
     for (int i = 0; i < f.nargs && !region; i++)
         if (written[i] && f.var[i].k == V_NUM) {
             f.home[i] = kj_reg(t);
@@ -2924,6 +3043,8 @@ static int kj_translate(T *t, JSObject *fn, int src, F *up, sv *args, int argc, 
     free(f.patches);
     free(f.rets);
     t->in = in;
+    t->inb = inb;
+    t->inname = inname;
     return r;
 }
 
@@ -3141,7 +3262,7 @@ static kjfunc *kj_compile_once(JSContext *ctx, JSObject *p, int argc, JSValueCon
         in->isbool = args[i].isbool;
         in->r = args[i].r;
     }
-    if (kj_translate(&t, p, -1, NULL, args, sf ? sf->arg_count : nin, NULL, 0, NULL, &t.k.ret))
+    if (kj_translate(&t, p, -1, -1, NULL, args, sf ? sf->arg_count : nin, NULL, 0, NULL, &t.k.ret))
         goto out;
     /* Exit 0 runs the call again in the interpreter: only exact where no array was written yet on any path. In the code
        of a loop it would throw away the iterations since the entry, and enter again at the next jump back. */
@@ -3232,6 +3353,10 @@ static kjfunc *kj_compile_once(JSContext *ctx, JSObject *p, int argc, JSValueCon
     k->exits = t.exits;
     k->nexits = t.nexits;
     k->lits = kj_copy(t.lits, t.nlits * sizeof(klit));
+    for (int i = 0; i < t.nclos; i++) {
+        k->clos[i] = t.clos[i].b;
+        k->clos_names[i] = t.clos[i].name;
+    }
     t.exits = NULL;
     t.nexits = 0;
     k->props = kj_copy(t.props, t.nprops * sizeof(kprop));
@@ -3644,6 +3769,9 @@ typedef struct {
     int pc, nargs, nvars, sp;
     JSValue *v;
     uint8_t *keep; /* the variables that the code of a loop left alone (V_KEEP): the frame keeps their values; or NULL */
+    uint8_t *make; /* 1 + the closure (V_CLOS) that each variable and stack value holds, made in the frame; or NULL */
+    JSValue clos[KJ_MAX_CLOS]; /* the bytecode of each closure that the frame makes, held, or undefined */
+    JSAtom clos_names[KJ_MAX_CLOS]; /* its name, an atom of the bytecode of the frame, or JS_ATOM_NULL */
 } kjframe;
 
 /* The frames of the exit that the interpreter rebuilds now: each one after the first in the call of the one before. */
@@ -3746,6 +3874,36 @@ static int kvik_jit_resume(JSFunctionBytecode *b, JSStackFrame *sf, JSValue **sp
     JSValue *stack = sf->var_buf + b->var_count;
     for (int i = 0; i < fr->sp; i++)
         stack[i] = fr->v[fr->nvars + i];
+    /* the closures that the code made, made again as OP_fclosure makes them, now that the variables that they refer to
+       are set: one object for each, which each value that held it takes */
+    if (fr->make) {
+        JSValue made[KJ_MAX_CLOS];
+        for (int r = 0; r < KJ_MAX_CLOS; r++)
+            made[r] = JS_UNDEFINED;
+        JSVarRef **var_refs = JS_VALUE_GET_OBJ(sf->cur_func)->u.func.var_refs;
+        for (int i = 0; i < fr->nvars + fr->sp; i++) {
+            if (!fr->make[i])
+                continue;
+            int r = fr->make[i] - 1;
+            if (JS_IsUndefined(made[r])) {
+                made[r] = js_closure(ctx, js_dup(fr->clos[r]), var_refs, sf);
+                if (JS_IsException(made[r]) || (fr->clos_names[r] != JS_ATOM_NULL &&
+                                                JS_DefineObjectName(ctx, made[r], fr->clos_names[r], JS_PROP_CONFIGURABLE) < 0))
+                    abort();
+            }
+            JSValue c = js_dup(made[r]);
+            if (i >= fr->nvars)
+                stack[i - fr->nvars] = c;
+            else if (i >= fr->nargs)
+                set_value(ctx, &sf->var_buf[i - fr->nargs], c);
+            else if (i < sf->arg_count)
+                set_value(ctx, &sf->arg_buf[i], c);
+            else
+                JS_FreeValue(ctx, c);
+        }
+        for (int r = 0; r < KJ_MAX_CLOS; r++)
+            JS_FreeValue(ctx, made[r]);
+    }
     *sp = stack + fr->sp;
     *pc = b->byte_code_buf + fr->pc;
     if (inner == n) {
@@ -3786,8 +3944,22 @@ static kjframe *kj_frames(kjfunc *k, const kexit *e)
     for (int l = 0; l < e->nlev; l++) {
         const klevel *lv = &e->lev[l];
         fr[l] = (kjframe){lv->b, lv->pc, lv->nargs, lv->nvars, lv->sp,
-                          ir_must(malloc((lv->nvars + lv->sp) * sizeof(JSValue) + 1)), NULL};
+                          ir_must(malloc((lv->nvars + lv->sp) * sizeof(JSValue) + 1)), NULL, NULL, {0}, {0}};
+        for (int r = 0; r < KJ_MAX_CLOS; r++)
+            fr[l].clos[r] = JS_UNDEFINED;
         for (int i = 0; i < lv->nvars + lv->sp; i++) {
+            /* a closure: made in the frame when its variables are set (kvik_jit_resume) */
+            if (lv->v[i].k == V_CLOS) {
+                int r = lv->v[i].r;
+                if (!fr[l].make)
+                    fr[l].make = ir_must(calloc(lv->nvars + lv->sp + 1, 1));
+                fr[l].make[i] = (uint8_t)(r + 1);
+                if (JS_IsUndefined(fr[l].clos[r]))
+                    fr[l].clos[r] = js_dup(JS_MKPTR(JS_TAG_FUNCTION_BYTECODE, k->clos[r]));
+                fr[l].clos_names[r] = k->clos_names[r];
+                fr[l].v[i] = JS_UNDEFINED;
+                continue;
+            }
             /* a variable that the code left alone, or wrote through its cell: the frame holds its value */
             if (lv->v[i].k == V_KEEP) {
                 if (!fr[l].keep)
@@ -3805,11 +3977,14 @@ static kjframe *kj_frames(kjfunc *k, const kexit *e)
 }
 
 /* Free the n frames of an exit. */
-static void kj_free_frames(kjframe *fr, int n)
+static void kj_free_frames(JSRuntime *rt, kjframe *fr, int n)
 {
     for (int l = 0; l < n; l++) {
         free(fr[l].v);
         free(fr[l].keep);
+        free(fr[l].make);
+        for (int r = 0; r < KJ_MAX_CLOS; r++)
+            JS_FreeValueRT(rt, fr[l].clos[r]);
     }
     free(fr);
 }
@@ -3959,7 +4134,7 @@ static int kvik_jit_call(JSContext *caller_ctx, JSObject *p, JSFunctionBytecode 
     *ret = JS_CallInternal(caller_ctx, JS_MKPTR(JS_TAG_OBJECT, p), this_obj, new_target, argc, argv,
                            flags | JS_CALL_FLAG_KVIK_RESUME);
     kj_unclaimed(ctx, fr, 0, nlev);
-    kj_free_frames(fr, nlev);
+    kj_free_frames(ctx->rt, fr, nlev);
     return 1;
 }
 
@@ -4002,7 +4177,7 @@ static int kj_run_loop(kjloop *l, JSFunctionBytecode *b, JSStackFrame *sf, JSVal
     kj_resume.n = nlev;
     kj_resume.next = 0;
     int r = kvik_jit_resume(b, sf, sp, pc, ret);
-    kj_free_frames(fr, nlev);
+    kj_free_frames(ctx->rt, fr, nlev);
     return r;
 }
 
