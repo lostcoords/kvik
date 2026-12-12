@@ -227,7 +227,7 @@ export function callbackify<T extends (...args: never[]) => Promise<unknown>>(
     Reflect.apply(original, this, args).then(
       (result: unknown) => {
         nextTick(() => {
-          Reflect.apply(callback as (err: null, value: unknown) => void, this, [null, result]);
+          Reflect.apply(callback as (error: null, value: unknown) => void, this, [null, result]);
         });
       },
       (reason: unknown) => {
@@ -239,7 +239,7 @@ export function callbackify<T extends (...args: never[]) => Promise<unknown>>(
           });
         }
         nextTick(() => {
-          Reflect.apply(callback as (err: unknown) => void, this, [error]);
+          Reflect.apply(callback as (error: unknown) => void, this, [error]);
         });
       },
     );
