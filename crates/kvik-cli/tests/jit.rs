@@ -351,14 +351,15 @@ fn a_function_past_a_limit_is_refused_for_its_own_reason() {
 /// again, with its name and the variables that the code wrote, one object for the variables that held it. A closure
 /// that escapes (returned, in a field, given to native code) keeps its maker in the interpreter. A variable of the maker
 /// that a closure writes, also through a closure that it makes, is a number that the code does not know on each of its
-/// paths: a read before the write in a loop of the closure sees the last write, and a write of another kind leaves. A
+/// paths: a read before the write in a loop of the closure, or of a frame that calls a sibling closure that writes
+/// it, sees the last write, and a write of another kind leaves. A
 /// closure that writes another kind of value there, an object or a closure, keeps its maker in the interpreter.
 #[test]
 fn a_closure_that_the_code_makes_and_calls_is_inlined() {
     let on = on_and_off("closures", &[("KVIK_JIT_MIN_OPS", "0")]);
     for function in [
         "noise", "count", "order", "branch", "assigned", "passed", "caller", "nested", "deep", "exits", "flag",
-        "unset", "loopy", "inner",
+        "unset", "loopy", "inner", "sibling", "handed",
     ] {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }

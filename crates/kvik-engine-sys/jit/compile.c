@@ -11,8 +11,8 @@
    the shape puts them), object and array literals that stay in the code (values, read by destructuring), Math
    functions, loops (for-of loops over plain arrays, their entries(), and literals of numbers too),
    calls to other functions of the subset (inlined), `this` in a method call on an object that the code inlined,
-   captured variables, and closures that the code makes and only calls (inlined: they read and write the variables of
-   their maker, and an exit makes them again in the frame of their maker). A local may hold a number or undefined:
+   captured variables, and closures that the code makes and only calls (inlined: they read the variables of their maker
+   and write numbers to them, and an exit makes them again in the frame of their maker). A local may hold a number or undefined:
    tests for undefined or null read its flag; other reads leave when it holds undefined. No closure that escapes (in a
    field, returned, given to native code), and no exceptions.
 
@@ -1176,6 +1176,7 @@ static void kj_meet(sv *s, const sv *v)
 enum { KA_READ = 1, KA_WRITE = 2 };
 
 static int kj_access(const uint8_t *code, int pos, int nargs, int *v);
+static int kj_captured(JSFunctionBytecode *b, int nargs, int i);
 
 /* The variables with no value that the loop at head writes become unknown in vars. */
 static void kj_loop_writes(F *f, int head, sv *vars)
@@ -1219,6 +1220,11 @@ static int kj_flow(T *t, F *f, int pos, sv *st, int n)
         memcpy(s->v + n, f->var, f->nvars * sizeof(sv));
         for (int i = 0; f->head[pos] && i < f->nvars; i++)
             s->v[n + i].known = 0;
+        /* a closure called in the loop may write a captured variable of a caller */
+        for (F *g = f->up; f->head[pos] && g; g = g->up)
+            for (int i = 0; i < g->nvars; i++)
+                if (kj_captured(g->b, g->nargs, i))
+                    g->var[i].known = 0;
         /* a variable with no value at a loop head holds, after the first iteration, what the loop wrote to it */
         if (f->head[pos])
             kj_loop_writes(f, pos, s->v + n);
@@ -1884,7 +1890,7 @@ static int kj_closure_var(T *t, F *f, int idx, F **owner, int *ref)
 
 /* Before a call of closure c: each variable of a frame of the translation that the bytecode cb writes, through
    closure_var entries that name the variables of map (frame and index, or a NULL frame), holds a number in its home
-   register that the translation does not know, so that each path of the closure leaves it in the same place. map is
+   register (each read of a captured variable takes a copy) that the translation does not know, so that each path of the closure leaves it in the same place. map is
    NULL for c itself. Returns -1 when one holds another value. */
 static int kj_closure_writes(T *t, int c, JSFunctionBytecode *cb, F **mapf, int *mapi)
 {
@@ -1926,9 +1932,6 @@ static int kj_closure_writes(T *t, int c, JSFunctionBytecode *cb, F **mapf, int 
         sv *v = &g->var[i];
         if (v->k != V_NUM || v->orundef || kj_wide(t, g, i))
             return kj_fail(t, "a closure that writes a variable of its maker that holds no number");
-        if (v->r != g->home[i])
-            kj_emit(t, kj_op(IR_MOV, g->home[i], v->r, 0));
-        v->r = g->home[i];
         v->known = 0;
     }
     for (int k = 0; k < cb->cpool_count; k++)

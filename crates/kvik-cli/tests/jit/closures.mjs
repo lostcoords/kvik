@@ -201,6 +201,42 @@ function inner(n) {
   return t
 }
 
+// A loop of another frame reads a known boolean of the maker that a sibling closure, called later in the loop, writes:
+// in a closure, and in an inlined function that takes both closures.
+function sibling(n) {
+  let s = true
+  let t = 0
+  const k = () => {
+    s = false
+  }
+  const j = (m) => {
+    for (let i = 0; i < m; i++) {
+      if (s) t += 1
+      k()
+    }
+  }
+  j(n)
+  return t
+}
+function both(read, write, m) {
+  let t = 0
+  for (let i = 0; i < m; i++) {
+    t += read()
+    write()
+  }
+  return t
+}
+function handed(n) {
+  let s = true
+  return both(
+    () => (s ? 1 : 0),
+    () => {
+      s = false
+    },
+    n,
+  )
+}
+
 // A closure that a closure makes, stored in a variable of the outer maker, outlives the frame of the closure.
 function stored(x) {
   let s = () => 0
@@ -237,6 +273,8 @@ for (let k = 0; k < 4; k++) {
     loopy(k),
     retyped(k),
     inner(k),
+    sibling(k),
+    handed(k),
     stored(k),
   ])
 }
