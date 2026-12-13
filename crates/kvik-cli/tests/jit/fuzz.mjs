@@ -336,7 +336,8 @@ function generateCase(k, r) {
     // closures that the function makes and calls, which read and write its variables
     body += `    const k0 = (u) => ${expr(2)} + u;\n`
     if (scope.writes.length && r() < 0.6) body += `    const k1 = (u) => { ${pick(scope.writes)} ${pick(ASSIGN)} u; return ${expr(1)}; };\n`
-    scope.calls.push(...(body.includes('const k1') ? ['k0', 'k1'] : ['k0']))
+    if (scope.bools.length && r() < 0.5) body += `    const k2 = (u) => { if (${cond(1)}) ${pick(scope.bools)} = ${pick(['true', 'false'])}; return u; };\n`
+    scope.calls.push('k0', ...['k1', 'k2'].filter((k) => body.includes(`const ${k}`)))
   }
   if (object) {
     scope.writes.push('o0.x', 'o0.y', 'o0.p.q')

@@ -81,6 +81,7 @@ static const char *const kj_opnames[OP_COUNT] = {
 #define KJ_MAX_FIELDS 64
 #define KJ_MAX_WIDE 8
 #define KJ_MAX_CLOS 16
+#define KJ_MAX_CLOS_VARS 64
 /* Register numbers are 16 bits; the caps keep a huge function (or N^depth inlining) out, and its compile short. */
 #define KJ_MAX_REGS 32768
 #define KJ_MAX_OPS 16384
@@ -1836,6 +1837,8 @@ static void kj_ret_jump(T *t, F *f)
     f->rets[f->nrets++] = j;
 }
 
+static int kj_closure_writes(T *t, int c, JSFunctionBytecode *cb, F **mapf, int *mapi);
+
 /* The call at op pos of f, with the stack st[0..sp), of the function fnv with the n arguments a and the receiver recv
    (or NULL), inlined: its result in *res. Returns 1 when the function never returns there (each path leaves), 0, or
    -1 when the translation stops. */
@@ -1846,6 +1849,8 @@ static int kj_inline(T *t, F *f, sv *st, int sp, int pos, sv fnv, sv *a, int n, 
     f->cst = st;
     f->csp = sp;
     f->cpc = pos;
+    if (fnv.k == V_CLOS && kj_closure_writes(t, fnv.r, t->clos[fnv.r].b, NULL, NULL))
+        return -1;
     if (kj_translate(t, fnv.k == V_CLOS ? NULL : fnv.obj, fnv.r, fnv.k == V_CLOS ? -1 : fnv.r, f, a, n, recv,
                      f->depth + 1, &r, &rk))
         return -1;
@@ -1875,6 +1880,62 @@ static int kj_closure_var(T *t, F *f, int idx, F **owner, int *ref)
     *owner = f;
     *ref = idx;
     return -1;
+}
+
+/* Before a call of closure c: each variable of a frame of the translation that the bytecode cb writes, through
+   closure_var entries that name the variables of map (frame and index, or a NULL frame), holds a number in its home
+   register that the translation does not know, so that each path of the closure leaves it in the same place. map is
+   NULL for c itself. Returns -1 when one holds another value. */
+static int kj_closure_writes(T *t, int c, JSFunctionBytecode *cb, F **mapf, int *mapi)
+{
+    F *of[KJ_MAX_CLOS_VARS];
+    int oi[KJ_MAX_CLOS_VARS];
+    if (cb->closure_var_count > KJ_MAX_CLOS_VARS)
+        return kj_fail(t, "a closure with too many captured variables");
+    for (int idx = 0; idx < cb->closure_var_count; idx++) {
+        JSClosureVar *cv = &cb->closure_var[idx];
+        F *maker = t->clos[c].maker;
+        if (mapf) {
+            of[idx] = cv->closure_type == JS_CLOSURE_REF ? mapf[cv->var_idx] : NULL;
+            oi[idx] = cv->closure_type == JS_CLOSURE_REF ? mapi[cv->var_idx] : -1;
+        } else if (cv->closure_type == JS_CLOSURE_ARG || cv->closure_type == JS_CLOSURE_LOCAL) {
+            of[idx] = maker;
+            oi[idx] = cv->closure_type == JS_CLOSURE_ARG ? cv->var_idx : maker->nargs + cv->var_idx;
+        } else {
+            int ref;
+            oi[idx] = maker->clos >= 0 ? kj_closure_var(t, maker, cv->var_idx, &of[idx], &ref) : -1;
+            if (oi[idx] < 0)
+                of[idx] = NULL;
+        }
+    }
+    const uint8_t *code = cb->byte_code_buf;
+    for (int pos = 0; pos < cb->byte_code_len; pos += short_opcode_info(code[pos]).size) {
+        int op = code[pos], idx;
+        if (op >= OP_put_var_ref0 && op <= OP_put_var_ref3)
+            idx = op - OP_put_var_ref0;
+        else if (op >= OP_set_var_ref0 && op <= OP_set_var_ref3)
+            idx = op - OP_set_var_ref0;
+        else if (op == OP_put_var_ref || op == OP_put_var_ref_check || op == OP_set_var_ref)
+            idx = get_u16(code + pos + 1);
+        else
+            continue;
+        F *g = of[idx];
+        int i = oi[idx];
+        if (!g || (g->region && t->vcap[i]))
+            continue;
+        sv *v = &g->var[i];
+        if (v->k != V_NUM || v->orundef || kj_wide(t, g, i))
+            return kj_fail(t, "a closure that writes a variable of its maker that holds no number");
+        if (v->r != g->home[i])
+            kj_emit(t, kj_op(IR_MOV, g->home[i], v->r, 0));
+        v->r = g->home[i];
+        v->known = 0;
+    }
+    for (int k = 0; k < cb->cpool_count; k++)
+        if (JS_VALUE_GET_TAG(cb->cpool[k]) == JS_TAG_FUNCTION_BYTECODE &&
+            kj_closure_writes(t, c, JS_VALUE_GET_PTR(cb->cpool[k]), of, oi))
+            return -1;
+    return 0;
 }
 
 /* A number of a variable that a closure captures, as a stack value or an argument: a copy of its register, which a
@@ -2350,19 +2411,15 @@ static int kj_body(T *t, F *f)
             }
             if (i >= 0) {
                 /* a variable of the frame that made the closure that this code is: its register, as a write there */
+                /* a number in its home register, unknown, on each path (kj_closure_writes) */
                 sv v = cv;
-                if (kj_wide(t, owner, i) || owner->var[i].k == V_KEEP ||
-                    (owner->var[i].k == V_NONE && owner->var[i].none == NONE_UNINIT))
-                    LEAVE(kj_fail(t, "a write of a closure to a variable of its maker outside the subset, at %d", pos));
-                if (v.k == V_NUM) {
-                    /* no value on a stack, and no argument, holds its register: each read takes a copy */
-                    if (v.r != owner->home[i])
-                        kj_emit(t, kj_op(IR_MOV, owner->home[i], v.r, 0));
-                    v.r = owner->home[i];
-                } else if (v.k != V_ARR && v.k != V_STR && v.k != V_OBJ && v.k != V_REC && v.k != V_LIT &&
-                           v.k != V_UNDEF && v.k != V_NULL && v.k != V_FUNC && v.k != V_CLOS) {
-                    REFUSE(kj_fail(t, "a variable that takes a value outside the subset, at %d", pos));
-                }
+                if (v.k != V_NUM || v.orundef || v.isbool != owner->var[i].isbool)
+                    LEAVE(kj_fail(t, "a write of a closure to a variable of its maker of another kind, at %d", pos));
+                /* no value on a stack, and no argument, holds its register: each read takes a copy */
+                if (v.r != owner->home[i])
+                    kj_emit(t, kj_op(IR_MOV, owner->home[i], v.r, 0));
+                v.r = owner->home[i];
+                v.known = 0;
                 owner->var[i] = v;
                 if (kj_is_set(op))
                     PUSH(kj_copy_captured(t, owner, i, v));

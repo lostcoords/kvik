@@ -129,6 +129,88 @@ function native(n) {
   return [1, 2, 3].map((v) => v * n)[2]
 }
 
+// A write on one path of the closure to a variable of its maker that the maker knows: true, an object, undefined.
+function flag(c) {
+  let s = true
+  const k = (p) => {
+    if (p) s = false
+  }
+  k(c)
+  return s ? 10 : 20
+}
+const one = { v: 1 }
+const two = { v: 2 }
+function swap(c) {
+  let s = one
+  const k = (p) => {
+    if (p) s = two
+  }
+  k(c)
+  return s.v
+}
+function unset(c) {
+  let s = 1
+  const k = (p) => {
+    if (p) s = undefined
+  }
+  k(c)
+  return s === undefined ? 100 : s
+}
+
+// A read in a loop of the closure, before its write there, sees the value that the write gave on the last pass: a
+// known boolean, and a number written to a boolean.
+function loopy(n) {
+  let s = true
+  let t = 0
+  const k = (m) => {
+    for (let i = 0; i < m; i++) {
+      if (s) t += 1
+      s = false
+    }
+  }
+  k(n)
+  return t
+}
+function retyped(n) {
+  let s = false
+  let t = false
+  const k = (m) => {
+    for (let i = 0; i < m; i++) {
+      t = s
+      s = 5
+    }
+  }
+  k(n)
+  return t
+}
+
+// The same through a closure that the closure makes and calls.
+function inner(n) {
+  let s = true
+  let t = 0
+  const k = (m) => {
+    const w = () => {
+      s = false
+    }
+    for (let i = 0; i < m; i++) {
+      if (s) t += 1
+      w()
+    }
+  }
+  k(n)
+  return t
+}
+
+// A closure that a closure makes, stored in a variable of the outer maker, outlives the frame of the closure.
+function stored(x) {
+  let s = () => 0
+  const k = (y) => {
+    s = () => x + y
+  }
+  k(x * 2)
+  return s()
+}
+
 const seen = []
 for (let k = 0; k < 4; k++) {
   seen.push([
@@ -149,6 +231,13 @@ for (let k = 0; k < 4; k++) {
     escapes(k)(),
     field(k),
     native(k),
+    flag(k & 1),
+    swap(k & 1),
+    unset(k & 1),
+    loopy(k),
+    retyped(k),
+    inner(k),
+    stored(k),
   ])
 }
 for (const line of seen) console.log(line.join(' '))

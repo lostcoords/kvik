@@ -349,12 +349,16 @@ fn a_function_past_a_limit_is_refused_for_its_own_reason() {
 /// parameter of an inlined function that holds the variable,
 /// a parameter that only a closure writes does not write the variable that the caller gave, and nested closures read the variables of the outer function. At an exit, the frame of the maker makes the closure
 /// again, with its name and the variables that the code wrote, one object for the variables that held it. A closure
-/// that escapes (returned, in a field, given to native code) keeps its maker in the interpreter.
+/// that escapes (returned, in a field, given to native code) keeps its maker in the interpreter. A variable of the maker
+/// that a closure writes, also through a closure that it makes, is a number that the code does not know on each of its
+/// paths: a read before the write in a loop of the closure sees the last write, and a write of another kind leaves. A
+/// closure that writes another kind of value there, an object or a closure, keeps its maker in the interpreter.
 #[test]
 fn a_closure_that_the_code_makes_and_calls_is_inlined() {
     let on = on_and_off("closures", &[("KVIK_JIT_MIN_OPS", "0")]);
     for function in [
-        "noise", "count", "order", "branch", "assigned", "passed", "caller", "nested", "deep", "exits",
+        "noise", "count", "order", "branch", "assigned", "passed", "caller", "nested", "deep", "exits", "flag",
+        "unset", "loopy", "inner",
     ] {
         assert!(logged(&on, "compiled", function), "{function}:\n{}", on.stderr);
     }
@@ -363,6 +367,14 @@ fn a_closure_that_the_code_makes_and_calls_is_inlined() {
         ("escapes", "a return of a value that is not a number"),
         ("field", "a field of an object literal outside the subset"),
         ("native", "a property read outside the subset"),
+        (
+            "swap",
+            "a closure that writes a variable of its maker that holds no number",
+        ),
+        (
+            "stored",
+            "a closure that writes a variable of its maker that holds no number",
+        ),
     ] {
         assert!(refused(&on, function, reason), "{function}: {}", on.stderr);
     }
