@@ -15,6 +15,7 @@ import type {
   WriteData,
 } from "kvik:internal/fs/core";
 import { constants, pathOf } from "kvik:internal/fs/core";
+import { opendir as openDirectory } from "kvik:internal/fs/dir";
 import type { Buffer, BufferEncoding } from "node:buffer";
 
 export { constants };
@@ -55,6 +56,7 @@ const direct = {
   utimes: rejecting(operations.utimes),
   lutimes: rejecting(operations.lutimes),
   mkdtemp: rejecting(operations.mkdtemp),
+  opendir: rejecting(openDirectory, "opendir"),
 };
 
 export const {
@@ -79,6 +81,7 @@ export const {
   utimes,
   lutimes,
   mkdtemp,
+  opendir,
 } = direct;
 
 export function readdir(path: PathLike, options: ReaddirOptions & { withFileTypes: true }): Promise<Dirent[]>;

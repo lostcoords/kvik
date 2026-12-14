@@ -76,6 +76,21 @@ declare module "kvik:internal/fs/native" {
    */
   export function readdir(path: string, recursive: boolean): string[];
   export function readdirAsync(path: string, recursive: boolean): Promise<string[]>;
+  /** An open directory of `opendir`. */
+  export interface DirHandle {
+    readonly __dirHandle: never;
+  }
+  /** Open the directory at `path`. A failure does not name the path, as `opendirSync` of Node. */
+  export function opendir(path: string): DirHandle;
+  export function opendirAsync(path: string): Promise<DirHandle>;
+  /**
+   * Up to `count` entries of `dir`, in the order of the system, as a flat list of name and `UV_DIRENT_*` number, or
+   * `undefined` at the end or after `dirClose`.
+   */
+  export function dirRead(dir: DirHandle, count: number): string[] | undefined;
+  export function dirReadAsync(dir: DirHandle, count: number): Promise<string[] | undefined>;
+  /** Close the descriptor of `dir`. */
+  export function dirClose(dir: DirHandle): undefined;
   /** Create a directory. A recursive call gives the first directory that it created. */
   export function mkdir(path: string, recursive: boolean, mode: number): string | undefined;
   export function mkdirAsync(path: string, recursive: boolean, mode: number): Promise<string | undefined>;

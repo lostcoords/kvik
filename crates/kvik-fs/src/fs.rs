@@ -10,8 +10,9 @@ use std::io::{self, Write};
 use std::os::fd::{BorrowedFd, IntoRawFd, RawFd};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
-use kvik_core::engine::{Ctx, Function, IntoJs, Object, Promise, Thrown, Value};
+use kvik_core::engine::{Class, Ctx, Function, Instance, IntoJs, Object, Promise, Thrown, Value};
 use kvik_core::native::{reject, spawn_blocking};
 use kvik_core::os::SystemError;
 use rustix::fs::{AtFlags, Mode, OFlags, Stat, Timespec, Timestamps};
@@ -97,6 +98,7 @@ pub(crate) fn add<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown
         };
         ("mkdtemp", 1) => |0 => prefix: String| make_temporary_dir(&prefix);
     }
+    add_dir(ctx, object)?;
     object.set("constants", Function::new(ctx, "constants", 0, constants)?)?;
     object.set(
         "exists",
@@ -353,6 +355,93 @@ fn read_dir(path: &str, recursive: bool) -> Done<Vec<String>> {
         }
     }
     Ok(entries)
+}
+
+/// An open directory of `opendir`. A close, or the drop of the object, closes its descriptor.
+struct DirHandle {
+    /// The entries not read yet, or `None` after a close.
+    entries: Arc<Mutex<Option<fs::ReadDir>>>,
+}
+
+impl Class for DirHandle {
+    const NAME: &'static str = "DirHandle";
+}
+
+/// The open directory at `path`. A failure names the path when `named`, as the async form of Node does.
+fn open_dir(path: &str, named: bool) -> Done<fs::ReadDir> {
+    fs::read_dir(path).map_err(|error| {
+        let failure = SystemError::new(&error, "opendir");
+        if named { failure.path(path) } else { failure }
+    })
+}
+
+/// Up to `count` entries of `entries`, as a flat list of name and `UV_DIRENT_*` number, in the order of the system, or
+/// `None` at the end.
+fn read_entries(entries: &Mutex<Option<fs::ReadDir>>, count: usize) -> Done<Option<Vec<String>>> {
+    let mut entries = entries.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(entries) = entries.as_mut() else {
+        return Ok(None);
+    };
+    let mut found = Vec::new();
+    for entry in entries.take(count) {
+        let entry = entry.map_err(|error| SystemError::new(&error, "scandir"))?;
+        let kind = entry.file_type().map_or(0, kind_number);
+        found.extend([entry.file_name().to_string_lossy().into_owned(), kind.to_string()]);
+    }
+    Ok((!found.is_empty()).then_some(found))
+}
+
+/// The `DirHandle` object of an opened directory, or throw its system error.
+fn dir_handle(ctx: Ctx<'_>, done: Done<fs::ReadDir>) -> Result<Value<'_>, Thrown> {
+    let entries = done.map_err(|error| reject(ctx, error))?;
+    let entries = Arc::new(Mutex::new(Some(entries)));
+    Instance::new(ctx, DirHandle { entries })?.into_js(ctx)
+}
+
+/// Add `opendir`, `dirRead`, their async forms, and `dirClose` to `object`.
+fn add_dir<'js>(ctx: Ctx<'js>, object: &Object<'js>) -> Result<(), Thrown> {
+    object.set(
+        "opendir",
+        Function::new(ctx, "opendir", 1, |ctx, args| {
+            dir_handle(ctx, open_dir(&args.get::<String>(0)?, false))
+        })?,
+    )?;
+    object.set(
+        "opendirAsync",
+        Function::new(ctx, "opendirAsync", 1, |ctx, args| {
+            let path = args.get::<String>(0)?;
+            spawn_blocking(ctx, move || open_dir(&path, true), dir_handle).map(Promise::into_value)
+        })?,
+    )?;
+    object.set(
+        "dirRead",
+        Function::new(ctx, "dirRead", 2, |ctx, args| {
+            let dir = args.get::<Instance<'_, DirHandle>>(0)?;
+            finish(ctx, read_entries(&dir.data().entries, args.get::<usize>(1)?))
+        })?,
+    )?;
+    object.set(
+        "dirReadAsync",
+        Function::new(ctx, "dirReadAsync", 2, |ctx, args| {
+            let entries = Arc::clone(&args.get::<Instance<'_, DirHandle>>(0)?.data().entries);
+            let count = args.get::<usize>(1)?;
+            spawn_blocking(
+                ctx,
+                move || read_entries(&entries, count),
+                |ctx, done| finish(ctx, done),
+            )
+            .map(Promise::into_value)
+        })?,
+    )?;
+    object.set(
+        "dirClose",
+        Function::new(ctx, "dirClose", 1, |ctx, args| {
+            let dir = args.get::<Instance<'_, DirHandle>>(0)?;
+            drop(dir.data().entries.lock().unwrap_or_else(PoisonError::into_inner).take());
+            Ok(ctx.undefined())
+        })?,
+    )?;
+    Ok(())
 }
 
 /// `mkdir(path, recursive, mode)`: create the directory at `path`. A recursive call also creates the missing parents,

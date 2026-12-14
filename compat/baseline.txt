@@ -1,5 +1,5 @@
 # The result of each case when it was recorded. `mise run compat -- --update-baseline` rewrites it.
-# builtins: 106/120
+# builtins: 108/121
 # node: 5/5
 # packages: 41/58
 pass builtins/abort-controller
@@ -38,7 +38,8 @@ pass builtins/fs-callbacks
 pass builtins/fs-descriptors
 pass builtins/fs-errors
 pass builtins/fs-mkdir-rm
-fail builtins/fs-opendir
+pass builtins/fs-opendir
+pass builtins/fs-opendir-handle
 pass builtins/fs-permissions
 pass builtins/fs-promises
 pass builtins/fs-readdir

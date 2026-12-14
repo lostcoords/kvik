@@ -34,6 +34,7 @@ import {
   writePlanOf,
 } from "kvik:internal/fs/core";
 import { cpSync } from "kvik:internal/fs/cp";
+import { Dir, opendir as openDirectory, opendirSync } from "kvik:internal/fs/dir";
 import * as native from "kvik:internal/fs/native";
 import { createReadStream, createWriteStream, ReadStream, WriteStream } from "kvik:internal/fs/streams";
 import { currentFrame, runInFrame } from "kvik:internal/node/context";
@@ -41,7 +42,19 @@ import { invalidArgType } from "kvik:internal/node/errors";
 import type { Buffer, BufferEncoding } from "node:buffer";
 import promises from "node:fs/promises";
 
-export { constants, cpSync, createReadStream, createWriteStream, Dirent, promises, ReadStream, Stats, WriteStream };
+export {
+  constants,
+  cpSync,
+  createReadStream,
+  createWriteStream,
+  Dir,
+  Dirent,
+  opendirSync,
+  promises,
+  ReadStream,
+  Stats,
+  WriteStream,
+};
 
 export const {
   accessSync,
@@ -230,6 +243,7 @@ const callbacks = {
   futimes: callbackOf(operations.futimes),
   truncate: callbackOf(operations.truncate),
   readdir: callbackOf(operations.readdir),
+  opendir: callbackOf(openDirectory),
   mkdir: callbackOf(operations.mkdir),
   rmdir: callbackOf(operations.rmdir),
   unlink: callbackOf(operations.unlink),
@@ -269,6 +283,7 @@ export const {
   futimes,
   truncate,
   readdir,
+  opendir,
   mkdir,
   rmdir,
   unlink,
@@ -303,6 +318,7 @@ export function exists(path: PathLike, callback: (exists: boolean) => void): voi
 
 export default {
   constants,
+  Dir,
   Dirent,
   promises,
   Stats,
@@ -315,6 +331,7 @@ export default {
   readSync,
   writeSync,
   readdirSync,
+  opendirSync,
   rmSync,
   cpSync,
   exists,
